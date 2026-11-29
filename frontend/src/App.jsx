@@ -66,6 +66,21 @@ export default function App() {
   const [aiSlashCommandsEnabled, setAiSlashCommandsEnabled] = useState(true);
   const [aiDocumentRepliesEnabled, setAiDocumentRepliesEnabled] = useState(true);
   const [aiStickerRepliesEnabled, setAiStickerRepliesEnabled] = useState(true);
+  const [aiLinkReaderEnabled, setAiLinkReaderEnabled] = useState(true);
+  const [aiAutoLanguageVoice, setAiAutoLanguageVoice] = useState(true);
+  const [aiVipVoiceName, setAiVipVoiceName] = useState('');
+  const [aiFloodShieldEnabled, setAiFloodShieldEnabled] = useState(true);
+  const [aiFloodMaxMessages, setAiFloodMaxMessages] = useState(8);
+  const [aiFloodWindowSeconds, setAiFloodWindowSeconds] = useState(30);
+  const [aiFloodCooldownMinutes, setAiFloodCooldownMinutes] = useState(5);
+
+  // Busy mode, Voice Preview, and Reminders UI state
+  const [busyMessageInput, setBusyMessageInput] = useState('');
+  const [voicePreviewText, setVoicePreviewText] = useState('Namaste bhai! Meeting shifted to 5 PM today.');
+  const [voicePreviewAudio, setVoicePreviewAudio] = useState(null);
+  const [reminderWhen, setReminderWhen] = useState('15m');
+  const [reminderTarget, setReminderTarget] = useState('self');
+  const [reminderText, setReminderText] = useState('');
 
   // Per-contact & Human Takeover controls
   const [contactFilterMode, setContactFilterMode] = useState('all');
@@ -109,6 +124,11 @@ export default function App() {
     resumeContact,
     setContactTone,
     fetchChatHistory,
+    setBusyMode,
+    clearCatchupDigest,
+    createReminder,
+    deleteReminder,
+    testVoice,
     refreshStatus,
     refreshTenants,
   } = useWhatsAppSocket(tenantId);
@@ -139,6 +159,14 @@ export default function App() {
     setAiSlashCommandsEnabled(session.ai.slashCommandsEnabled !== false);
     setAiDocumentRepliesEnabled(session.ai.documentRepliesEnabled !== false);
     setAiStickerRepliesEnabled(session.ai.stickerRepliesEnabled !== false);
+    setAiLinkReaderEnabled(session.ai.linkReaderEnabled !== false);
+    setAiAutoLanguageVoice(session.ai.autoLanguageVoice !== false);
+    setAiVipVoiceName(session.ai.vipVoiceName || '');
+    setAiFloodShieldEnabled(session.ai.floodShieldEnabled !== false);
+    setAiFloodMaxMessages(session.ai.floodMaxMessages ?? 8);
+    setAiFloodWindowSeconds(session.ai.floodWindowSeconds ?? 30);
+    setAiFloodCooldownMinutes(session.ai.floodCooldownMinutes ?? 5);
+    setBusyMessageInput(session.ai.busyMessage || '');
     setContactFilterMode(session.ai.contactFilterMode || 'all');
     setWhitelistText((session.ai.whitelistContacts || []).join('\n'));
     setBlacklistText((session.ai.blacklistContacts || []).join('\n'));
@@ -259,6 +287,13 @@ export default function App() {
     slashCommandsEnabled: aiSlashCommandsEnabled,
     documentRepliesEnabled: aiDocumentRepliesEnabled,
     stickerRepliesEnabled: aiStickerRepliesEnabled,
+    linkReaderEnabled: aiLinkReaderEnabled,
+    autoLanguageVoice: aiAutoLanguageVoice,
+    vipVoiceName: aiVipVoiceName,
+    floodShieldEnabled: aiFloodShieldEnabled,
+    floodMaxMessages: Number(aiFloodMaxMessages),
+    floodWindowSeconds: Number(aiFloodWindowSeconds),
+    floodCooldownMinutes: Number(aiFloodCooldownMinutes),
     contactFilterMode,
     whitelistContacts: whitelistText,
     blacklistContacts: blacklistText,
@@ -854,7 +889,34 @@ export default function App() {
                 checked={aiSlashCommandsEnabled}
                 onChange={(e) => setAiSlashCommandsEnabled(e.target.checked)}
               />
-              <span>Slash Commands (/help, /voice, /roast, /tldr, /translate, /ask)</span>
+              <span>Slash Commands (/help, /voice, /roast, /tldr, /translate, /busy, /remind)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiLinkReaderEnabled}
+                onChange={(e) => setAiLinkReaderEnabled(e.target.checked)}
+              />
+              <span>Link &amp; YouTube Reader (safely read shared URLs &amp; YouTube videos)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiAutoLanguageVoice}
+                onChange={(e) => setAiAutoLanguageVoice(e.target.checked)}
+              />
+              <span>Smart Bilingual Voice Auto-Switch (auto-switch Hindi &amp; English neural voices)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiFloodShieldEnabled}
+                onChange={(e) => setAiFloodShieldEnabled(e.target.checked)}
+              />
+              <span>Anti-Spam Flood Shield (auto-cooldown rapid spam bursts)</span>
             </label>
           </div>
 
@@ -1011,6 +1073,52 @@ export default function App() {
             </div>
 
             <div>
+              <label className="label">VIP / Client Voice (optional)</label>
+              <select
+                value={aiVipVoiceName}
+                onChange={(e) => setAiVipVoiceName(e.target.value)}
+              >
+                <option value="">Same as Default Voice</option>
+                <option value="en-US-AndrewNeural">US Male (Andrew - Calm)</option>
+                <option value="en-US-AvaNeural">US Female (Ava - Crisp)</option>
+                <option value="en-IN-NeerjaNeural">India Female (Neerja)</option>
+                <option value="en-IN-PrabhatNeural">India Male (Prabhat)</option>
+                <option value="en-GB-RyanNeural">UK Male (Ryan)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="label">Flood Max Msgs (per window)</label>
+              <input
+                type="number"
+                min="2"
+                max="50"
+                value={aiFloodMaxMessages}
+                onChange={(e) => setAiFloodMaxMessages(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="label">Flood Window (sec) / Cooldown (min)</label>
+              <div className="split-inputs">
+                <input
+                  type="number"
+                  min="5"
+                  max="300"
+                  value={aiFloodWindowSeconds}
+                  onChange={(e) => setAiFloodWindowSeconds(e.target.value)}
+                />
+                <input
+                  type="number"
+                  min="1"
+                  max="120"
+                  value={aiFloodCooldownMinutes}
+                  onChange={(e) => setAiFloodCooldownMinutes(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div>
               <label className="label">Trigger Keywords (optional, comma-separated)</label>
               <input
                 type="text"
@@ -1078,7 +1186,245 @@ export default function App() {
               <strong>Nemotron Test Reply ({aiTestResult.latencyMs}ms):</strong> {aiTestResult.replyText}
             </div>
           )}
+
+          <div className="voice-tester-box">
+            <label className="label">Interactive TTS Voice Tester</label>
+            <div className="voice-tester-row">
+              <input
+                type="text"
+                value={voicePreviewText}
+                onChange={(e) => setVoicePreviewText(e.target.value)}
+                placeholder="Type English or Hindi/Hinglish text to preview voice..."
+              />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busyAction !== null}
+                onClick={() =>
+                  runAction('voice-test', async () => {
+                    const res = await testVoice({
+                      text: voicePreviewText,
+                      voice: aiVoiceName,
+                      autoLanguageVoice: aiAutoLanguageVoice,
+                    });
+                    setVoicePreviewAudio({
+                      src: `data:${res.mimetype};base64,${res.audioBase64}`,
+                      voice: res.voice,
+                      format: res.format,
+                    });
+                    setFeedback({ type: 'success', text: `Synthesized preview with ${res.voice} (${res.format}).` });
+                  })
+                }
+              >
+                {busyAction === 'voice-test' ? 'Generating...' : 'Test Voice'}
+              </button>
+            </div>
+            {voicePreviewAudio && (
+              <div className="voice-player-wrap">
+                <audio controls src={voicePreviewAudio.src} />
+                <span className="muted">Voice: {voicePreviewAudio.voice} ({voicePreviewAudio.format})</span>
+              </div>
+            )}
+          </div>
         </form>
+      </section>
+
+      {/* Away / Busy Mode, Catch-Up Digest & Reminders Row */}
+      <section className="grid">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2>Busy / Sleep Mode &amp; Catch-Up Digest</h2>
+              <p className="muted">1-tap status (or text yourself <code>/busy sleeping</code> &amp; <code>/back</code>)</p>
+            </div>
+            <span className={`badge ${session.ai?.busyModeEnabled ? 'badge-warn' : 'badge-success'}`}>
+              {session.ai?.busyModeEnabled ? `Away: ${session.ai.busyProfile}` : 'Online'}
+            </span>
+          </div>
+
+          <div className="busy-pills">
+            {[
+              { id: 'none', label: 'Online (Off)', enabled: false },
+              { id: 'sleeping', label: 'Sleeping 🌙', enabled: true },
+              { id: 'meeting', label: 'In Class / Meeting 🎓', enabled: true },
+              { id: 'driving', label: 'Driving 🚗', enabled: true },
+              { id: 'custom', label: 'Custom Away', enabled: true },
+            ].map((preset) => {
+              const active = preset.enabled
+                ? session.ai?.busyModeEnabled && session.ai?.busyProfile === preset.id
+                : !session.ai?.busyModeEnabled;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`pill ${active ? 'pill-active' : ''}`}
+                  disabled={busyAction !== null}
+                  onClick={() =>
+                    runAction(`busy-${preset.id}`, () =>
+                      setBusyMode({
+                        enabled: preset.enabled,
+                        profile: preset.id,
+                        message: preset.id === 'custom' ? busyMessageInput : undefined,
+                      })
+                    )
+                  }
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="manual-pause-row">
+            <input
+              type="text"
+              value={busyMessageInput}
+              onChange={(e) => setBusyMessageInput(e.target.value)}
+              placeholder="Custom away note (e.g. In lab until 5 PM)"
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busyAction !== null}
+              onClick={() =>
+                runAction('busy-custom-save', () =>
+                  setBusyMode({
+                    enabled: true,
+                    profile: session.ai?.busyProfile && session.ai?.busyProfile !== 'none'
+                      ? session.ai.busyProfile
+                      : 'custom',
+                    message: busyMessageInput,
+                  })
+                )
+              }
+            >
+              Set Note
+            </button>
+          </div>
+
+          <div className="card-header" style={{ marginTop: 10 }}>
+            <strong>Missed Messages Catch-Up ({session.catchupDigest?.length ?? 0})</strong>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={busyAction !== null || !(session.catchupDigest?.length > 0)}
+              onClick={() => runAction('clear-catchup', () => clearCatchupDigest())}
+            >
+              Clear Digest
+            </button>
+          </div>
+
+          <div className="digest-list">
+            {(session.catchupDigest || []).length === 0 ? (
+              <p className="muted">No missed messages logged while in Busy Mode.</p>
+            ) : (
+              session.catchupDigest.slice(0, 12).map((item) => (
+                <div key={item.id} className="digest-item">
+                  <div className="chat-thread-top">
+                    <strong>{item.pushName || item.jid}</strong>
+                    <div className="badge-group">
+                      {item.urgent && <span className="mini-pill mini-paused">Urgent</span>}
+                      {item.isVip && <span className="mini-pill mini-polite">VIP</span>}
+                    </div>
+                  </div>
+                  <div className="muted">{item.snippet}</div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <h2>Scheduled WhatsApp Reminders</h2>
+              <p className="muted">Also works in self-chat via <code>/remind 15m check notes</code></p>
+            </div>
+            <span className="badge badge-neutral">
+              {(session.reminders || []).filter((r) => r.status === 'pending').length} Pending
+            </span>
+          </div>
+
+          <form
+            className="send-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              runAction('create-reminder', async () => {
+                await createReminder({
+                  target: reminderTarget,
+                  when: reminderWhen,
+                  message: reminderText,
+                });
+                setReminderText('');
+                setFeedback({ type: 'success', text: 'Reminder scheduled and synced to Postgres.' });
+              });
+            }}
+          >
+            <div className="split-inputs">
+              <div>
+                <label className="label">When (e.g. 15m, 2h, 21:30)</label>
+                <input
+                  type="text"
+                  value={reminderWhen}
+                  onChange={(e) => setReminderWhen(e.target.value)}
+                  placeholder="15m or 21:30"
+                  required
+                />
+              </div>
+              <div>
+                <label className="label">Target (self or phone)</label>
+                <input
+                  type="text"
+                  value={reminderTarget}
+                  onChange={(e) => setReminderTarget(e.target.value)}
+                  placeholder="self or 9876543210"
+                />
+              </div>
+            </div>
+            <label className="label">Reminder Note</label>
+            <div className="manual-pause-row" style={{ marginTop: 0 }}>
+              <input
+                type="text"
+                value={reminderText}
+                onChange={(e) => setReminderText(e.target.value)}
+                placeholder="Call client / submit form..."
+                required
+              />
+              <button type="submit" className="btn btn-primary btn-sm" disabled={busyAction !== null}>
+                Schedule
+              </button>
+            </div>
+          </form>
+
+          <div className="digest-list">
+            {(session.reminders || []).length === 0 ? (
+              <p className="muted">No reminders scheduled yet.</p>
+            ) : (
+              session.reminders.slice(0, 12).map((r) => (
+                <div key={r.id} className="digest-item">
+                  <div className="chat-thread-top">
+                    <strong>#{r.id} · {new Date(r.dueAtMs).toLocaleString()}</strong>
+                    <div className="badge-group">
+                      <span className={`mini-pill ${r.status === 'pending' ? 'mini-media' : r.status === 'sent' ? 'mini-polite' : 'mini-paused'}`}>
+                        {r.status}
+                      </span>
+                      {r.status === 'pending' && (
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => runAction(`cancel-rem-${r.id}`, () => deleteReminder(r.id))}
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div>{r.message}</div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
       </section>
 
       {/* Per-Contact Controls & Human Takeover Card */}
@@ -1319,6 +1665,12 @@ export default function App() {
             <span className="stat-label">PDFs / Stickers</span>
             <strong className="stat-value">
               {session.stats?.documentReplies ?? 0} / {session.stats?.stickerReplies ?? 0}
+            </strong>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-label">Links / Spam Blocked</span>
+            <strong className="stat-value">
+              {session.stats?.linksRead ?? 0} / {session.stats?.floodBlocked ?? 0}
             </strong>
           </div>
         </div>

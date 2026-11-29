@@ -175,6 +175,67 @@ export const createWhatsAppController = (service = defaultService) => ({
       return next(error);
     }
   },
+
+  setBusyMode: (req, res, next) => {
+    try {
+      const { enabled, profile, message } = req.body ?? {};
+      const updated = service.setBusyMode(req.tenantId, { enabled, profile, message });
+      return res.json({ status: true, data: updated });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  getCatchup: (req, res) => {
+    return res.json({
+      status: true,
+      data: service.getCatchupDigest(req.tenantId),
+    });
+  },
+
+  clearCatchup: (req, res) => {
+    return res.json({
+      status: true,
+      data: service.clearCatchupDigest(req.tenantId),
+    });
+  },
+
+  listReminders: (req, res) => {
+    return res.json({
+      status: true,
+      data: service.listReminders(req.tenantId),
+    });
+  },
+
+  createReminder: (req, res, next) => {
+    try {
+      const { target, when, dueAtMs, message } = req.body ?? {};
+      const entry = service.createReminder(req.tenantId, { target, when, dueAtMs, message });
+      return res.json({ status: true, data: entry });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  cancelReminder: (req, res) => {
+    const result = service.cancelReminder(req.tenantId, req.params.id);
+    return res.json({ status: true, data: result });
+  },
+
+  testVoice: async (req, res, next) => {
+    try {
+      const { text, voice, autoLanguageVoice, isVip } = req.body ?? {};
+      const result = await service.synthesizeVoicePreview(req.tenantId, {
+        text,
+        voice,
+        autoLanguageVoice,
+        isVip,
+      });
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
 });
 
 export const whatsappController = createWhatsAppController();

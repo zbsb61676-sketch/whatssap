@@ -25,6 +25,17 @@ export const createWhatsAppRouter = (service) => {
   router.get('/chats', ctrl.getChats);
   router.get('/chat-history', ctrl.getChatHistory);
 
+  router.post('/busy-mode', ctrl.setBusyMode);
+  router.get('/catchup', ctrl.getCatchup);
+  router.post('/catchup/clear', ctrl.clearCatchup);
+  router.delete('/catchup', ctrl.clearCatchup);
+
+  router.get('/reminders', ctrl.listReminders);
+  router.post('/reminders', ctrl.createReminder);
+  router.delete('/reminders/:id', ctrl.cancelReminder);
+
+  router.post('/voice-test', ctrl.testVoice);
+
   return router;
 };
 

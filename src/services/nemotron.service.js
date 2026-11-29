@@ -89,8 +89,18 @@ export const pickReactionEmoji = ({ text = '', toneMode = 'normal', modality = '
   return value.endsWith('?') ? null : '👍';
 };
 
+export const BUSY_PRESETS = Object.freeze({
+  none: { label: 'Online (Normal)', defaultNote: '' },
+  sleeping: { label: 'Sleeping 🌙', defaultNote: 'Sleeping right now — will reply in the morning.' },
+  meeting: { label: 'In Class / Meeting 🎓', defaultNote: 'Currently in a class or meeting — will get back soon.' },
+  driving: { label: 'Driving 🚗', defaultNote: 'Driving right now — cannot check messages safely.' },
+  custom: { label: 'Away (Custom)', defaultNote: 'Currently away right now — will respond later.' },
+});
+
+const URGENT_CATCHUP_PATTERN = /\b(urgent|asap|emergency|deadline|invoice|payment|pay|call me|important|hospital|help)\b/i;
+
 /**
- * Parse WhatsApp AI slash commands (`/voice`, `/roast`, `/tldr`, `/translate`, `/ask`, `/help`).
+ * Parse WhatsApp AI slash commands (`/voice`, `/roast`, `/tldr`, `/translate`, `/ask`, `/help`, `/busy`, `/back`, `/catchup`, `/remind`, `/reminders`).
  */
 export const parseSlashCommand = (rawText) => {
   const trimmed = String(rawText ?? '').trim();
@@ -125,6 +135,21 @@ export const parseSlashCommand = (rawText) => {
   if (rawCmd === 'ask' || rawCmd === 'chat') {
     return { name: 'ask', arg };
   }
+  if (rawCmd === 'busy' || rawCmd === 'away') {
+    return { name: 'busy', arg };
+  }
+  if (rawCmd === 'back' || rawCmd === 'online') {
+    return { name: 'back', arg };
+  }
+  if (rawCmd === 'catchup' || rawCmd === 'digest') {
+    return { name: 'catchup', arg };
+  }
+  if (rawCmd === 'remind' || rawCmd === 'reminder') {
+    return { name: 'remind', arg };
+  }
+  if (rawCmd === 'reminders') {
+    return { name: 'reminders', arg };
+  }
 
   return null;
 };
@@ -133,10 +158,15 @@ export const SLASH_HELP_TEXT = [
   '🤖 *Nemotron AI Slash Commands*',
   '• */voice* <text> — Convert text into an AI voice note',
   '• */roast* <topic/msg> — Generate a savage 2-line comeback',
-  '• */tldr* <text or reply> — Crisp 3-bullet summary',
+  '• */tldr* <text/URL or reply> — Crisp 3-bullet summary',
   '• */translate* <lang> <text> — Natural translation (e.g. /translate hindi ...)',
   '• */ask* <question> — Direct answer from Nemotron 3 Ultra',
-  '• Send any *PDF / .txt / photo / voice note / sticker* and AI will read & reply!',
+  '• */busy* [sleeping|meeting|driving|note] — Toggle Away Mode (Self-Chat)',
+  '• */back* — Exit Busy Mode & view Catch-Up summary (Self-Chat)',
+  '• */catchup* [clear] — View/clear missed messages while busy (Self-Chat)',
+  '• */remind* <10m|21:30> <note> — Set WhatsApp reminder (Self-Chat)',
+  '• */reminders* — List pending scheduled reminders (Self-Chat)',
+  '• Share any *YouTube/URL, PDF, photo, voice note, or sticker* and AI will inspect it!',
 ].join('\n');
 
 /**
@@ -189,7 +219,8 @@ export class NemotronService {
     this.configs = new Map();
     this.histories = new Map(); // tenantId -> Map<senderJid, { messages, pushName, updatedAt }>
     this.pausedContacts = new Map(); // tenantId -> Map<canonicalJid, { jid, label, reason, pausedAt, resumeAt }>
-    this.stats = new Map(); // tenantId -> { totalReplies, textReplies, imageReplies, audioReplies, savageReplies, politeReplies }
+    this.stats = new Map(); // tenantId -> analytics counters
+    this.catchupDigests = new Map(); // tenantId -> Array<{ jid, pushName, snippet, urgent, isVip, timestamp }>
   }
 
   getScopedFilePath(subdir, prefix, tenantId) {
@@ -250,6 +281,16 @@ export class NemotronService {
       slashCommandsEnabled: process.env.NEMOTRON_SLASH_COMMANDS !== 'false',
       documentRepliesEnabled: process.env.NEMOTRON_DOCUMENT_REPLIES !== 'false',
       stickerRepliesEnabled: process.env.NEMOTRON_STICKER_REPLIES !== 'false',
+      linkReaderEnabled: process.env.NEMOTRON_LINK_READER !== 'false',
+      autoLanguageVoice: process.env.NEMOTRON_AUTO_LANGUAGE_VOICE !== 'false',
+      vipVoiceName: (process.env.NEMOTRON_VIP_VOICE_NAME || '').trim(),
+      busyModeEnabled: false,
+      busyProfile: 'none',
+      busyMessage: '',
+      floodShieldEnabled: process.env.NEMOTRON_FLOOD_SHIELD !== 'false',
+      floodMaxMessages: Number(process.env.NEMOTRON_FLOOD_MAX_MESSAGES ?? 8),
+      floodWindowSeconds: Number(process.env.NEMOTRON_FLOOD_WINDOW_SECONDS ?? 30),
+      floodCooldownMinutes: Number(process.env.NEMOTRON_FLOOD_COOLDOWN_MINUTES ?? 5),
       temperature: Number(process.env.NEMOTRON_TEMPERATURE ?? 0.7),
       maxTokens: Number(process.env.NEMOTRON_MAX_TOKENS ?? 1024),
       skipQuietHours: process.env.NEMOTRON_SKIP_QUIET_HOURS === 'true',
@@ -329,6 +370,16 @@ export class NemotronService {
       slashCommandsEnabled: config.slashCommandsEnabled !== false,
       documentRepliesEnabled: config.documentRepliesEnabled !== false,
       stickerRepliesEnabled: config.stickerRepliesEnabled !== false,
+      linkReaderEnabled: config.linkReaderEnabled !== false,
+      autoLanguageVoice: config.autoLanguageVoice !== false,
+      vipVoiceName: config.vipVoiceName ? resolveVoiceName(config.vipVoiceName) : '',
+      busyModeEnabled: Boolean(config.busyModeEnabled),
+      busyProfile: BUSY_PRESETS[config.busyProfile] ? config.busyProfile : 'none',
+      busyMessage: config.busyMessage || '',
+      floodShieldEnabled: config.floodShieldEnabled !== false,
+      floodMaxMessages: Number(config.floodMaxMessages ?? 8),
+      floodWindowSeconds: Number(config.floodWindowSeconds ?? 30),
+      floodCooldownMinutes: Number(config.floodCooldownMinutes ?? 5),
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       skipQuietHours: Boolean(config.skipQuietHours),
@@ -443,6 +494,42 @@ export class NemotronService {
         ? resolveVoiceName(updates.voiceName)
         : resolveVoiceName(current.voiceName);
 
+    const vipVoiceName =
+      typeof updates.vipVoiceName === 'string'
+        ? updates.vipVoiceName.trim()
+          ? resolveVoiceName(updates.vipVoiceName)
+          : ''
+        : current.vipVoiceName || '';
+
+    const busyModeEnabled =
+      updates.busyModeEnabled !== undefined ? Boolean(updates.busyModeEnabled) : Boolean(current.busyModeEnabled);
+
+    const busyProfile = updates.busyProfile && BUSY_PRESETS[updates.busyProfile]
+      ? updates.busyProfile
+      : busyModeEnabled
+      ? current.busyProfile && current.busyProfile !== 'none'
+        ? current.busyProfile
+        : 'custom'
+      : 'none';
+
+    const busyMessage =
+      typeof updates.busyMessage === 'string' ? updates.busyMessage.trim() : current.busyMessage || '';
+
+    const floodMaxMessages =
+      updates.floodMaxMessages !== undefined && !Number.isNaN(Number(updates.floodMaxMessages))
+        ? Math.min(50, Math.max(2, Math.round(Number(updates.floodMaxMessages))))
+        : Number(current.floodMaxMessages ?? 8);
+
+    const floodWindowSeconds =
+      updates.floodWindowSeconds !== undefined && !Number.isNaN(Number(updates.floodWindowSeconds))
+        ? Math.min(300, Math.max(5, Math.round(Number(updates.floodWindowSeconds))))
+        : Number(current.floodWindowSeconds ?? 30);
+
+    const floodCooldownMinutes =
+      updates.floodCooldownMinutes !== undefined && !Number.isNaN(Number(updates.floodCooldownMinutes))
+        ? Math.min(120, Math.max(1, Math.round(Number(updates.floodCooldownMinutes))))
+        : Number(current.floodCooldownMinutes ?? 5);
+
     const temperature =
       updates.temperature !== undefined && !Number.isNaN(Number(updates.temperature))
         ? Math.min(2, Math.max(0, Number(updates.temperature)))
@@ -518,6 +605,25 @@ export class NemotronService {
         updates.stickerRepliesEnabled !== undefined
           ? Boolean(updates.stickerRepliesEnabled)
           : current.stickerRepliesEnabled !== false,
+      linkReaderEnabled:
+        updates.linkReaderEnabled !== undefined
+          ? Boolean(updates.linkReaderEnabled)
+          : current.linkReaderEnabled !== false,
+      autoLanguageVoice:
+        updates.autoLanguageVoice !== undefined
+          ? Boolean(updates.autoLanguageVoice)
+          : current.autoLanguageVoice !== false,
+      vipVoiceName,
+      busyModeEnabled,
+      busyProfile: busyModeEnabled ? busyProfile : 'none',
+      busyMessage,
+      floodShieldEnabled:
+        updates.floodShieldEnabled !== undefined
+          ? Boolean(updates.floodShieldEnabled)
+          : current.floodShieldEnabled !== false,
+      floodMaxMessages,
+      floodWindowSeconds,
+      floodCooldownMinutes,
       temperature,
       maxTokens,
       skipQuietHours:
@@ -541,6 +647,9 @@ export class NemotronService {
       documentReplies: 0,
       stickerReplies: 0,
       voiceOutReplies: 0,
+      linkReplies: 0,
+      linksRead: 0,
+      floodBlocked: 0,
       savageReplies: 0,
       politeReplies: 0,
     };
@@ -551,19 +660,22 @@ export class NemotronService {
     if (
       this.histories.has(cleanTenantId) &&
       this.pausedContacts.has(cleanTenantId) &&
-      this.stats.has(cleanTenantId)
+      this.stats.has(cleanTenantId) &&
+      this.catchupDigests.has(cleanTenantId)
     ) {
       return {
         cleanTenantId,
         historyMap: this.histories.get(cleanTenantId),
         pausedMap: this.pausedContacts.get(cleanTenantId),
         statsObj: this.stats.get(cleanTenantId),
+        catchupList: this.catchupDigests.get(cleanTenantId),
       };
     }
 
     const historyMap = new Map();
     const pausedMap = new Map();
     let statsObj = this.defaultStats();
+    let catchupList = [];
 
     if (fs.existsSync(filePath)) {
       try {
@@ -589,6 +701,9 @@ export class NemotronService {
         if (parsed.stats && typeof parsed.stats === 'object') {
           statsObj = { ...statsObj, ...parsed.stats };
         }
+        if (Array.isArray(parsed.catchupDigest)) {
+          catchupList = parsed.catchupDigest.slice(-50);
+        }
       } catch {
         // Ignore corrupt history file
       }
@@ -597,7 +712,8 @@ export class NemotronService {
     this.histories.set(cleanTenantId, historyMap);
     this.pausedContacts.set(cleanTenantId, pausedMap);
     this.stats.set(cleanTenantId, statsObj);
-    return { cleanTenantId, historyMap, pausedMap, statsObj };
+    this.catchupDigests.set(cleanTenantId, catchupList);
+    return { cleanTenantId, historyMap, pausedMap, statsObj, catchupList };
   }
 
   persistTenantStorage(tenantId) {
@@ -605,6 +721,7 @@ export class NemotronService {
     const historyMap = this.histories.get(cleanTenantId) ?? new Map();
     const pausedMap = this.pausedContacts.get(cleanTenantId) ?? new Map();
     const statsObj = this.stats.get(cleanTenantId) ?? this.defaultStats();
+    const catchupList = (this.catchupDigests.get(cleanTenantId) ?? []).slice(-50);
 
     // Trim oldest histories if contact count exceeds limit
     while (historyMap.size > this.maxPersistedContacts) {
@@ -620,6 +737,7 @@ export class NemotronService {
           histories: Object.fromEntries(historyMap),
           pausedContacts: Object.fromEntries(pausedMap),
           stats: statsObj,
+          catchupDigest: catchupList,
         },
         null,
         2
@@ -627,6 +745,84 @@ export class NemotronService {
       'utf8'
     );
     this.onStateMutated?.();
+  }
+
+  setBusyMode(tenantId, { enabled, profile, message } = {}) {
+    const isEnabled = enabled !== undefined ? Boolean(enabled) : profile && profile !== 'none';
+    const nextProfile = !isEnabled
+      ? 'none'
+      : BUSY_PRESETS[profile] && profile !== 'none'
+      ? profile
+      : 'custom';
+    const note =
+      typeof message === 'string' && message.trim()
+        ? message.trim()
+        : BUSY_PRESETS[nextProfile]?.defaultNote || '';
+
+    return this.updateConfig(tenantId, {
+      busyModeEnabled: isEnabled,
+      busyProfile: nextProfile,
+      busyMessage: isEnabled ? note : '',
+    });
+  }
+
+  recordCatchupItem(tenantId, { jid, pushName, snippet, isVip = false } = {}) {
+    const { cleanTenantId, catchupList } = this.ensureTenantStorageLoaded(tenantId);
+    const cleanSnippet = String(snippet ?? '').trim().slice(0, 220);
+    if (!cleanSnippet) return null;
+
+    const item = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      jid,
+      pushName: pushName || null,
+      snippet: cleanSnippet,
+      urgent: URGENT_CATCHUP_PATTERN.test(cleanSnippet),
+      isVip: Boolean(isVip),
+      timestamp: new Date().toISOString(),
+    };
+    catchupList.push(item);
+    if (catchupList.length > 50) {
+      catchupList.splice(0, catchupList.length - 50);
+    }
+    this.persistTenantStorage(cleanTenantId);
+    return item;
+  }
+
+  getCatchupDigest(tenantId) {
+    const { catchupList } = this.ensureTenantStorageLoaded(tenantId);
+    return [...catchupList].reverse();
+  }
+
+  clearCatchupDigest(tenantId) {
+    const { cleanTenantId, catchupList } = this.ensureTenantStorageLoaded(tenantId);
+    catchupList.length = 0;
+    this.persistTenantStorage(cleanTenantId);
+    return { cleared: true };
+  }
+
+  formatCatchupText(tenantId) {
+    const items = this.getCatchupDigest(tenantId);
+    if (items.length === 0) {
+      return '📭 *Catch-Up Digest:* No missed messages logged while you were away.';
+    }
+    const lines = [`📬 *Catch-Up Digest (${items.length} message${items.length === 1 ? '' : 's'}):*`];
+    for (const item of items.slice(0, 15)) {
+      const tags = [item.urgent ? '🚨 URGENT' : null, item.isVip ? '⭐ VIP' : null].filter(Boolean);
+      const tagStr = tags.length > 0 ? ` [${tags.join(' | ')}]` : '';
+      const who = item.pushName || item.jid;
+      lines.push(`• *${who}*${tagStr}: ${item.snippet}`);
+    }
+    if (items.length > 15) {
+      lines.push(`_...and ${items.length - 15} earlier messages. View all on the dashboard._`);
+    }
+    return lines.join('\n');
+  }
+
+  incrementFloodBlocked(tenantId) {
+    const { cleanTenantId, statsObj } = this.ensureTenantStorageLoaded(tenantId);
+    statsObj.floodBlocked = (statsObj.floodBlocked || 0) + 1;
+    this.persistTenantStorage(cleanTenantId);
+    return statsObj.floodBlocked;
   }
 
   /**
@@ -839,10 +1035,17 @@ export class NemotronService {
   }
 
   getChatDashboard(tenantId) {
-    const { cleanTenantId, statsObj } = this.ensureTenantStorageLoaded(tenantId);
+    const { cleanTenantId, statsObj, catchupList } = this.ensureTenantStorageLoaded(tenantId);
+    const config = this.getConfig(cleanTenantId);
     return {
       stats: { ...this.defaultStats(), ...statsObj },
       contacts: this.listContacts(cleanTenantId),
+      catchupDigest: [...catchupList].reverse(),
+      busyMode: {
+        enabled: Boolean(config.busyModeEnabled),
+        profile: config.busyProfile || 'none',
+        message: config.busyMessage || '',
+      },
     };
   }
 
@@ -878,7 +1081,7 @@ export class NemotronService {
     this.persistTenantStorage(cleanTenantId);
   }
 
-  buildSystemPrompt(config, tonePreference = 'default') {
+  buildSystemPrompt(config, tonePreference = 'default', options = {}) {
     const parts = [];
     if (config.personaName) {
       parts.push(`Your assistant persona name is "${config.personaName}".`);
@@ -899,6 +1102,19 @@ export class NemotronService {
           '- Mirror the sender’s tone, energy, and language naturally (English, Hinglish, Hindi, casual chat).',
           '- If the sender is polite or asks a real question, reply clearly, helpfully, and briefly.',
           '- If the sender uses slang, cusses, insults, or trash-talks you, DO NOT sound robotic or overly apologetic—clap back with a witty, confident, savage comeback matching their energy in 1–2 punchy lines (no threats of violence, hate slurs, or leaking personal info).',
+        ].join('\n')
+      );
+    }
+    if (config.busyModeEnabled && !options.isSelfChat) {
+      const reason =
+        config.busyMessage ||
+        BUSY_PRESETS[config.busyProfile]?.defaultNote ||
+        BUSY_PRESETS.custom.defaultNote;
+      parts.push(
+        [
+          `OWNER BUSY / AWAY MODE (${String(config.busyProfile || 'away').toUpperCase()}):`,
+          `- Status note: "${reason}"`,
+          '- Politely let the sender know the owner is currently away and when/why if noted above, ask if anything is urgent to flag in their Catch-Up Digest, and do not invent unavailable commitments.',
         ].join('\n')
       );
     }
@@ -1003,7 +1219,7 @@ export class NemotronService {
     }));
 
     const messages = [
-      { role: 'system', content: this.buildSystemPrompt(config, isSelfChat ? 'default' : preference) },
+      { role: 'system', content: this.buildSystemPrompt(config, isSelfChat ? 'default' : preference, { isSelfChat }) },
       ...cleanHistoryMessages,
     ];
 
@@ -1127,7 +1343,10 @@ export class NemotronService {
       });
       historyUserSummary = `${senderPrefix}[Sent a voice note${durationLabel}]`;
     } else {
-      messages.push({ role: 'user', content: `${senderPrefix}${userText}` });
+      const linkContextText = meta.linkContext?.enrichedContext
+        ? `\n\n--- Referenced URL / YouTube Info ---\n${meta.linkContext.enrichedContext}`
+        : '';
+      messages.push({ role: 'user', content: `${senderPrefix}${userText}${linkContextText}` });
     }
 
     const result = await this.callChatCompletions(config, apiKey, messages, modelOverride);
@@ -1156,7 +1375,12 @@ export class NemotronService {
       updatedAt: nowIso,
     });
 
+    const linkCount = Array.isArray(meta.linkContext?.summaries) ? meta.linkContext.summaries.length : 0;
     statsObj.totalReplies = (statsObj.totalReplies || 0) + 1;
+    if (linkCount > 0) {
+      statsObj.linkReplies = (statsObj.linkReplies || 0) + 1;
+      statsObj.linksRead = (statsObj.linksRead || 0) + linkCount;
+    }
     if (modality === 'image') statsObj.imageReplies = (statsObj.imageReplies || 0) + 1;
     else if (modality === 'audio') statsObj.audioReplies = (statsObj.audioReplies || 0) + 1;
     else if (modality === 'document') statsObj.documentReplies = (statsObj.documentReplies || 0) + 1;

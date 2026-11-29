@@ -32,14 +32,17 @@ import {
   ValidationError,
 } from './whatsapp.helpers.js';
 import { documentService } from './document.service.js';
+import { linkService } from './link.service.js';
 import { MessagePacer } from './message.pacer.js';
 import {
+  BUSY_PRESETS,
   NemotronService,
   nemotronService,
   parseSlashCommand,
   pickReactionEmoji,
   SLASH_HELP_TEXT,
 } from './nemotron.service.js';
+import { parseReminderInput, ReminderService, reminderService } from './reminder.service.js';
 import { sessionSyncStore } from './session.sync.js';
 import { ttsService } from './tts.service.js';
 
@@ -103,8 +106,21 @@ export class WhatsAppService {
     this.botSentMessageIds = new Set();
     this.inflightBotTargets = new Map();
     this.incomingBatches = new Map();
+    this.floodTracker = new Map();
     this.tts = options.tts ?? ttsService;
     this.documentService = options.documentService ?? documentService;
+    this.linkService = options.linkService ?? linkService;
+    this.reminders =
+      options.reminders ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new ReminderService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+          })
+        : reminderService);
+    if (!options.disableReminderScheduler) {
+      this.reminders.startScheduler((reminder) => this.handleDueReminder(reminder));
+    }
     this.onStateMutated =
       options.onStateMutated ??
       (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
@@ -139,6 +155,7 @@ export class WhatsAppService {
   getStatus(tenantId) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const session = this.sessions.get(cleanTenantId);
+    const dashboard = this.nemotron.getChatDashboard(cleanTenantId);
 
     return {
       tenantId: cleanTenantId,
@@ -151,8 +168,11 @@ export class WhatsAppService {
       updatedAt: session?.updatedAt ?? null,
       pacing: this.pacer.getTenantStats(cleanTenantId),
       ai: this.nemotron.getPublicConfig(cleanTenantId),
-      contacts: this.nemotron.listContacts(cleanTenantId),
-      stats: this.nemotron.getChatDashboard(cleanTenantId).stats,
+      contacts: dashboard.contacts,
+      stats: dashboard.stats,
+      busyMode: dashboard.busyMode,
+      catchupDigest: dashboard.catchupDigest,
+      reminders: this.reminders.listReminders(cleanTenantId),
     };
   }
 
@@ -224,6 +244,108 @@ export class WhatsAppService {
 
   getChatHistory(tenantId, target) {
     return this.nemotron.getChatHistory(sanitizeTenantId(tenantId), target);
+  }
+
+  setBusyMode(tenantId, opts = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const updated = this.nemotron.setBusyMode(cleanTenantId, opts);
+    this.emitStatus(cleanTenantId);
+    return updated;
+  }
+
+  getCatchupDigest(tenantId) {
+    return this.nemotron.getCatchupDigest(sanitizeTenantId(tenantId));
+  }
+
+  clearCatchupDigest(tenantId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.nemotron.clearCatchupDigest(cleanTenantId);
+    this.emitStatus(cleanTenantId);
+    return res;
+  }
+
+  listReminders(tenantId) {
+    return this.reminders.listReminders(sanitizeTenantId(tenantId));
+  }
+
+  createReminder(tenantId, { target, when, dueAtMs, message } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const session = this.sessions.get(cleanTenantId);
+    let targetJid = null;
+    const rawTarget = String(target ?? '').trim();
+
+    if (!rawTarget || rawTarget.toLowerCase() === 'self') {
+      if (session?.sock?.user?.id) {
+        targetJid = stripDeviceFromJid(session.sock.user.id);
+      } else if (session?.phoneNumber) {
+        targetJid = toWhatsAppChatId(session.phoneNumber);
+      } else {
+        throw new ValidationError('Connect WhatsApp or specify a recipient phone number for the reminder.', 400);
+      }
+    } else {
+      targetJid = rawTarget.includes('@') ? assertDirectChatJid(stripDeviceFromJid(rawTarget)) : toWhatsAppChatId(rawTarget);
+    }
+
+    const entry = this.reminders.createReminder(cleanTenantId, {
+      targetJid,
+      when,
+      dueAtMs,
+      message,
+    });
+    this.emitStatus(cleanTenantId);
+    return entry;
+  }
+
+  cancelReminder(tenantId, reminderId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.reminders.cancelReminder(cleanTenantId, reminderId);
+    this.emitStatus(cleanTenantId);
+    return res;
+  }
+
+  async synthesizeVoicePreview(tenantId, { text, voice, autoLanguageVoice, isVip } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
+    const sample = String(text || 'Hey! Your bilingual WhatsApp AI voice note is working live.').slice(0, 250);
+    const audio = await this.tts.synthesizeVoiceNote(sample, {
+      voice: voice || aiPublic.voiceName,
+      vipVoiceName: aiPublic.vipVoiceName,
+      isVip: Boolean(isVip),
+      autoLanguageVoice: autoLanguageVoice !== undefined ? Boolean(autoLanguageVoice) : aiPublic.autoLanguageVoice,
+    });
+    if (!audio?.buffer) {
+      throw new ValidationError('TTS returned empty audio preview', 502);
+    }
+    return {
+      audioBase64: audio.buffer.toString('base64'),
+      mimetype: audio.mimetype,
+      voice: audio.voice,
+      format: audio.format,
+    };
+  }
+
+  async handleDueReminder(reminder) {
+    const cleanTenantId = sanitizeTenantId(reminder.tenantId);
+    const session = this.sessions.get(cleanTenantId);
+    if (!session || session.status !== SESSION_STATUS.CONNECTED || !session.sock) {
+      return false;
+    }
+    const safeJid = assertDirectChatJid(reminder.targetJid);
+    await this.dispatchWhatsAppReply(cleanTenantId, {
+      safeJid,
+      targetKey: null,
+      reactionEmoji: null,
+      voiceAudio: null,
+      replyText: `⏰ *Reminder:* ${reminder.message}`,
+      skipQuietHours: true,
+    });
+    this.emitToTenant(cleanTenantId, 'whatsapp:reminder_sent', {
+      tenantId: cleanTenantId,
+      reminder,
+      timestamp: this.formatTimestamp(),
+    });
+    this.emitStatus(cleanTenantId);
+    return true;
   }
 
   listSessions() {
@@ -559,6 +681,7 @@ export class WhatsAppService {
           });
           this.emitStatus(cleanTenantId);
           this.onStateMutated?.();
+          this.reminders.processDueReminders().catch(() => {});
         }
 
         if (update.connection === 'close') {
@@ -972,13 +1095,63 @@ export class WhatsAppService {
 
     const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
     const slashCmd = aiPublic.slashCommandsEnabled ? parseSlashCommand(incomingText) : null;
-    const isZeroKeyCommand = slashCmd && (slashCmd.name === 'help' || slashCmd.name === 'voice');
+    const ownerOnlyCommands = new Set(['busy', 'back', 'catchup', 'remind', 'reminders']);
+    const isDirectCommand =
+      slashCmd && ['help', 'voice', 'busy', 'back', 'catchup', 'remind', 'reminders'].includes(slashCmd.name);
+
+    if (!isSelfChat && slashCmd && ownerOnlyCommands.has(slashCmd.name)) {
+      return { skipped: true, reason: 'owner_command_only', remoteJid };
+    }
 
     if (!isSelfChat && !aiPublic.enabled) {
       return { skipped: true, reason: 'disabled', remoteJid };
     }
-    if (!aiPublic.hasApiKey && !isZeroKeyCommand) {
+    if (!aiPublic.hasApiKey && !isDirectCommand) {
       return { skipped: true, reason: 'missing_api_key', remoteJid };
+    }
+
+    // Anti-spam Flood Shield check for non-self-chat DMs
+    if (!isSelfChat && aiPublic.floodShieldEnabled) {
+      const canonicalFlood = stripDeviceFromJid(remoteJid);
+      const floodKey = `${cleanTenantId}:${canonicalFlood}`;
+      const nowMs = Date.now();
+      const windowMs = Math.max(5000, Number(aiPublic.floodWindowSeconds ?? 30) * 1000);
+      const maxMsgs = Math.max(2, Number(aiPublic.floodMaxMessages ?? 8));
+      const cooldownMs = Math.max(60000, Number(aiPublic.floodCooldownMinutes ?? 5) * 60 * 1000);
+
+      let entry = this.floodTracker.get(floodKey);
+      if (!entry) {
+        entry = { timestamps: [], mutedUntil: 0 };
+        this.floodTracker.set(floodKey, entry);
+      }
+
+      if (nowMs < entry.mutedUntil) {
+        this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+          tenantId: cleanTenantId,
+          remoteJid,
+          reason: 'flood_shield_muted',
+          timestamp: this.formatTimestamp(),
+        });
+        return { skipped: true, reason: 'flood_shield_muted', remoteJid };
+      }
+
+      entry.timestamps = entry.timestamps.filter((ts) => nowMs - ts <= windowMs);
+      entry.timestamps.push(nowMs);
+      if (entry.timestamps.length > maxMsgs) {
+        entry.mutedUntil = nowMs + cooldownMs;
+        entry.timestamps = [];
+        this.clearPendingBatch(cleanTenantId, canonicalFlood, 'flood_shield_muted');
+        this.nemotron.incrementFloodBlocked(cleanTenantId);
+        this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+          tenantId: cleanTenantId,
+          remoteJid,
+          reason: 'flood_shield_muted',
+          detail: `Cooldown ${aiPublic.floodCooldownMinutes}m`,
+          timestamp: this.formatTimestamp(),
+        });
+        this.emitStatus(cleanTenantId);
+        return { skipped: true, reason: 'flood_shield_muted', remoteJid };
+      }
     }
 
     if (mediaInfo && !incomingText) {
@@ -1015,8 +1188,8 @@ export class WhatsAppService {
       }
     }
 
-    // Fast path for non-LLM slash commands (/help and /voice)
-    if (slashCmd?.name === 'help' || slashCmd?.name === 'voice') {
+    // Fast path for non-LLM slash commands (/help, /voice, /busy, /back, /catchup, /remind, /reminders)
+    if (isDirectCommand) {
       return this.executeDirectSlashCommand(cleanTenantId, {
         msg,
         remoteJid,
@@ -1214,9 +1387,67 @@ export class WhatsAppService {
           replyText = spokenInput;
           if (this.tts) {
             voiceAudio = await this.tts
-              .synthesizeVoiceNote(spokenInput, { voice: aiPublic.voiceName })
+              .synthesizeVoiceNote(spokenInput, {
+                voice: aiPublic.voiceName,
+                autoLanguageVoice: aiPublic.autoLanguageVoice,
+              })
               .catch(() => null);
           }
+        }
+      } else if (slashCmd.name === 'busy') {
+        const parts = slashCmd.arg.split(/\s+/).filter(Boolean);
+        const firstLower = (parts[0] || '').toLowerCase();
+        let profile = 'custom';
+        let customNote = slashCmd.arg;
+
+        if (!firstLower || firstLower === 'sleep' || firstLower === 'sleeping') {
+          profile = 'sleeping';
+          customNote = parts.slice(1).join(' ');
+        } else if (firstLower === 'meeting' || firstLower === 'class') {
+          profile = 'meeting';
+          customNote = parts.slice(1).join(' ');
+        } else if (firstLower === 'driving' || firstLower === 'drive') {
+          profile = 'driving';
+          customNote = parts.slice(1).join(' ');
+        }
+
+        const updated = this.setBusyMode(cleanTenantId, {
+          enabled: true,
+          profile,
+          message: customNote || undefined,
+        });
+        const label = BUSY_PRESETS[updated.busyProfile]?.label || 'Busy Mode';
+        replyText = `🌙 *Busy Mode ON* (${label})\nNote: _${updated.busyMessage}_\nSend */back* when you return to view your Catch-Up Digest.`;
+      } else if (slashCmd.name === 'back') {
+        this.setBusyMode(cleanTenantId, { enabled: false });
+        replyText = `✅ *Back Online!* Busy Mode disabled.\n\n${this.nemotron.formatCatchupText(cleanTenantId)}`;
+      } else if (slashCmd.name === 'catchup') {
+        if (slashCmd.arg.toLowerCase() === 'clear') {
+          this.clearCatchupDigest(cleanTenantId);
+          replyText = '🧹 *Catch-Up Digest cleared.*';
+        } else {
+          replyText = this.nemotron.formatCatchupText(cleanTenantId);
+        }
+      } else if (slashCmd.name === 'remind') {
+        const parsed = parseReminderInput(slashCmd.arg, {
+          tzOffsetMinutes: this.reminders.tzOffsetMinutes,
+        });
+        const created = this.reminders.createReminder(cleanTenantId, {
+          targetJid: safeJid,
+          dueAtMs: parsed.dueAtMs,
+          message: parsed.message,
+        });
+        const dueLabel = dayjs(created.dueAtMs).format('YYYY-MM-DD HH:mm');
+        replyText = `⏰ *Reminder #${created.id} set!*\nI'll ping you (${dueLabel}): "${created.message}"`;
+      } else if (slashCmd.name === 'reminders') {
+        const pending = this.reminders.listReminders(cleanTenantId).filter((r) => r.status === 'pending');
+        if (pending.length === 0) {
+          replyText = '📭 No pending reminders scheduled. Try `/remind 15m check notes`.';
+        } else {
+          replyText = [
+            `⏰ *Pending Reminders (${pending.length}):*`,
+            ...pending.slice(0, 10).map((r) => `• *#${r.id}* (${dayjs(r.dueAtMs).format('MMM D HH:mm')}): ${r.message}`),
+          ].join('\n');
         }
       }
 
@@ -1307,10 +1538,16 @@ export class WhatsAppService {
     }
 
     try {
+      let linkContext = null;
+      if (!mediaPayload && aiPublic.linkReaderEnabled && this.linkService) {
+        linkContext = await this.linkService.enrichPromptWithLinks(combinedText).catch(() => null);
+      }
+
       const aiResult = await this.nemotron.generateReply(cleanTenantId, remoteJid, combinedText, {
         pushName,
         altJid,
         media: mediaPayload,
+        linkContext,
         command,
         isSelfChat,
       });
@@ -1336,6 +1573,9 @@ export class WhatsAppService {
         try {
           voiceAudio = await this.tts.synthesizeVoiceNote(aiResult.replyText, {
             voice: aiPublic.voiceName,
+            vipVoiceName: aiPublic.vipVoiceName,
+            isVip: aiResult.isVip,
+            autoLanguageVoice: aiPublic.autoLanguageVoice,
           });
         } catch {
           voiceAudio = null;
@@ -1356,6 +1596,15 @@ export class WhatsAppService {
         replyText: aiResult.replyText,
         skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
       });
+
+      if (aiPublic.busyModeEnabled && !isSelfChat) {
+        this.nemotron.recordCatchupItem(cleanTenantId, {
+          jid: safeJid,
+          pushName,
+          snippet: previewText,
+          isVip: aiResult.isVip,
+        });
+      }
 
       this.nemotron.recordReplyDelivery(cleanTenantId, safeJid, {
         voiceOut: Boolean(voiceAudio?.buffer),
@@ -1473,6 +1722,7 @@ export class WhatsAppService {
    * Gracefully close all active sockets without wiping saved auth on disk.
    */
   async shutdown() {
+    this.reminders.stopScheduler();
     for (const batchKey of Array.from(this.incomingBatches.keys())) {
       const batch = this.incomingBatches.get(batchKey);
       if (batch) {

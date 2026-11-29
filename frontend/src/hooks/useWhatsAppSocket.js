@@ -16,6 +16,9 @@ const DEFAULT_SESSION = {
   ai: null,
   contacts: [],
   stats: null,
+  busyMode: null,
+  catchupDigest: [],
+  reminders: [],
 };
 
 const DEFAULT_AUTH = {
@@ -258,6 +261,11 @@ export function useWhatsAppSocket(tenantId) {
       appendLog('whatsapp:contact_resumed', `Resumed AI for ${data.jid}`);
     });
 
+    socket.on('whatsapp:reminder_sent', (data) => {
+      if (data?.tenantId && data.tenantId !== tenantRef.current) return;
+      appendLog('whatsapp:reminder_sent', `Reminder sent to ${data.reminder?.targetJid}: "${data.reminder?.message}"`);
+    });
+
     return () => {
       socket.disconnect();
       socketRef.current = null;
@@ -464,6 +472,55 @@ export function useWhatsAppSocket(tenantId) {
     [callApi]
   );
 
+  const setBusyMode = useCallback(
+    async ({ enabled, profile, message }) => {
+      const data = await callApi('/busy-mode', { body: { enabled, profile, message } });
+      setSession((prev) => ({
+        ...prev,
+        ai: data,
+        busyMode: { enabled: data.busyModeEnabled, profile: data.busyProfile, message: data.busyMessage },
+      }));
+      appendLog('POST /busy-mode', data.busyModeEnabled ? `Busy ON (${data.busyProfile})` : 'Back Online');
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const clearCatchupDigest = useCallback(async () => {
+    const data = await callApi('/catchup/clear', { body: {} });
+    appendLog('POST /catchup/clear', 'Cleared catch-up digest');
+    return data;
+  }, [callApi, appendLog]);
+
+  const createReminder = useCallback(
+    async ({ target, when, message }) => {
+      const data = await callApi('/reminders', { body: { target, when, message } });
+      appendLog('POST /reminders', `Scheduled #${data.id}: "${data.message}"`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const deleteReminder = useCallback(
+    async (id) => {
+      const data = await callApi(`/reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      appendLog('DELETE /reminders', `Cancelled reminder #${id}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const testVoice = useCallback(
+    async ({ text, voice, autoLanguageVoice, isVip }) => {
+      const data = await callApi('/voice-test', {
+        body: { text, voice, autoLanguageVoice, isVip },
+      });
+      appendLog('POST /voice-test', `Previewed voice ${data.voice} (${data.format})`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
   return {
     auth,
     session,
@@ -484,6 +541,11 @@ export function useWhatsAppSocket(tenantId) {
     resumeContact,
     setContactTone,
     fetchChatHistory,
+    setBusyMode,
+    clearCatchupDigest,
+    createReminder,
+    deleteReminder,
+    testVoice,
     refreshStatus: fetchStatus,
     refreshTenants: fetchAllTenants,
   };

@@ -31,6 +31,53 @@ export const resolveVoiceName = (voice) => {
   return DEFAULT_TTS_VOICE;
 };
 
+const DEVANAGARI_PATTERN = /[\u0900-\u097F]/;
+const ROMAN_HINDI_WORDS =
+  /\b(kya|hai|hain|nahi|haan|hoon|aaj|kal|kaise|bahut|theek|acha|achha|chalo|abhi|bhai|yaar|matlab|paisa|karo|karna|hogaya|samjha|batao|sunao|mera|meri|tera|tere|tum|aap|kaha|kyu|kyun)\b/gi;
+const FEMALE_VOICE_HINT = /(neerja|swara|ava|aria|jenny|sonia|natasha|libby)/i;
+
+/**
+ * Detect whether spoken text is Hindi/Hinglish vs English for neural voice auto-switching.
+ */
+export const detectSpeechLanguage = (text) => {
+  const value = String(text ?? '');
+  if (!value.trim()) return 'en';
+  if (DEVANAGARI_PATTERN.test(value)) return 'hi';
+  const matches = value.match(ROMAN_HINDI_WORDS) || [];
+  return matches.length >= 2 ? 'hi' : 'en';
+};
+
+/**
+ * Choose the optimal Edge Neural voice matching friend/VIP profile and reply language.
+ */
+export const autoSelectVoice = ({
+  text = '',
+  preferredVoice = DEFAULT_TTS_VOICE,
+  isVip = false,
+  vipVoiceName = '',
+  autoLanguageVoice = true,
+} = {}) => {
+  const baseVoice =
+    isVip && String(vipVoiceName || '').trim()
+      ? resolveVoiceName(vipVoiceName)
+      : resolveVoiceName(preferredVoice);
+
+  if (!autoLanguageVoice) {
+    return baseVoice;
+  }
+
+  const isFemale = FEMALE_VOICE_HINT.test(baseVoice);
+  const lang = detectSpeechLanguage(text);
+
+  if (lang === 'hi') {
+    return isFemale ? 'hi-IN-SwaraNeural' : 'hi-IN-MadhurNeural';
+  }
+  if (baseVoice.startsWith('hi-IN-')) {
+    return isFemale ? 'en-IN-NeerjaNeural' : 'en-IN-PrabhatNeural';
+  }
+  return baseVoice;
+};
+
 /**
  * Strip markdown/URLs/excess symbols so spoken voice notes sound natural instead of reading punctuation.
  */
@@ -155,7 +202,13 @@ export class TtsService {
       return null;
     }
 
-    const voice = resolveVoiceName(options.voice);
+    const voice = autoSelectVoice({
+      text: spokenText,
+      preferredVoice: options.voice,
+      isVip: options.isVip,
+      vipVoiceName: options.vipVoiceName,
+      autoLanguageVoice: options.autoLanguageVoice !== false,
+    });
     const mp3Buffer = await this.fetchEdgeMp3(spokenText, voice);
     const oggBuffer = await this.transcodeFn(mp3Buffer);
 

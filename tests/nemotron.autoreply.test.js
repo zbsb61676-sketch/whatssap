@@ -7,10 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
 import { closeSocket, emitToTenant, initSocket } from '../src/core/socket.js';
+import { assertSafePublicUrl, extractUrlsFromText, LinkService, parseYouTubeVideoId } from '../src/services/link.service.js';
 import { MessagePacer } from '../src/services/message.pacer.js';
 import { detectMessageVibe, NemotronService, parseSlashCommand, pickReactionEmoji, stripReasoningTags } from '../src/services/nemotron.service.js';
 import { DocumentService } from '../src/services/document.service.js';
-import { cleanTextForSpeech, TtsService } from '../src/services/tts.service.js';
+import { parseReminderInput } from '../src/services/reminder.service.js';
+import { autoSelectVoice, cleanTextForSpeech, detectSpeechLanguage, TtsService } from '../src/services/tts.service.js';
 import {
   assertDirectChatJid,
   cleanPhoneNumber,
@@ -1116,4 +1118,253 @@ test('PDF documents, Sticker Vision, Self-Chat Copilot, and Slash Commands work 
   assert.equal(dashboard.contacts.some((c) => c.jid === selfJid && c.paused), false);
 
   await service.shutdown();
+});
+
+test('Link/YouTube summarizer, SSRF protection, bilingual TTS auto-switch, Busy mode, Reminders, and Flood Shield work end-to-end', async (t) => {
+  // 1. URL / YouTube extraction & SSRF blocking checks
+  assert.deepEqual(extractUrlsFromText('Check https://youtu.be/dQw4w9WgXcQ, and https://example.com/news.'), [
+    'https://youtu.be/dQw4w9WgXcQ',
+    'https://example.com/news',
+  ]);
+  assert.equal(parseYouTubeVideoId('https://www.youtube.com/shorts/abcDEF12345'), 'abcDEF12345');
+
+  await assert.rejects(() => assertSafePublicUrl('http://127.0.0.1:3001/api/health', { skipDnsLookup: true }), /blocked/i);
+  await assert.rejects(() => assertSafePublicUrl('http://169.254.169.254/latest/meta-data', { skipDnsLookup: true }), /blocked/i);
+  await assert.rejects(() => assertSafePublicUrl('http://localhost:8080', { skipDnsLookup: true }), /blocked/i);
+  await assert.rejects(
+    () => assertSafePublicUrl('https://evil.example', { lookupFn: async () => [{ address: '10.0.0.5', family: 4 }] }),
+    /private/i
+  );
+
+  // 2. Bilingual speech detection & voice auto-switching checks
+  assert.equal(detectSpeechLanguage('नमस्ते भाई कैसे हो'), 'hi');
+  assert.equal(detectSpeechLanguage('Kya haal hai bhai aaj sab theek hai'), 'hi');
+  assert.equal(detectSpeechLanguage('Good morning, please send the report'), 'en');
+  assert.equal(
+    autoSelectVoice({ text: 'Aaj kaise ho bhai?', preferredVoice: 'en-IN-PrabhatNeural', autoLanguageVoice: true }),
+    'hi-IN-MadhurNeural'
+  );
+  assert.equal(
+    autoSelectVoice({
+      text: 'Please share invoice',
+      preferredVoice: 'en-IN-PrabhatNeural',
+      vipVoiceName: 'en-US-AndrewNeural',
+      isVip: true,
+    }),
+    'en-US-AndrewNeural'
+  );
+
+  // 3. Reminder parsing checks
+  const nowFixed = Date.UTC(2026, 10, 29, 12, 0, 0);
+  const rel = parseReminderInput('25m Submit assignment', { nowMs: nowFixed });
+  assert.equal(rel.dueAtMs, nowFixed + 25 * 60 * 1000);
+  assert.equal(rel.message, 'Submit assignment');
+  const clk = parseReminderInput('21:30 Call dad', { nowMs: nowFixed, tzOffsetMinutes: 330 });
+  assert.ok(clk.dueAtMs > nowFixed);
+  assert.equal(clk.message, 'Call dad');
+
+  // 4. Full WhatsAppService + REST API integration test
+  const baseDir = createTempDir();
+  const capturedPrompts = [];
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      capturedPrompts.push(body);
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: body.model,
+            choices: [{ message: { content: 'Acknowledged and logged!' } }],
+          };
+        },
+      };
+    },
+  });
+
+  nemotron.updateConfig('t_all4', {
+    enabled: true,
+    apiKey: 'nvapi-all4-key-9999',
+    vipContacts: ['98765 77777'],
+    debounceMs: 0,
+    reactionsEnabled: false,
+    voiceReplyMode: 'off',
+    floodShieldEnabled: true,
+    floodMaxMessages: 3,
+    floodWindowSeconds: 60,
+    floodCooldownMinutes: 5,
+    skipQuietHours: true,
+  });
+
+  const linkSvc = new LinkService({
+    fetchFn: async (url) => {
+      if (url.includes('youtube.com/oembed')) {
+        return {
+          ok: true,
+          url,
+          headers: { get: () => 'application/json' },
+          async text() {
+            return JSON.stringify({ title: 'Nemotron 3 Architecture Deep Dive', author_name: 'NVIDIA Developer' });
+          },
+        };
+      }
+      return {
+        ok: true,
+        url,
+        headers: { get: () => 'text/html' },
+        async text() {
+          return '<html><head><title>NVIDIA AI Release</title><meta name="description" content="Multi-modal gateway announcement"></head><body>Open weights benchmarks and latency results.</body></html>';
+        },
+      };
+    },
+  });
+
+  const synthVoices = [];
+  const tts = new TtsService({
+    synthesizeMp3Fn: async (_spoken, voice) => {
+      synthVoices.push(voice);
+      return Buffer.from('mp3-preview-bytes');
+    },
+    transcodeFn: async () => Buffer.from('ogg-preview-bytes'),
+  });
+
+  const sentMessages = [];
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    linkService: linkSvc,
+    tts,
+    disableReminderScheduler: true,
+    emitToTenant,
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage(chatId, payload) {
+          sentMessages.push({ chatId, payload });
+          return { key: { id: `out-${sentMessages.length}` } };
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  const app = createApp({ service, authService: null, corsOrigin: true });
+  const server = http.createServer(app);
+  initSocket(server, true);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    await service.shutdown();
+    await closeSocket();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  await service.initializeSession('t_all4');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  const selfJid = '911111111111@s.whatsapp.net';
+  const vipJid = '919876577777@s.whatsapp.net';
+  const spamJid = '919876588888@s.whatsapp.net';
+
+  // A. Friends cannot run owner-only commands (/busy, /catchup, /remind)
+  const blockedCmd = await service.handleIncomingMessage('t_all4', {
+    key: { id: 'fr-cmd-1', fromMe: false, remoteJid: spamJid },
+    message: { conversation: '/busy sleeping' },
+  });
+  assert.equal(blockedCmd.reason, 'owner_command_only');
+
+  // B. Self-Chat /busy sleeping enables Busy Mode
+  const busyRes = await service.handleIncomingMessage('t_all4', {
+    key: { id: 'self-busy', fromMe: true, remoteJid: selfJid },
+    message: { conversation: '/busy sleeping back at 7am' },
+  });
+  assert.equal(busyRes.replied, true);
+  assert.equal(nemotron.getPublicConfig('t_all4').busyModeEnabled, true);
+  assert.equal(nemotron.getPublicConfig('t_all4').busyProfile, 'sleeping');
+
+  // C. VIP shares YouTube + Webpage URL during Busy Mode -> enriches LLM + logs urgent VIP Catch-Up item
+  const linkRes = await service.handleIncomingMessage('t_all4', {
+    key: { id: 'vip-link', fromMe: false, remoteJid: vipJid },
+    pushName: 'VIP Meera',
+    message: { conversation: 'URGENT check this video https://youtu.be/dQw4w9WgXcQ please!' },
+  });
+  assert.equal(linkRes.replied, true);
+  assert.ok(capturedPrompts[0].messages[0].content.includes('OWNER BUSY / AWAY MODE'));
+  assert.ok(capturedPrompts[0].messages.at(-1).content.includes('Nemotron 3 Architecture Deep Dive'));
+
+  // Self-Chat /back turns off Busy Mode & returns formatted Catch-Up Digest
+  const backRes = await service.handleIncomingMessage('t_all4', {
+    key: { id: 'self-back', fromMe: true, remoteJid: selfJid },
+    message: { conversation: '/back' },
+  });
+  assert.equal(backRes.replied, true);
+  assert.equal(nemotron.getPublicConfig('t_all4').busyModeEnabled, false);
+  assert.ok(backRes.replyText.includes('VIP Meera'));
+  assert.ok(backRes.replyText.includes('URGENT'));
+
+  // D. Self-Chat /remind persists & ReminderService dispatches due reminder
+  const remRes = await service.handleIncomingMessage('t_all4', {
+    key: { id: 'self-rem', fromMe: true, remoteJid: selfJid },
+    message: { conversation: '/remind 10m Upload slides' },
+  });
+  assert.equal(remRes.replied, true);
+  service.reminders.onDueHandler = (item) => service.handleDueReminder(item);
+  const dueDispatched = await service.reminders.processDueReminders(Date.now() + 20 * 60 * 1000);
+  assert.equal(dueDispatched.length, 1);
+  assert.ok(sentMessages.some((m) => m.chatId === selfJid && m.payload.text?.includes('Upload slides')));
+
+  // REST checks: voice-test (Hindi auto-switch), reminders list/create/cancel, busy-mode & catchup clear
+  const voiceTestHttp = await fetch(`${baseUrl}/api/whatsapp/voice-test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tenant-id': 't_all4' },
+    body: JSON.stringify({ text: 'नमस्ते भाई कैसे हो', voice: 'en-IN-PrabhatNeural', autoLanguageVoice: true }),
+  });
+  const voiceJson = await voiceTestHttp.json();
+  assert.equal(voiceTestHttp.status, 200);
+  assert.equal(voiceJson.data.voice, 'hi-IN-MadhurNeural');
+  assert.ok(voiceJson.data.audioBase64.length > 0);
+  assert.equal(synthVoices.at(-1), 'hi-IN-MadhurNeural');
+
+  const clearCatchupHttp = await fetch(`${baseUrl}/api/whatsapp/catchup/clear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tenant-id': 't_all4' },
+    body: '{}',
+  });
+  assert.equal(clearCatchupHttp.status, 200);
+  assert.equal(service.getCatchupDigest('t_all4').length, 0);
+
+  // E. Anti-Spam Flood Shield blocks burst beyond floodMaxMessages=3
+  for (let i = 1; i <= 3; i += 1) {
+    const okMsg = await service.handleIncomingMessage('t_all4', {
+      key: { id: `sp-${i}`, fromMe: false, remoteJid: spamJid },
+      message: { conversation: `msg ${i}` },
+    });
+    assert.equal(okMsg.replied, true);
+  }
+  const mutedMsg = await service.handleIncomingMessage('t_all4', {
+    key: { id: 'sp-4', fromMe: false, remoteJid: spamJid },
+    message: { conversation: 'msg 4 spam burst' },
+  });
+  assert.equal(mutedMsg.skipped, true);
+  assert.equal(mutedMsg.reason, 'flood_shield_muted');
+  assert.equal(service.getChatDashboard('t_all4').stats.floodBlocked, 1);
+  assert.equal(service.getChatDashboard('t_all4').stats.linksRead, 1);
 });

@@ -721,3 +721,55 @@ select:focus {
   border-radius: 4px;
   font-size: 12px;
 }
+
+.split-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.voice-tester-box {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #d9e5df;
+  border-radius: 10px;
+  background: #f8faf9;
+}
+
+.voice-tester-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.voice-player-wrap {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.busy-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.digest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+
+.digest-item {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #f8fafc;
+  font-size: 13px;
+}
