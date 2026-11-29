@@ -14,6 +14,7 @@
     "dev:frontend": "npm --prefix frontend run dev"
   },
   "dependencies": {
+    "@andresaya/edge-tts": "^1.9.1",
     "@whiskeysockets/baileys": "^7.0.0-rc14",
     "cors": "^2.8.5",
     "dayjs": "^1.11.10",

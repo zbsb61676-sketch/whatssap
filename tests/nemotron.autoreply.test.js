@@ -8,7 +8,8 @@ import path from 'node:path';
 import { createApp } from '../src/app.js';
 import { closeSocket, emitToTenant, initSocket } from '../src/core/socket.js';
 import { MessagePacer } from '../src/services/message.pacer.js';
-import { detectMessageVibe, NemotronService, stripReasoningTags } from '../src/services/nemotron.service.js';
+import { detectMessageVibe, NemotronService, pickReactionEmoji, stripReasoningTags } from '../src/services/nemotron.service.js';
+import { cleanTextForSpeech, TtsService } from '../src/services/tts.service.js';
 import {
   assertDirectChatJid,
   cleanPhoneNumber,
@@ -145,6 +146,9 @@ test('WhatsAppService auto-replies to direct DMs via Nemotron 3 Ultra and strict
     enabled: true,
     apiKey: 'nvapi-test-token-9999',
     skipQuietHours: true,
+    debounceMs: 0,
+    reactionsEnabled: false,
+    voiceReplyMode: 'off',
   });
 
   let sock;
@@ -381,6 +385,9 @@ test('Persona, knowledge base, keywords, whitelist/blacklist, persistent history
     whitelistContacts: ['98765 43210', '156912553316485@lid'],
     humanTakeoverEnabled: true,
     skipQuietHours: true,
+    debounceMs: 0,
+    reactionsEnabled: false,
+    voiceReplyMode: 'off',
   });
   assert.equal(nemotron1.getPublicConfig('t_rules').humanTakeoverMinutes, 15);
 
@@ -522,6 +529,9 @@ test('Incoming WhatsApp images and voice notes are analyzed via Vision/Omni mode
     enabled: true,
     apiKey: 'nvapi-media-key-1234',
     skipQuietHours: true,
+    debounceMs: 0,
+    reactionsEnabled: false,
+    voiceReplyMode: 'off',
   });
 
   const downloadedIds = [];
@@ -632,6 +642,9 @@ test('VIP Polite mode, per-contact tone overrides, chat viewer API, and stats wo
     apiKey: 'nvapi-vip-key-5678',
     vipContacts: ['98765 11111'],
     skipQuietHours: true,
+    debounceMs: 0,
+    reactionsEnabled: false,
+    voiceReplyMode: 'off',
   });
 
   const service = new WhatsAppService({
@@ -734,4 +747,172 @@ test('VIP Polite mode, per-contact tone overrides, chat viewer API, and stats wo
   assert.equal(threadJson.data.isVip, true);
   assert.equal(threadJson.data.messages.length, 2);
   assert.equal(threadJson.data.messages[1].toneMode, 'polite');
+});
+
+test('Smart message batching, emoji reactions, and voice note PTT replies work end-to-end', async (t) => {
+  // 1. Unit checks for speech cleaner, TTS service, and contextual reaction picker
+  assert.equal(
+    cleanTextForSpeech('Check **this** out [here](https://example.com) 🔥 https://foo.bar/baz'),
+    'Check this out here link'
+  );
+  assert.equal(pickReactionEmoji({ text: 'thank you so much!', toneMode: 'polite', isVip: true }), '🙏');
+  assert.equal(pickReactionEmoji({ text: 'fuck u idiot', toneMode: 'savage', isVip: false }), '💀');
+  assert.equal(pickReactionEmoji({ text: 'What time do you open?', toneMode: 'normal' }), null);
+  assert.equal(pickReactionEmoji({ text: '', toneMode: 'normal', modality: 'audio' }), '🎧');
+
+  const ttsOgg = new TtsService({
+    synthesizeMp3Fn: async () => Buffer.from('fake-mp3'),
+    transcodeFn: async () => Buffer.from('fake-ogg-opus'),
+  });
+  const oggVoice = await ttsOgg.synthesizeVoiceNote('Hello **bro**!', { voice: 'en-IN-PrabhatNeural' });
+  assert.equal(oggVoice.mimetype, 'audio/ogg; codecs=opus');
+  assert.equal(oggVoice.ptt, true);
+  assert.equal(oggVoice.format, 'ogg');
+
+  const ttsFallbackMp3 = new TtsService({
+    synthesizeMp3Fn: async () => Buffer.from('fake-mp3-only'),
+    transcodeFn: async () => null,
+  });
+  const mp3Voice = await ttsFallbackMp3.synthesizeVoiceNote('Fallback audio test');
+  assert.equal(mp3Voice.mimetype, 'audio/mpeg');
+  assert.equal(mp3Voice.ptt, false);
+
+  // 2. Integration test: debounce batching (3 texts -> 1 AI call + 1 reaction) + voice note reply
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const aiRequests = [];
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      aiRequests.push(body);
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: body.model,
+            choices: [{ message: { content: 'Got all three messages, bro! Here is my reply.' } }],
+          };
+        },
+      };
+    },
+  });
+
+  nemotron.updateConfig('t_batch', {
+    enabled: true,
+    apiKey: 'nvapi-batch-key-1234',
+    debounceMs: 60,
+    reactionsEnabled: true,
+    voiceReplyMode: 'match_voice',
+    voiceName: 'hi-IN-MadhurNeural',
+    skipQuietHours: true,
+  });
+
+  const sentActions = [];
+  const presences = [];
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    tts: ttsOgg,
+    emitToTenant: () => {},
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    downloadMediaMessage: async () => Buffer.from('incoming-voice-note-bytes'),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net' },
+        end() {},
+        async sendPresenceUpdate(status, chatId) {
+          presences.push({ status, chatId });
+        },
+        async sendMessage(chatId, payload) {
+          sentActions.push({ chatId, payload });
+          return { key: { id: `bot-out-${sentActions.length}` } };
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  await service.initializeSession('t_batch');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  const senderJid = '919876544444@s.whatsapp.net';
+  const [r1, r2, r3] = await Promise.all([
+    service.handleIncomingMessage('t_batch', {
+      key: { id: 'b1', fromMe: false, remoteJid: senderJid },
+      pushName: 'Sam',
+      message: { conversation: 'yo bro' },
+    }),
+    service.handleIncomingMessage('t_batch', {
+      key: { id: 'b2', fromMe: false, remoteJid: senderJid },
+      pushName: 'Sam',
+      message: { conversation: 'listen up' },
+    }),
+    service.handleIncomingMessage('t_batch', {
+      key: { id: 'b3', fromMe: false, remoteJid: senderJid },
+      pushName: 'Sam',
+      message: { conversation: 'you free tonight?' },
+    }),
+  ]);
+
+  assert.equal(aiRequests.length, 1);
+  assert.equal(r1.batchedCount, 3);
+  assert.equal(r3.batchedCount, 3);
+  assert.ok(aiRequests[0].messages.at(-1).content.includes('yo bro\nlisten up\nyou free tonight?'));
+  // Reaction + text reply sent for that single flush
+  assert.equal(sentActions.length, 2);
+  assert.deepEqual(sentActions[0].payload.react, {
+    text: '🔥',
+    key: { id: 'b3', fromMe: false, remoteJid: senderJid },
+  });
+  assert.deepEqual(sentActions[1].payload, { text: 'Got all three messages, bro! Here is my reply.' });
+
+  // Incoming voice note triggers voice_note (ptt: true OGG/Opus) reply + reaction + recording presence
+  const voiceRes = await service.handleIncomingMessage('t_batch', {
+    key: { id: 'v1', fromMe: false, remoteJid: senderJid },
+    pushName: 'Sam',
+    message: { audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: 3, fileLength: 26 } },
+  });
+  assert.equal(voiceRes.replied, true);
+  assert.equal(voiceRes.replyFormat, 'voice_note');
+  assert.equal(voiceRes.reactionEmoji, '🎧');
+  assert.equal(sentActions[2].payload.react.text, '🎧');
+  assert.equal(sentActions[3].payload.mimetype, 'audio/ogg; codecs=opus');
+  assert.equal(sentActions[3].payload.ptt, true);
+  assert.ok(Buffer.isBuffer(sentActions[3].payload.audio));
+  assert.ok(presences.some((p) => p.status === 'recording'));
+
+  const dashboard = service.getChatDashboard('t_batch');
+  assert.equal(dashboard.stats.totalReplies, 2);
+  assert.equal(dashboard.stats.audioReplies, 1);
+  assert.equal(dashboard.stats.voiceOutReplies, 1);
+
+  // Manual phone reply during debounce window cancels pending queued batch
+  const pendingPromise = service.handleIncomingMessage('t_batch', {
+    key: { id: 'c1', fromMe: false, remoteJid: senderJid },
+    message: { conversation: 'hello again' },
+  });
+  const takeover = await service.handleIncomingMessage('t_batch', {
+    key: { id: 'owner-cancel', fromMe: true, remoteJid: senderJid },
+    message: { conversation: 'I got it' },
+  });
+  const cancelledRes = await pendingPromise;
+  assert.equal(takeover.paused, true);
+  assert.equal(cancelledRes.skipped, true);
+  assert.equal(cancelledRes.reason, 'phone_reply');
+  assert.equal(aiRequests.length, 2);
+
+  await service.shutdown();
 });

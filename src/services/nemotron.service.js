@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sessionSyncStore } from './session.sync.js';
+import { DEFAULT_TTS_VOICE, resolveVoiceName } from './tts.service.js';
 import {
   contactMatchesList,
   getSessionsRoot,
@@ -54,6 +55,35 @@ export const detectMessageVibe = (text) => {
   if (SLANG_ROAST_PATTERN.test(value)) return 'savage';
   if (CASUAL_VIBE_PATTERN.test(value)) return 'casual';
   return 'normal';
+};
+
+const THANKS_PATTERN = /\b(thanks|thank you|thx|ty|shukriya|dhanyawad|appreciate)\b/i;
+const LAUGH_PATTERN = /\b(lol|lmao|rofl|haha|hehe|lmfao)\b|[😂🤣💀]+/i;
+
+/**
+ * Pick a fitting WhatsApp reaction emoji based on message text, modality, and friend/VIP tone mode.
+ */
+export const pickReactionEmoji = ({ text = '', toneMode = 'normal', modality = 'text', isVip = false } = {}) => {
+  const value = String(text ?? '').trim();
+
+  if (isVip || toneMode === 'polite') {
+    if (THANKS_PATTERN.test(value)) return '🙏';
+    if (modality === 'audio') return '🎧';
+    if (modality === 'image') return '👀';
+    return '👍';
+  }
+
+  if (toneMode === 'savage') {
+    return LAUGH_PATTERN.test(value) ? '😂' : '💀';
+  }
+
+  if (THANKS_PATTERN.test(value)) return '🙏';
+  if (LAUGH_PATTERN.test(value)) return '😂';
+  if (modality === 'image') return '👀';
+  if (modality === 'audio') return '🎧';
+  if (toneMode === 'casual') return '🔥';
+
+  return value.endsWith('?') ? null : '👍';
 };
 
 /**
@@ -159,6 +189,10 @@ export class NemotronService {
       visionModel: (process.env.NEMOTRON_VISION_MODEL || NEMOTRON_DEFAULT_VISION_MODEL).trim(),
       audioModel: (process.env.NEMOTRON_AUDIO_MODEL || NEMOTRON_DEFAULT_AUDIO_MODEL).trim(),
       maxMediaBytes: Number(process.env.NEMOTRON_MAX_MEDIA_BYTES ?? DEFAULT_MAX_MEDIA_BYTES),
+      debounceMs: Number(process.env.NEMOTRON_DEBOUNCE_MS ?? 3500),
+      reactionsEnabled: process.env.NEMOTRON_REACTIONS_ENABLED !== 'false',
+      voiceReplyMode: 'match_voice', // 'off' | 'match_voice' | 'always'
+      voiceName: (process.env.NEMOTRON_VOICE_NAME || DEFAULT_TTS_VOICE).trim(),
       temperature: Number(process.env.NEMOTRON_TEMPERATURE ?? 0.7),
       maxTokens: Number(process.env.NEMOTRON_MAX_TOKENS ?? 1024),
       skipQuietHours: process.env.NEMOTRON_SKIP_QUIET_HOURS === 'true',
@@ -227,6 +261,13 @@ export class NemotronService {
       visionModel: config.visionModel || NEMOTRON_DEFAULT_VISION_MODEL,
       audioModel: config.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL,
       maxMediaBytes: Number(config.maxMediaBytes ?? DEFAULT_MAX_MEDIA_BYTES),
+      debounceMs: Number(config.debounceMs ?? 3500),
+      reactionsEnabled: config.reactionsEnabled !== false,
+      voiceReplyMode:
+        config.voiceReplyMode === 'always' || config.voiceReplyMode === 'off'
+          ? config.voiceReplyMode
+          : 'match_voice',
+      voiceName: resolveVoiceName(config.voiceName),
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       skipQuietHours: Boolean(config.skipQuietHours),
@@ -324,6 +365,23 @@ export class NemotronService {
         ? Math.min(10080, Math.max(0, Math.round(Number(updates.humanTakeoverMinutes))))
         : Number(current.humanTakeoverMinutes ?? DEFAULT_HUMAN_TAKEOVER_MINUTES);
 
+    const debounceMs =
+      updates.debounceMs !== undefined && !Number.isNaN(Number(updates.debounceMs))
+        ? Math.min(15000, Math.max(0, Math.round(Number(updates.debounceMs))))
+        : Number(current.debounceMs ?? 3500);
+
+    const voiceReplyMode =
+      updates.voiceReplyMode === 'off' ||
+      updates.voiceReplyMode === 'match_voice' ||
+      updates.voiceReplyMode === 'always'
+        ? updates.voiceReplyMode
+        : current.voiceReplyMode || 'match_voice';
+
+    const voiceName =
+      typeof updates.voiceName === 'string' && updates.voiceName.trim()
+        ? resolveVoiceName(updates.voiceName)
+        : resolveVoiceName(current.voiceName);
+
     const temperature =
       updates.temperature !== undefined && !Number.isNaN(Number(updates.temperature))
         ? Math.min(2, Math.max(0, Number(updates.temperature)))
@@ -376,6 +434,13 @@ export class NemotronService {
           ? updates.audioModel.trim()
           : current.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL,
       maxMediaBytes: Number(current.maxMediaBytes ?? DEFAULT_MAX_MEDIA_BYTES),
+      debounceMs,
+      reactionsEnabled:
+        updates.reactionsEnabled !== undefined
+          ? Boolean(updates.reactionsEnabled)
+          : current.reactionsEnabled !== false,
+      voiceReplyMode,
+      voiceName,
       temperature,
       maxTokens,
       skipQuietHours:
@@ -396,6 +461,7 @@ export class NemotronService {
       textReplies: 0,
       imageReplies: 0,
       audioReplies: 0,
+      voiceOutReplies: 0,
       savageReplies: 0,
       politeReplies: 0,
     };
@@ -488,7 +554,7 @@ export class NemotronService {
    * Evaluate whether an incoming direct message should trigger an AI reply
    * based on contact allow/block lists, human takeover pauses, and keyword filters.
    */
-  evaluateIncomingPolicy(tenantId, senderJid, altJid, incomingText) {
+  evaluateIncomingPolicy(tenantId, senderJid, altJid, incomingText, options = {}) {
     const config = this.getConfig(tenantId);
     const { pausedMap } = this.ensureTenantStorageLoaded(tenantId);
     const canonical = stripDeviceFromJid(senderJid);
@@ -532,9 +598,11 @@ export class NemotronService {
       return { allowed: false, reason: 'ignore_keyword_matched' };
     }
 
-    const triggerList = Array.isArray(config.keywordTriggers) ? config.keywordTriggers : [];
-    if (triggerList.length > 0 && !triggerList.some((kw) => kw && normalizedText.includes(kw))) {
-      return { allowed: false, reason: 'keyword_trigger_not_matched' };
+    if (!options.skipKeywordTrigger) {
+      const triggerList = Array.isArray(config.keywordTriggers) ? config.keywordTriggers : [];
+      if (triggerList.length > 0 && !triggerList.some((kw) => kw && normalizedText.includes(kw))) {
+        return { allowed: false, reason: 'keyword_trigger_not_matched' };
+      }
     }
 
     return { allowed: true };
@@ -829,7 +897,7 @@ export class NemotronService {
     const senderPrefix = meta.pushName ? `[Sender: ${meta.pushName}] ` : '';
     const media = meta.media && Buffer.isBuffer(meta.media.buffer) ? meta.media : null;
 
-    const { preference } = this.resolveContactTonePreference(config, canonicalSender, meta.altJid);
+    const { preference, isVip } = this.resolveContactTonePreference(config, canonicalSender, meta.altJid);
     let effectiveTone = 'normal';
     if (preference === 'polite') {
       effectiveTone = 'polite';
@@ -951,7 +1019,32 @@ export class NemotronService {
       ...result,
       toneMode: effectiveTone,
       modality,
+      isVip,
     };
+  }
+
+  /**
+   * Update persisted delivery metadata (voice-note reply count / reaction emoji) once WhatsApp send succeeds.
+   */
+  recordReplyDelivery(tenantId, senderJid, { voiceOut = false, reactionEmoji = null } = {}) {
+    if (!voiceOut && !reactionEmoji) return;
+    const { cleanTenantId, historyMap, statsObj } = this.ensureTenantStorageLoaded(tenantId);
+    const canonicalSender = stripDeviceFromJid(senderJid);
+    const entry = historyMap.get(canonicalSender);
+
+    if (voiceOut) {
+      statsObj.voiceOutReplies = (statsObj.voiceOutReplies || 0) + 1;
+    }
+
+    if (entry && Array.isArray(entry.messages) && entry.messages.length > 0) {
+      const lastMsg = entry.messages[entry.messages.length - 1];
+      if (lastMsg.role === 'assistant') {
+        if (voiceOut) lastMsg.replyFormat = 'voice_note';
+        if (reactionEmoji) lastMsg.reactionEmoji = reactionEmoji;
+      }
+    }
+
+    this.persistTenantStorage(cleanTenantId);
   }
 
   /**

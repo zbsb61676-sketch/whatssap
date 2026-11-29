@@ -227,7 +227,13 @@ export function useWhatsAppSocket(tenantId) {
         ...prev,
         pacing: data.pacing ?? prev.pacing,
       }));
-      appendLog('whatsapp:autoreply', `[${data.model}] Replied to ${data.to}: "${data.replyText}"`);
+      const extras = [
+        data.batchedCount > 1 ? `${data.batchedCount} msgs batched` : null,
+        data.reactionEmoji ? `reacted ${data.reactionEmoji}` : null,
+        data.replyFormat === 'voice_note' || data.replyFormat === 'audio' ? 'voice reply' : null,
+      ].filter(Boolean);
+      const tag = extras.length > 0 ? ` (${extras.join(', ')})` : '';
+      appendLog('whatsapp:autoreply', `[${data.model}${tag}] Replied to ${data.to}: "${data.replyText}"`);
     });
 
     socket.on('whatsapp:autoreply_skipped', (data) => {

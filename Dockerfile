@@ -1,7 +1,10 @@
 FROM node:22-slim
 
-# Non-root user compatible with Hugging Face Spaces (UID 1000) & standard Docker hosts
-RUN useradd -m -u 1000 appuser
+# Non-root user compatible with Hugging Face Spaces (UID 1000) & standard Docker hosts, plus ffmpeg for WhatsApp OGG/Opus PTT voice notes
+RUN useradd -m -u 1000 appuser && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends ffmpeg && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 

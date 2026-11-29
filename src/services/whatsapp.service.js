@@ -31,8 +31,9 @@ import {
   ValidationError,
 } from './whatsapp.helpers.js';
 import { MessagePacer } from './message.pacer.js';
-import { NemotronService, nemotronService } from './nemotron.service.js';
+import { NemotronService, nemotronService, pickReactionEmoji } from './nemotron.service.js';
 import { sessionSyncStore } from './session.sync.js';
+import { ttsService } from './tts.service.js';
 
 export const SESSION_STATUS = Object.freeze({
   DISCONNECTED: 'DISCONNECTED',
@@ -93,6 +94,8 @@ export class WhatsAppService {
     this.processedMessageIds = new Set();
     this.botSentMessageIds = new Set();
     this.inflightBotTargets = new Map();
+    this.incomingBatches = new Map();
+    this.tts = options.tts ?? ttsService;
     this.onStateMutated =
       options.onStateMutated ??
       (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
@@ -817,12 +820,38 @@ export class WhatsAppService {
     });
   }
 
+  clearPendingBatch(tenantId, targetJid, reason = 'cancelled') {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const canonical = stripDeviceFromJid(targetJid);
+    const batchKey = `${cleanTenantId}:${canonical}`;
+    const batch = this.incomingBatches.get(batchKey);
+    if (!batch) return;
+
+    clearTimeout(batch.timer);
+    this.incomingBatches.delete(batchKey);
+    for (const resolve of batch.waiters) {
+      resolve({ skipped: true, reason, remoteJid: canonical });
+    }
+  }
+
+  clearTenantBatches(tenantId, reason = 'disconnected') {
+    const prefix = `${sanitizeTenantId(tenantId)}:`;
+    for (const [batchKey, batch] of this.incomingBatches.entries()) {
+      if (!batchKey.startsWith(prefix)) continue;
+      clearTimeout(batch.timer);
+      this.incomingBatches.delete(batchKey);
+      for (const resolve of batch.waiters) {
+        resolve({ skipped: true, reason, remoteJid: batch.primaryRemoteJid });
+      }
+    }
+  }
+
   /**
    * Handle incoming live WhatsApp messages:
    * - Detects manual `fromMe` phone replies for human-takeover auto-pause
    * - Strictly blocks all group/broadcast/channel messages
    * - Evaluates whitelist/blacklist, keyword filters, and active takeover pauses
-   * - Emits live `whatsapp:incoming` and sends paced Nemotron 3 Ultra DM replies
+   * - Optionally buffers rapid message bursts (debounceMs) and sends paced text/voice replies + reactions
    */
   async handleIncomingMessage(tenantId, msg) {
     const cleanTenantId = sanitizeTenantId(tenantId);
@@ -844,6 +873,7 @@ export class WhatsAppService {
       if (isDirectChatJid(remoteJid) && !msg.key?.participant) {
         const aiConfig = this.nemotron.getConfig(cleanTenantId);
         if (aiConfig.humanTakeoverEnabled !== false) {
+          this.clearPendingBatch(cleanTenantId, canonical, 'phone_reply');
           const pauseEntry = this.nemotron.pauseContact(cleanTenantId, remoteJid, {
             reason: 'phone_reply',
             label: msg.pushName || canonical,
@@ -920,36 +950,38 @@ export class WhatsAppService {
       };
     }
 
-    const policy = this.nemotron.evaluateIncomingPolicy(
+    const debounceMs = Math.max(0, Number(aiPublic.debounceMs ?? 0));
+    const prePolicy = this.nemotron.evaluateIncomingPolicy(
       cleanTenantId,
       remoteJid,
       altJid,
-      incomingText
+      incomingText,
+      { skipKeywordTrigger: debounceMs > 0 }
     );
-    if (!policy.allowed) {
+    if (!prePolicy.allowed) {
       this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
         tenantId: cleanTenantId,
         remoteJid,
-        reason: policy.reason,
-        detail: policy.detail || null,
+        reason: prePolicy.reason,
+        detail: prePolicy.detail || null,
         timestamp: this.formatTimestamp(),
       });
-      return { skipped: true, reason: policy.reason, remoteJid };
+      return { skipped: true, reason: prePolicy.reason, remoteJid };
     }
 
-    try {
-      let mediaPayload = null;
-      if (mediaInfo && aiPublic.mediaRepliesEnabled) {
-        if (mediaInfo.fileLength > aiPublic.maxMediaBytes) {
-          this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
-            tenantId: cleanTenantId,
-            remoteJid,
-            reason: 'media_too_large',
-            timestamp: this.formatTimestamp(),
-          });
-          return { skipped: true, reason: 'media_too_large', remoteJid };
-        }
+    let mediaPayload = null;
+    if (mediaInfo && aiPublic.mediaRepliesEnabled) {
+      if (mediaInfo.fileLength > aiPublic.maxMediaBytes) {
+        this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+          tenantId: cleanTenantId,
+          remoteJid,
+          reason: 'media_too_large',
+          timestamp: this.formatTimestamp(),
+        });
+        return { skipped: true, reason: 'media_too_large', remoteJid };
+      }
 
+      try {
         const activeSock = this.sessions.get(cleanTenantId)?.sock;
         const buffer = await this.baileys.downloadMediaMessage(
           msg,
@@ -973,20 +1005,153 @@ export class WhatsAppService {
           }
           mediaPayload = { ...mediaInfo, buffer };
         }
+      } catch (error) {
+        this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_error', {
+          tenantId: cleanTenantId,
+          remoteJid,
+          error: error?.message || 'Media download failed',
+          timestamp: this.formatTimestamp(),
+        });
+        return { replied: false, error: error?.message };
+      }
+    }
+
+    if (!incomingText && !mediaPayload) {
+      return { skipped: true, reason: 'empty_media', remoteJid };
+    }
+
+    const item = {
+      msg,
+      remoteJid,
+      altJid,
+      pushName: msg.pushName || null,
+      incomingText,
+      previewText,
+      mediaPayload,
+    };
+
+    if (debounceMs <= 0) {
+      return this.processIncomingBatch(cleanTenantId, [item]);
+    }
+
+    const canonical = stripDeviceFromJid(remoteJid);
+    const batchKey = `${cleanTenantId}:${canonical}`;
+    let batch = this.incomingBatches.get(batchKey);
+    if (!batch) {
+      batch = {
+        timer: null,
+        primaryRemoteJid: remoteJid,
+        entries: [],
+        waiters: [],
+      };
+      this.incomingBatches.set(batchKey, batch);
+    } else {
+      clearTimeout(batch.timer);
+      batch.primaryRemoteJid = remoteJid;
+    }
+
+    batch.entries.push(item);
+
+    return new Promise((resolve) => {
+      batch.waiters.push(resolve);
+
+      const flushNow = async () => {
+        const current = this.incomingBatches.get(batchKey);
+        if (!current) return;
+        clearTimeout(current.timer);
+        this.incomingBatches.delete(batchKey);
+        const result = await this.processIncomingBatch(cleanTenantId, current.entries);
+        for (const waiter of current.waiters) {
+          waiter(result);
+        }
+      };
+
+      if (batch.entries.length >= 15) {
+        flushNow();
+        return;
       }
 
-      if (!incomingText && !mediaPayload) {
-        return { skipped: true, reason: 'empty_media', remoteJid };
-      }
+      batch.timer = setTimeout(flushNow, debounceMs);
+    });
+  }
 
-      const aiResult = await this.nemotron.generateReply(cleanTenantId, remoteJid, incomingText, {
-        pushName: msg.pushName,
+  async processIncomingBatch(cleanTenantId, entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return null;
+
+    const latest = entries[entries.length - 1];
+    const remoteJid = latest.remoteJid;
+    const altJid = latest.altJid || entries.find((e) => e.altJid)?.altJid || null;
+    const pushName = latest.pushName || entries.find((e) => e.pushName)?.pushName || null;
+    const combinedText = entries.map((e) => e.incomingText).filter(Boolean).join('\n');
+    const previewText =
+      combinedText || entries.map((e) => e.previewText).filter(Boolean).join('\n');
+    const mediaPayload = [...entries].reverse().find((e) => e.mediaPayload)?.mediaPayload || null;
+
+    const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
+    if (!aiPublic.enabled || !aiPublic.hasApiKey) {
+      return {
+        skipped: true,
+        reason: aiPublic.enabled ? 'missing_api_key' : 'disabled',
+        remoteJid,
+      };
+    }
+
+    const policy = this.nemotron.evaluateIncomingPolicy(
+      cleanTenantId,
+      remoteJid,
+      altJid,
+      combinedText
+    );
+    if (!policy.allowed) {
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+        tenantId: cleanTenantId,
+        remoteJid,
+        reason: policy.reason,
+        detail: policy.detail || null,
+        timestamp: this.formatTimestamp(),
+      });
+      return { skipped: true, reason: policy.reason, remoteJid };
+    }
+
+    try {
+      const aiResult = await this.nemotron.generateReply(cleanTenantId, remoteJid, combinedText, {
+        pushName,
         altJid,
         media: mediaPayload,
       });
 
       const safeJid = assertDirectChatJid(remoteJid);
       const canonical = stripDeviceFromJid(safeJid);
+
+      const reactionEmoji = aiPublic.reactionsEnabled
+        ? pickReactionEmoji({
+            text: combinedText,
+            toneMode: aiResult.toneMode,
+            modality: aiResult.modality,
+            isVip: aiResult.isVip,
+          })
+        : null;
+
+      const wantsVoiceReply =
+        aiPublic.voiceReplyMode === 'always' ||
+        (aiPublic.voiceReplyMode === 'match_voice' && aiResult.modality === 'audio');
+
+      let voiceAudio = null;
+      if (wantsVoiceReply && this.tts) {
+        try {
+          voiceAudio = await this.tts.synthesizeVoiceNote(aiResult.replyText, {
+            voice: aiPublic.voiceName,
+          });
+        } catch {
+          voiceAudio = null;
+        }
+      }
+
+      const replyFormat = voiceAudio?.buffer
+        ? voiceAudio.ptt
+          ? 'voice_note'
+          : 'audio'
+        : 'text';
 
       await this.pacer.scheduleSend(
         cleanTenantId,
@@ -997,8 +1162,27 @@ export class WhatsAppService {
           }
           this.inflightBotTargets.set(`${cleanTenantId}:${canonical}`, Date.now());
           try {
-            await currentSession.sock.sendPresenceUpdate?.('composing', safeJid).catch(() => {});
-            const sent = await currentSession.sock.sendMessage(safeJid, { text: aiResult.replyText });
+            if (reactionEmoji && latest.msg?.key) {
+              const reactSent = await currentSession.sock
+                .sendMessage(safeJid, { react: { text: reactionEmoji, key: latest.msg.key } })
+                .catch(() => null);
+              this.trackBotSentId(reactSent?.key?.id);
+            }
+
+            const presence = voiceAudio?.buffer ? 'recording' : 'composing';
+            await currentSession.sock.sendPresenceUpdate?.(presence, safeJid).catch(() => {});
+
+            let sent;
+            if (voiceAudio?.buffer) {
+              sent = await currentSession.sock.sendMessage(safeJid, {
+                audio: voiceAudio.buffer,
+                mimetype: voiceAudio.mimetype || 'audio/ogg; codecs=opus',
+                ptt: voiceAudio.ptt !== false,
+              });
+            } else {
+              sent = await currentSession.sock.sendMessage(safeJid, { text: aiResult.replyText });
+            }
+
             this.trackBotSentId(sent?.key?.id);
             await currentSession.sock.sendPresenceUpdate?.('paused', safeJid).catch(() => {});
           } finally {
@@ -1008,6 +1192,11 @@ export class WhatsAppService {
         { skipQuietHours: aiPublic.skipQuietHours }
       );
 
+      this.nemotron.recordReplyDelivery(cleanTenantId, safeJid, {
+        voiceOut: Boolean(voiceAudio?.buffer),
+        reactionEmoji,
+      });
+
       const payload = {
         tenantId: cleanTenantId,
         to: safeJid,
@@ -1016,6 +1205,9 @@ export class WhatsAppService {
         model: aiResult.model,
         toneMode: aiResult.toneMode,
         modality: aiResult.modality,
+        replyFormat,
+        reactionEmoji,
+        batchedCount: entries.length,
         timestamp: this.formatTimestamp(),
         pacing: this.pacer.getTenantStats(cleanTenantId),
       };
@@ -1039,6 +1231,7 @@ export class WhatsAppService {
    */
   async disconnect(tenantId, wipeAuth = false) {
     const cleanTenantId = sanitizeTenantId(tenantId);
+    this.clearTenantBatches(cleanTenantId, 'disconnected');
     const sessionPath = getSessionPath(cleanTenantId, this.sessionsBaseDir, this.sessionsDirName);
     const session = this.sessions.get(cleanTenantId);
 
@@ -1114,6 +1307,16 @@ export class WhatsAppService {
    * Gracefully close all active sockets without wiping saved auth on disk.
    */
   async shutdown() {
+    for (const batchKey of Array.from(this.incomingBatches.keys())) {
+      const batch = this.incomingBatches.get(batchKey);
+      if (batch) {
+        clearTimeout(batch.timer);
+        this.incomingBatches.delete(batchKey);
+        for (const waiter of batch.waiters) {
+          waiter({ skipped: true, reason: 'shutdown', remoteJid: batch.primaryRemoteJid });
+        }
+      }
+    }
     for (const [, session] of this.sessions) {
       this.clearSessionTimers(session);
       this.closeSocketQuietly(session.sock);

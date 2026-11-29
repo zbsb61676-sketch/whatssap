@@ -58,6 +58,10 @@ export default function App() {
   const [aiMediaRepliesEnabled, setAiMediaRepliesEnabled] = useState(true);
   const [aiVisionModel, setAiVisionModel] = useState('nvidia/nemotron-3.5-super-vl-120b-a12b');
   const [aiAudioModel, setAiAudioModel] = useState('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
+  const [aiDebounceMs, setAiDebounceMs] = useState(3500);
+  const [aiReactionsEnabled, setAiReactionsEnabled] = useState(true);
+  const [aiVoiceReplyMode, setAiVoiceReplyMode] = useState('match_voice');
+  const [aiVoiceName, setAiVoiceName] = useState('en-IN-PrabhatNeural');
 
   // Per-contact & Human Takeover controls
   const [contactFilterMode, setContactFilterMode] = useState('all');
@@ -123,6 +127,10 @@ export default function App() {
     setAiMediaRepliesEnabled(session.ai.mediaRepliesEnabled !== false);
     setAiVisionModel(session.ai.visionModel || 'nvidia/nemotron-3.5-super-vl-120b-a12b');
     setAiAudioModel(session.ai.audioModel || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
+    setAiDebounceMs(session.ai.debounceMs ?? 3500);
+    setAiReactionsEnabled(session.ai.reactionsEnabled !== false);
+    setAiVoiceReplyMode(session.ai.voiceReplyMode || 'match_voice');
+    setAiVoiceName(session.ai.voiceName || 'en-IN-PrabhatNeural');
     setContactFilterMode(session.ai.contactFilterMode || 'all');
     setWhitelistText((session.ai.whitelistContacts || []).join('\n'));
     setBlacklistText((session.ai.blacklistContacts || []).join('\n'));
@@ -235,6 +243,10 @@ export default function App() {
     mediaRepliesEnabled: aiMediaRepliesEnabled,
     visionModel: aiVisionModel,
     audioModel: aiAudioModel,
+    debounceMs: Number(aiDebounceMs),
+    reactionsEnabled: aiReactionsEnabled,
+    voiceReplyMode: aiVoiceReplyMode,
+    voiceName: aiVoiceName,
     contactFilterMode,
     whitelistContacts: whitelistText,
     blacklistContacts: blacklistText,
@@ -787,6 +799,15 @@ export default function App() {
               />
               <span>Voice Note &amp; Image Replies (understand audio notes &amp; photos)</span>
             </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiReactionsEnabled}
+                onChange={(e) => setAiReactionsEnabled(e.target.checked)}
+              />
+              <span>Smart Emoji Reactions (react with 🙏 😂 🔥 💀 👀 🎧 when replying)</span>
+            </label>
           </div>
 
           <div className="ai-grid">
@@ -897,6 +918,48 @@ export default function App() {
                 value={aiMaxTokens}
                 onChange={(e) => setAiMaxTokens(e.target.value)}
               />
+            </div>
+
+            <div>
+              <label className="label">Message Batching (Debounce Window)</label>
+              <select
+                value={String(aiDebounceMs)}
+                onChange={(e) => setAiDebounceMs(Number(e.target.value))}
+              >
+                <option value="0">Instant (No Batching)</option>
+                <option value="2000">2 seconds</option>
+                <option value="3500">3.5 seconds (Recommended)</option>
+                <option value="5000">5 seconds</option>
+                <option value="8000">8 seconds</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="label">Voice Note Replies (AI Speaks Back)</label>
+              <select
+                value={aiVoiceReplyMode}
+                onChange={(e) => setAiVoiceReplyMode(e.target.value)}
+              >
+                <option value="match_voice">Match incoming voice notes (Recommended)</option>
+                <option value="always">Always reply with voice notes</option>
+                <option value="off">Off (Text replies only)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="label">TTS Neural Voice</label>
+              <select
+                value={aiVoiceName}
+                onChange={(e) => setAiVoiceName(e.target.value)}
+              >
+                <option value="en-IN-PrabhatNeural">India Male (Prabhat)</option>
+                <option value="en-IN-NeerjaNeural">India Female (Neerja)</option>
+                <option value="hi-IN-MadhurNeural">Hindi / Hinglish Male (Madhur)</option>
+                <option value="hi-IN-SwaraNeural">Hindi / Hinglish Female (Swara)</option>
+                <option value="en-US-AndrewNeural">US Male (Andrew)</option>
+                <option value="en-US-AvaNeural">US Female (Ava)</option>
+                <option value="en-GB-RyanNeural">UK Male (Ryan)</option>
+              </select>
             </div>
 
             <div>
@@ -1193,8 +1256,10 @@ export default function App() {
             <strong className="stat-value">{session.stats?.imageReplies ?? 0}</strong>
           </div>
           <div className="stat-tile">
-            <span className="stat-label">Voice Notes</span>
-            <strong className="stat-value">{session.stats?.audioReplies ?? 0}</strong>
+            <span className="stat-label">Voice Notes (In / Out)</span>
+            <strong className="stat-value">
+              {session.stats?.audioReplies ?? 0} / {session.stats?.voiceOutReplies ?? 0}
+            </strong>
           </div>
           <div className="stat-tile">
             <span className="stat-label">Savage / VIP Replies</span>
@@ -1303,6 +1368,12 @@ export default function App() {
                           <span>{m.role === 'assistant' ? 'Nemotron' : 'Sender'}</span>
                           {m.modality && m.modality !== 'text' && (
                             <span className="mini-pill mini-media">{m.modality}</span>
+                          )}
+                          {m.replyFormat === 'voice_note' && (
+                            <span className="mini-pill mini-media">voice reply</span>
+                          )}
+                          {m.reactionEmoji && (
+                            <span className="mini-pill">{m.reactionEmoji}</span>
                           )}
                           {m.toneMode && m.toneMode !== 'normal' && (
                             <span
