@@ -1,0 +1,26 @@
+services:
+  whatsapp-gateway:
+    build: .
+    container_name: whatsapp-nemotron-gateway
+    restart: unless-stopped
+    # Production rule: run a single Node.js process so live Baileys sockets stay in one memory space
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      PORT: 3001
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      WA_SESSIONS_DIR: /app/.wa_sessions
+      WA_SEND_MIN_DELAY_MS: ${WA_SEND_MIN_DELAY_MS:-3000}
+      WA_SEND_MAX_DELAY_MS: ${WA_SEND_MAX_DELAY_MS:-8000}
+      WA_QUIET_HOURS_ENABLED: ${WA_QUIET_HOURS_ENABLED:-true}
+      WA_QUIET_HOURS_START: ${WA_QUIET_HOURS_START:-22}
+      WA_QUIET_HOURS_END: ${WA_QUIET_HOURS_END:-7}
+      WA_DAILY_MESSAGE_CAP: ${WA_DAILY_MESSAGE_CAP:-200}
+      NEMOTRON_BASE_URL: ${NEMOTRON_BASE_URL:-https://integrate.api.nvidia.com/v1}
+      NEMOTRON_MODEL: ${NEMOTRON_MODEL:-nvidia/nemotron-3-ultra-550b-a55b}
+      NEMOTRON_API_KEY: ${NEMOTRON_API_KEY:-}
+    volumes:
+      - wa_sessions_data:/app/.wa_sessions
+
+volumes:
+  wa_sessions_data:

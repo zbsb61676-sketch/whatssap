@@ -1,0 +1,292 @@
+import path from 'node:path';
+
+export class ValidationError extends Error {
+  constructor(message, statusCode = 400) {
+    super(message);
+    this.name = 'ValidationError';
+    this.statusCode = statusCode;
+  }
+}
+
+/**
+ * Strip every character except letters, numbers, `_`, and `-`
+ * to prevent path traversal attacks in session folder names.
+ */
+export const sanitizeTenantId = (tenantId) => {
+  const cleanTenantId = String(tenantId ?? '').replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanTenantId) {
+    throw new ValidationError('Invalid tenantId: must contain alphanumeric, underscore, or hyphen characters');
+  }
+  return cleanTenantId;
+};
+
+/**
+ * Resolve the root folder where `.wa_sessions` lives.
+ */
+export const getSessionsRoot = (baseDir = process.cwd(), sessionsDirName = process.env.WA_SESSIONS_DIR || '.wa_sessions') => {
+  return path.resolve(baseDir, sessionsDirName);
+};
+
+/**
+ * Compute a safe, per-tenant session directory inside `.wa_sessions/`.
+ */
+export const getSessionPath = (tenantId, baseDir = process.cwd(), sessionsDirName = process.env.WA_SESSIONS_DIR || '.wa_sessions') => {
+  const cleanTenantId = sanitizeTenantId(tenantId);
+  const sessionsRoot = getSessionsRoot(baseDir, sessionsDirName);
+  const sessionPath = path.resolve(sessionsRoot, `session_${cleanTenantId}`);
+
+  if (!sessionPath.startsWith(sessionsRoot + path.sep)) {
+    throw new ValidationError('Unsafe session path detected');
+  }
+
+  return sessionPath;
+};
+
+/**
+ * Check whether a raw phone/JID string explicitly targets a WhatsApp group, broadcast, or newsletter.
+ */
+export const isBlockedGroupOrBroadcastJid = (rawTarget) => {
+  const value = String(rawTarget ?? '').trim().toLowerCase();
+  if (!value) return false;
+  return (
+    value.endsWith('@g.us') ||
+    value.includes('@g.us') ||
+    value === 'status@broadcast' ||
+    value.endsWith('@broadcast') ||
+    value.includes('@broadcast') ||
+    value.endsWith('@newsletter') ||
+    value.includes('@newsletter') ||
+    value.endsWith('@bot')
+  );
+};
+
+/**
+ * Return true only for direct 1-on-1 WhatsApp user JIDs (PN or LID), never groups or broadcasts.
+ */
+export const isDirectChatJid = (jid) => {
+  const value = String(jid ?? '').trim().toLowerCase();
+  if (!value || isBlockedGroupOrBroadcastJid(value)) return false;
+  return (
+    value.endsWith('@s.whatsapp.net') ||
+    value.endsWith('@lid') ||
+    value.endsWith('@hosted') ||
+    value.endsWith('@hosted.lid')
+  );
+};
+
+/**
+ * Reject any attempt to send to a WhatsApp group, broadcast list, status, or channel.
+ */
+export const assertDirectChatJid = (jid) => {
+  if (!isDirectChatJid(jid)) {
+    throw new ValidationError(
+      'Sending messages to WhatsApp groups, broadcasts, or channels is blocked.',
+      403
+    );
+  }
+  return String(jid).trim();
+};
+
+/**
+ * Extract readable text from a Baileys incoming message object, unwrapping ephemeral/viewOnce wrappers.
+ */
+export const extractIncomingMessageText = (rawMessage) => {
+  let msg = rawMessage;
+  for (let depth = 0; depth < 5 && msg && typeof msg === 'object'; depth += 1) {
+    if (msg.ephemeralMessage?.message) {
+      msg = msg.ephemeralMessage.message;
+      continue;
+    }
+    if (msg.viewOnceMessage?.message) {
+      msg = msg.viewOnceMessage.message;
+      continue;
+    }
+    if (msg.viewOnceMessageV2?.message) {
+      msg = msg.viewOnceMessageV2.message;
+      continue;
+    }
+    if (msg.viewOnceMessageV2Extension?.message) {
+      msg = msg.viewOnceMessageV2Extension.message;
+      continue;
+    }
+    if (msg.documentWithCaptionMessage?.message) {
+      msg = msg.documentWithCaptionMessage.message;
+      continue;
+    }
+    if (msg.editedMessage?.message) {
+      msg = msg.editedMessage.message;
+      continue;
+    }
+    break;
+  }
+
+  if (!msg || typeof msg !== 'object') return '';
+
+  const candidate =
+    msg.conversation ??
+    msg.extendedTextMessage?.text ??
+    msg.imageMessage?.caption ??
+    msg.videoMessage?.caption ??
+    msg.documentMessage?.caption ??
+    '';
+
+  return String(candidate).trim();
+};
+
+/**
+ * Normalize a phone number to digits only with country code and no `+`.
+ * - Rejects group/broadcast/channel JIDs before stripping characters
+ * - Strips non-digits
+ * - Strips leading `00`
+ * - Validates 10 to 15 digits
+ * - Adds default country code `91` (India) to 10-digit numbers
+ */
+export const cleanPhoneNumber = (rawPhone) => {
+  if (isBlockedGroupOrBroadcastJid(rawPhone)) {
+    throw new ValidationError(
+      'Sending messages to WhatsApp groups, broadcasts, or channels is blocked.',
+      403
+    );
+  }
+
+  let digits = String(rawPhone ?? '').replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.substring(2);
+  }
+
+  if (digits.length < 10 || digits.length > 15) {
+    throw new ValidationError('Invalid phone number: must contain 10 to 15 digits');
+  }
+
+  if (digits.length === 10) {
+    digits = `91${digits}`;
+  }
+
+  return digits;
+};
+
+/**
+ * Convert a raw phone number into WhatsApp's expected JID format (`<digits>@s.whatsapp.net`).
+ */
+export const toWhatsAppChatId = (rawPhone) => {
+  const digits = cleanPhoneNumber(rawPhone);
+  return `${digits}@s.whatsapp.net`;
+};
+
+/**
+ * Format an 8-character pairing code as `ABCD-1234`.
+ */
+export const formatPairingCode = (code) => {
+  const cleaned = String(code ?? '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+  if (!cleaned) return '';
+  return cleaned.match(/.{1,4}/g)?.join('-') ?? cleaned;
+};
+
+/**
+ * Extract the plain phone digits from a WhatsApp JID (e.g. `919876543210:12@s.whatsapp.net` -> `919876543210`).
+ */
+export const extractPhoneFromJid = (jid) => {
+  if (!jid) return null;
+  const userPart = String(jid).split('@')[0];
+  return userPart.split(':')[0] || null;
+};
+
+/**
+ * Strip device suffix from a direct WhatsApp JID (`919876543210:59@s.whatsapp.net` -> `919876543210@s.whatsapp.net`).
+ */
+export const stripDeviceFromJid = (jid) => {
+  const value = String(jid ?? '').trim().toLowerCase();
+  if (!value || !value.includes('@')) return value;
+  const [userCombined, server] = value.split('@');
+  const user = userCombined.split(':')[0];
+  return `${user}@${server}`;
+};
+
+/**
+ * Normalize a contact phone number or direct JID (`@s.whatsapp.net` or `@lid`) into canonical JID form.
+ */
+export const normalizeContactIdentifier = (rawTarget) => {
+  const value = String(rawTarget ?? '').trim();
+  if (!value) {
+    throw new ValidationError('Contact identifier cannot be empty');
+  }
+  if (isBlockedGroupOrBroadcastJid(value)) {
+    throw new ValidationError(
+      'Groups, broadcasts, and channels are strictly blocked and cannot be added.',
+      403
+    );
+  }
+  if (value.includes('@')) {
+    const normalized = stripDeviceFromJid(value);
+    assertDirectChatJid(normalized);
+    return normalized;
+  }
+  return toWhatsAppChatId(value);
+};
+
+/**
+ * Normalize a comma/newline-separated string or array into unique canonical contact JIDs.
+ */
+export const normalizeContactList = (input) => {
+  const rawItems = Array.isArray(input)
+    ? input
+    : String(input ?? '')
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+  const seen = new Set();
+  const result = [];
+  for (const item of rawItems) {
+    const normalized = normalizeContactIdentifier(item);
+    if (!seen.has(normalized)) {
+      seen.add(normalized);
+      result.push(normalized);
+    }
+  }
+  return result;
+};
+
+/**
+ * Return true if `jid` or `altJid` matches any entry in a normalized contact list.
+ */
+export const contactMatchesList = (jid, altJid, list = []) => {
+  if (!Array.isArray(list) || list.length === 0) return false;
+  const candidates = [jid, altJid]
+    .filter(Boolean)
+    .map((item) => stripDeviceFromJid(item));
+
+  const candidateUsers = new Set(candidates.map((c) => extractPhoneFromJid(c)).filter(Boolean));
+
+  return list.some((entry) => {
+    const normalizedEntry = stripDeviceFromJid(entry);
+    if (candidates.includes(normalizedEntry)) return true;
+    const entryUser = extractPhoneFromJid(normalizedEntry);
+    if (!entryUser) return false;
+    // Match bare phone user across @s.whatsapp.net entries
+    if (normalizedEntry.endsWith('@s.whatsapp.net')) {
+      return candidates.some((c) => c.endsWith('@s.whatsapp.net') && extractPhoneFromJid(c) === entryUser);
+    }
+    return candidateUsers.has(entryUser);
+  });
+};
+
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
+/**
+ * Determine whether an attachment should be sent as an image vs. a document.
+ * Images (png, jpg, webp) go as pictures; everything else goes as a PDF document.
+ */
+export const isImageAttachment = (attachment = {}) => {
+  const mimetype = String(attachment.mimetype || attachment.mimeType || '').toLowerCase();
+  if (mimetype.startsWith('image/')) {
+    const subtype = mimetype.split('/')[1]?.split(';')[0];
+    if (subtype === 'png' || subtype === 'jpeg' || subtype === 'jpg' || subtype === 'webp') {
+      return true;
+    }
+  }
+
+  const candidate = String(attachment.name || attachment.fileName || attachment.url || '').split('?')[0].toLowerCase();
+  const ext = path.extname(candidate);
+  return IMAGE_EXTENSIONS.has(ext);
+};

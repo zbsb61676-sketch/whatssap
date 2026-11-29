@@ -1,0 +1,471 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createApp } from '../src/app.js';
+import { closeSocket, emitToTenant, initSocket } from '../src/core/socket.js';
+import { MessagePacer } from '../src/services/message.pacer.js';
+import { NemotronService, stripReasoningTags } from '../src/services/nemotron.service.js';
+import {
+  assertDirectChatJid,
+  cleanPhoneNumber,
+  extractIncomingMessageText,
+  isBlockedGroupOrBroadcastJid,
+  isDirectChatJid,
+  ValidationError,
+} from '../src/services/whatsapp.helpers.js';
+import { WhatsAppService } from '../src/services/whatsapp.service.js';
+
+function createTempDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'wa-nemotron-test-'));
+}
+
+test('JID helpers strictly allow direct chats and block groups/broadcasts/channels', () => {
+  assert.equal(isDirectChatJid('919876543210@s.whatsapp.net'), true);
+  assert.equal(isDirectChatJid('12345678901234@lid'), true);
+  assert.equal(isDirectChatJid('120363042123456@g.us'), false);
+  assert.equal(isDirectChatJid('status@broadcast'), false);
+  assert.equal(isDirectChatJid('120363042123456@newsletter'), false);
+
+  assert.equal(isBlockedGroupOrBroadcastJid('120363042123456@g.us'), true);
+  assert.throws(() => assertDirectChatJid('120363042123456@g.us'), (e) => e instanceof ValidationError && e.statusCode === 403);
+  assert.throws(() => cleanPhoneNumber('120363042123456@g.us'), (e) => e instanceof ValidationError && e.statusCode === 403);
+
+  assert.equal(
+    extractIncomingMessageText({
+      ephemeralMessage: { message: { extendedTextMessage: { text: '  Hi there!  ' } } },
+    }),
+    'Hi there!'
+  );
+  assert.equal(
+    stripReasoningTags('<think>internal plan</think>\nHello! How can I help?'),
+    'Hello! How can I help?'
+  );
+});
+
+test('NemotronService persists config safely, masks key, and preserves rolling chat history', async (t) => {
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const requests = [];
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async (url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push({ url, headers: init.headers, body });
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: body.model,
+            choices: [
+              {
+                message: {
+                  content: '<think>checking context</think>Hi! Nemotron 3 Ultra here.',
+                },
+              },
+            ],
+          };
+        },
+      };
+    },
+  });
+
+  const saved = nemotron.updateConfig('tenant_ai', {
+    enabled: true,
+    provider: 'nvidia',
+    apiKey: 'nvapi-secret-key-123456',
+    systemPrompt: 'Be concise.',
+  });
+
+  assert.equal(saved.enabled, true);
+  assert.equal(saved.hasApiKey, true);
+  assert.equal(saved.apiKeyMasked.includes('123456'), false);
+  assert.equal(saved.apiKeyMasked.endsWith('3456'), true);
+  assert.equal(saved.blockGroups, true);
+
+  // Updating prompt without sending apiKey preserves saved key
+  const updated = nemotron.updateConfig('tenant_ai', {
+    systemPrompt: 'Always reply politely.',
+  });
+  assert.equal(updated.hasApiKey, true);
+
+  const testRes = await nemotron.testConnection('tenant_ai', 'Ping');
+  assert.equal(testRes.replyText, 'Hi! Nemotron 3 Ultra here.');
+  assert.equal(requests[0].url, 'https://integrate.api.nvidia.com/v1/chat/completions');
+  assert.equal(requests[0].body.model, 'nvidia/nemotron-3-ultra-550b-a55b');
+
+  // Generate 2 turns and confirm history is carried forward
+  await nemotron.generateReply('tenant_ai', '919876543210@s.whatsapp.net', 'Order #42?', { pushName: 'Riya' });
+  await nemotron.generateReply('tenant_ai', '919876543210@s.whatsapp.net', 'When will it arrive?');
+  const lastBody = requests[2].body;
+  assert.equal(lastBody.messages.length, 4); // system + user1 + assistant1 + user2
+  assert.equal(lastBody.messages[1].content, '[Sender: Riya] Order #42?');
+});
+
+test('WhatsAppService auto-replies to direct DMs via Nemotron 3 Ultra and strictly blocks groups', async (t) => {
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const events = [];
+  const nemotronCalls = [];
+  const sentMessages = [];
+
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      nemotronCalls.push(body);
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: 'nvidia/nemotron-3-ultra-550b-a55b',
+            choices: [{ message: { content: 'Auto reply from Nemotron 3 Ultra!' } }],
+          };
+        },
+      };
+    },
+  });
+  nemotron.updateConfig('t_auto', {
+    enabled: true,
+    apiKey: 'nvapi-test-token-9999',
+    skipQuietHours: true,
+  });
+
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    emitToTenant: (tenantId, event, payload) => events.push({ tenantId, event, payload }),
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    watchdogTimeoutMs: 5000,
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net', name: 'Support Bot' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage(chatId, payload) {
+          sentMessages.push({ chatId, payload });
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  await service.initializeSession('t_auto');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  // 1. Group message MUST be blocked (no AI call, no sendMessage)
+  sock.ev.emit('messages.upsert', {
+    type: 'notify',
+    messages: [
+      {
+        key: { id: 'grp-1', fromMe: false, remoteJid: '120363042123456@g.us', participant: '919876543210@s.whatsapp.net' },
+        message: { conversation: 'Hello group!' },
+      },
+      {
+        key: { id: 'status-1', fromMe: false, remoteJid: 'status@broadcast' },
+        message: { conversation: 'Status update' },
+      },
+      {
+        key: { id: 'self-1', fromMe: true, remoteJid: '919876500001@s.whatsapp.net' },
+        message: { conversation: 'My own sent message' },
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(nemotronCalls.length, 0);
+  assert.equal(sentMessages.length, 0);
+  assert.ok(events.some((e) => e.event === 'whatsapp:autoreply_skipped' && e.payload.reason === 'group_blocked'));
+
+  // 2. History sync upsert (type: 'append') MUST NOT auto-reply
+  sock.ev.emit('messages.upsert', {
+    type: 'append',
+    messages: [
+      {
+        key: { id: 'hist-1', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+        message: { conversation: 'Old history message' },
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(nemotronCalls.length, 0);
+
+  // 3. Direct 1-on-1 DM triggers Nemotron 3 Ultra reply!
+  sock.ev.emit('messages.upsert', {
+    type: 'notify',
+    messages: [
+      {
+        key: { id: 'dm-1', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+        pushName: 'Kiran',
+        message: { conversation: 'What are your support hours?' },
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 50));
+
+  assert.equal(nemotronCalls.length, 1);
+  assert.equal(sentMessages.length, 1);
+  assert.deepEqual(sentMessages[0], {
+    chatId: '919876543210@s.whatsapp.net',
+    payload: { text: 'Auto reply from Nemotron 3 Ultra!' },
+  });
+  assert.ok(events.some((e) => e.event === 'whatsapp:autoreply' && e.payload.to === '919876543210@s.whatsapp.net'));
+
+  // 4. Direct @lid DM also works, while duplicate message ID is ignored
+  sock.ev.emit('messages.upsert', {
+    type: 'notify',
+    messages: [
+      {
+        key: { id: 'dm-1', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+        message: { conversation: 'Duplicate delivery' },
+      },
+      {
+        key: { id: 'dm-2', fromMe: false, remoteJid: '555666777888@lid' },
+        message: { extendedTextMessage: { text: 'Hi from LID user' } },
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 50));
+
+  assert.equal(nemotronCalls.length, 2);
+  assert.equal(sentMessages.length, 2);
+  assert.equal(sentMessages[1].chatId, '555666777888@lid');
+
+  await service.shutdown();
+});
+
+test('AI config & test REST endpoints enforce tenant isolation and block group send', async (t) => {
+  const baseDir = createTempDir();
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async () => ({
+      ok: true,
+      async json() {
+        return {
+          model: 'nvidia/nemotron-3-ultra-550b-a55b',
+          choices: [{ message: { content: 'Nemotron OK' } }],
+        };
+      },
+    }),
+  });
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    emitToTenant,
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      return { ev, user: { id: '911234567890:1@s.whatsapp.net' }, end() {}, async sendMessage() {} };
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  const app = createApp({ service, authService: null, corsOrigin: true });
+  const server = http.createServer(app);
+  initSocket(server, true);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    await service.shutdown();
+    await closeSocket();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  const putRes = await fetch(`${baseUrl}/api/whatsapp/ai-config`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'x-tenant-id': 'tenant-ai-http' },
+    body: JSON.stringify({
+      enabled: true,
+      provider: 'nvidia',
+      apiKey: 'nvapi-http-key-7788',
+      model: 'nvidia/nemotron-3-ultra-550b-a55b',
+    }),
+  });
+  const putJson = await putRes.json();
+  assert.equal(putRes.status, 200);
+  assert.equal(putJson.data.enabled, true);
+  assert.equal(putJson.data.hasApiKey, true);
+  assert.equal(putJson.data.blockGroups, true);
+
+  const testRes = await fetch(`${baseUrl}/api/whatsapp/ai-test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tenant-id': 'tenant-ai-http' },
+    body: JSON.stringify({ prompt: 'Hello' }),
+  });
+  const testJson = await testRes.json();
+  assert.equal(testRes.status, 200);
+  assert.equal(testJson.data.replyText, 'Nemotron OK');
+
+  // Connect and confirm POST /send blocks group JID
+  await service.initializeSession('tenant-ai-http');
+  service.sessions.get('tenant-ai-http').status = 'CONNECTED';
+  const groupSendRes = await fetch(`${baseUrl}/api/whatsapp/send`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tenant-id': 'tenant-ai-http' },
+    body: JSON.stringify({ phone: '120363042123456@g.us', message: 'Hi group' }),
+  });
+  assert.equal(groupSendRes.status, 403);
+
+  // Multi-tenant fleet endpoint lists tenant-ai-http
+  const sessionsRes = await fetch(`${baseUrl}/api/sessions`);
+  const sessionsJson = await sessionsRes.json();
+  assert.equal(sessionsRes.status, 200);
+  assert.ok(sessionsJson.data.some((s) => s.tenantId === 'tenant-ai-http' && s.aiEnabled === true));
+});
+
+test('Persona, knowledge base, keywords, whitelist/blacklist, persistent history, and human takeover work end-to-end', async (t) => {
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const promptsSent = [];
+  const fakeFetch = async (_url, init) => {
+    const body = JSON.parse(init.body);
+    promptsSent.push(body.messages);
+    return {
+      ok: true,
+      async json() {
+        return {
+          model: 'nvidia/nemotron-3-ultra-550b-a55b',
+          choices: [{ message: { content: 'Sure, we are open 9 AM to 6 PM.' } }],
+        };
+      },
+    };
+  };
+
+  const nemotron1 = new NemotronService({ sessionsBaseDir: baseDir, fetchFn: fakeFetch });
+  nemotron1.updateConfig('t_rules', {
+    enabled: true,
+    apiKey: 'nvapi-rules-key-1111',
+    personaName: 'Maya',
+    knowledgeBase: 'Store hours: 9 AM - 6 PM IST.',
+    keywordTriggers: 'hours, price',
+    ignoreKeywords: 'stop',
+    contactFilterMode: 'whitelist',
+    whitelistContacts: ['98765 43210', '156912553316485@lid'],
+    humanTakeoverEnabled: true,
+    skipQuietHours: true,
+  });
+  assert.equal(nemotron1.getPublicConfig('t_rules').humanTakeoverMinutes, 15);
+
+  const sentMessages = [];
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron: nemotron1,
+    emitToTenant: () => {},
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage(chatId, payload) {
+          sentMessages.push({ chatId, payload });
+          return { key: { id: `bot-msg-${sentMessages.length}` } };
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  await service.initializeSession('t_rules');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  // Non-whitelisted contact is skipped
+  const skippedContact = await service.handleIncomingMessage('t_rules', {
+    key: { id: 'm1', fromMe: false, remoteJid: '919999900000@s.whatsapp.net' },
+    message: { conversation: 'What are your hours?' },
+  });
+  assert.equal(skippedContact.reason, 'not_in_whitelist');
+
+  // Whitelisted contact without trigger keyword is skipped
+  const skippedKeyword = await service.handleIncomingMessage('t_rules', {
+    key: { id: 'm2', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+    message: { conversation: 'Hey there' },
+  });
+  assert.equal(skippedKeyword.reason, 'keyword_trigger_not_matched');
+
+  // Whitelisted contact with ignore keyword is skipped
+  const skippedIgnore = await service.handleIncomingMessage('t_rules', {
+    key: { id: 'm3', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+    message: { conversation: 'stop sending hours info' },
+  });
+  assert.equal(skippedIgnore.reason, 'ignore_keyword_matched');
+
+  // Whitelisted contact matching trigger gets reply with persona + knowledge base
+  const replied = await service.handleIncomingMessage('t_rules', {
+    key: { id: 'm4', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+    pushName: 'Arjun',
+    message: { conversation: 'What are your hours?' },
+  });
+  assert.equal(replied.replied, true);
+  assert.ok(promptsSent[0][0].content.includes('Maya'));
+  assert.ok(promptsSent[0][0].content.includes('Store hours: 9 AM - 6 PM IST.'));
+
+  // Persistent history check: create a brand new NemotronService reading the same disk folder
+  const nemotronReloaded = new NemotronService({ sessionsBaseDir: baseDir, fetchFn: fakeFetch });
+  const reloadedContacts = nemotronReloaded.listContacts('t_rules');
+  assert.equal(reloadedContacts.length, 1);
+  assert.equal(reloadedContacts[0].jid, '919876543210@s.whatsapp.net');
+  assert.equal(reloadedContacts[0].messageCount, 2);
+
+  // Manual fromMe reply from owner's phone triggers human takeover pause!
+  const takeoverRes = await service.handleIncomingMessage('t_rules', {
+    key: { id: 'owner-manual-1', fromMe: true, remoteJid: '919876543210@s.whatsapp.net' },
+    message: { conversation: 'Hey Arjun, taking over from here.' },
+  });
+  assert.equal(takeoverRes.paused, true);
+
+  // Subsequent incoming message from Arjun is paused until resumed
+  const pausedReply = await service.handleIncomingMessage('t_rules', {
+    key: { id: 'm5', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+    message: { conversation: 'What is the price?' },
+  });
+  assert.equal(pausedReply.reason, 'human_takeover_paused');
+
+  // Manual resume restores auto-reply
+  service.resumeContact('t_rules', '98765 43210');
+  const resumedReply = await service.handleIncomingMessage('t_rules', {
+    key: { id: 'm6', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+    message: { conversation: 'What is the price?' },
+  });
+  assert.equal(resumedReply.replied, true);
+
+  await service.shutdown();
+});

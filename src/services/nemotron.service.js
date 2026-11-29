@@ -1,0 +1,675 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { sessionSyncStore } from './session.sync.js';
+import {
+  contactMatchesList,
+  getSessionsRoot,
+  normalizeContactIdentifier,
+  normalizeContactList,
+  sanitizeTenantId,
+  stripDeviceFromJid,
+  ValidationError,
+} from './whatsapp.helpers.js';
+
+export const NEMOTRON_DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+
+export const PROVIDER_PRESETS = Object.freeze({
+  nvidia: {
+    label: 'NVIDIA NIM',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: NEMOTRON_DEFAULT_MODEL,
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: NEMOTRON_DEFAULT_MODEL,
+  },
+  custom: {
+    label: 'Custom OpenAI-Compatible',
+    baseUrl: '',
+    defaultModel: NEMOTRON_DEFAULT_MODEL,
+  },
+});
+
+const DEFAULT_HUMAN_TAKEOVER_MINUTES = 15;
+
+const DEFAULT_SYSTEM_PROMPT =
+  'You are a helpful, concise WhatsApp assistant powered by NVIDIA Nemotron 3 Ultra. Answer incoming messages clearly, politely, and briefly.';
+
+/**
+ * Remove chain-of-thought `<think>...</think>` blocks if a model emits reasoning inline.
+ */
+export const stripReasoningTags = (text) => {
+  return String(text ?? '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+};
+
+export const maskApiKey = (key) => {
+  const value = String(key ?? '').trim();
+  if (!value) return '';
+  if (value.length <= 8) return '••••••••';
+  return `${value.slice(0, 6)}••••${value.slice(-4)}`;
+};
+
+function getEnvApiKey() {
+  return (
+    process.env.NEMOTRON_API_KEY ||
+    process.env.NVIDIA_API_KEY ||
+    process.env.OPENROUTER_API_KEY ||
+    ''
+  ).trim();
+}
+
+function normalizeKeywordList(input) {
+  const items = Array.isArray(input)
+    ? input
+    : String(input ?? '')
+        .split(/[\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+  return [...new Set(items.map((k) => k.toLowerCase()))];
+}
+
+export class NemotronService {
+  constructor(options = {}) {
+    this.sessionsBaseDir = options.sessionsBaseDir ?? process.cwd();
+    this.sessionsDirName = options.sessionsDirName ?? (process.env.WA_SESSIONS_DIR || '.wa_sessions');
+    this.fetchFn = options.fetchFn ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? Number(process.env.NEMOTRON_TIMEOUT_MS ?? 45000);
+    this.maxHistoryMessages = options.maxHistoryMessages ?? 10;
+    this.maxPersistedContacts = options.maxPersistedContacts ?? 200;
+    this.onStateMutated =
+      options.onStateMutated ??
+      (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
+
+    this.configs = new Map();
+    this.histories = new Map(); // tenantId -> Map<senderJid, { messages, pushName, updatedAt }>
+    this.pausedContacts = new Map(); // tenantId -> Map<canonicalJid, { jid, label, reason, pausedAt, resumeAt }>
+  }
+
+  getScopedFilePath(subdir, prefix, tenantId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const root = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
+    const dir = path.resolve(root, subdir);
+    const filePath = path.resolve(dir, `${prefix}_${cleanTenantId}.json`);
+    if (!filePath.startsWith(dir + path.sep)) {
+      throw new ValidationError('Unsafe AI storage path detected');
+    }
+    return { dir, filePath, cleanTenantId };
+  }
+
+  getConfigFilePath(tenantId) {
+    return this.getScopedFilePath('ai_configs', 'ai', tenantId);
+  }
+
+  getHistoryFilePath(tenantId) {
+    return this.getScopedFilePath('ai_histories', 'history', tenantId);
+  }
+
+  getDefaultConfig() {
+    const baseUrl = (process.env.NEMOTRON_BASE_URL || PROVIDER_PRESETS.nvidia.baseUrl).trim();
+    const provider = baseUrl.includes('openrouter.ai')
+      ? 'openrouter'
+      : baseUrl.includes('integrate.api.nvidia.com')
+      ? 'nvidia'
+      : 'custom';
+
+    return {
+      enabled: process.env.NEMOTRON_ENABLED === 'true',
+      provider,
+      baseUrl,
+      model: (process.env.NEMOTRON_MODEL || NEMOTRON_DEFAULT_MODEL).trim(),
+      apiKey: '',
+      personaName: '',
+      systemPrompt: process.env.NEMOTRON_SYSTEM_PROMPT || DEFAULT_SYSTEM_PROMPT,
+      knowledgeBase: '',
+      keywordTriggers: [],
+      ignoreKeywords: [],
+      contactFilterMode: 'all', // 'all' | 'whitelist' | 'blacklist'
+      whitelistContacts: [],
+      blacklistContacts: [],
+      humanTakeoverEnabled: true,
+      humanTakeoverMinutes: DEFAULT_HUMAN_TAKEOVER_MINUTES,
+      temperature: Number(process.env.NEMOTRON_TEMPERATURE ?? 0.7),
+      maxTokens: Number(process.env.NEMOTRON_MAX_TOKENS ?? 1024),
+      skipQuietHours: process.env.NEMOTRON_SKIP_QUIET_HOURS === 'true',
+      blockGroups: true,
+    };
+  }
+
+  getConfig(tenantId) {
+    const { filePath, cleanTenantId } = this.getConfigFilePath(tenantId);
+    if (this.configs.has(cleanTenantId)) {
+      return this.configs.get(cleanTenantId);
+    }
+
+    const base = this.getDefaultConfig();
+    if (fs.existsSync(filePath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const merged = { ...base, ...raw, blockGroups: true };
+        this.configs.set(cleanTenantId, merged);
+        return merged;
+      } catch {
+        // Fall back to default if config JSON is malformed
+      }
+    }
+
+    this.configs.set(cleanTenantId, base);
+    return base;
+  }
+
+  resolveApiKey(config) {
+    const tenantKey = String(config.apiKey ?? '').trim();
+    if (tenantKey) return { apiKey: tenantKey, source: 'tenant' };
+    const envKey = getEnvApiKey();
+    if (envKey) return { apiKey: envKey, source: 'env' };
+    return { apiKey: '', source: 'none' };
+  }
+
+  getPublicConfig(tenantId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const config = this.getConfig(cleanTenantId);
+    const { apiKey, source } = this.resolveApiKey(config);
+
+    return {
+      tenantId: cleanTenantId,
+      enabled: Boolean(config.enabled),
+      provider: config.provider,
+      baseUrl: config.baseUrl,
+      model: config.model,
+      personaName: config.personaName || '',
+      systemPrompt: config.systemPrompt,
+      knowledgeBase: config.knowledgeBase || '',
+      keywordTriggers: Array.isArray(config.keywordTriggers) ? config.keywordTriggers : [],
+      ignoreKeywords: Array.isArray(config.ignoreKeywords) ? config.ignoreKeywords : [],
+      contactFilterMode: config.contactFilterMode || 'all',
+      whitelistContacts: Array.isArray(config.whitelistContacts) ? config.whitelistContacts : [],
+      blacklistContacts: Array.isArray(config.blacklistContacts) ? config.blacklistContacts : [],
+      humanTakeoverEnabled: config.humanTakeoverEnabled !== false,
+      humanTakeoverMinutes: Number(config.humanTakeoverMinutes ?? DEFAULT_HUMAN_TAKEOVER_MINUTES),
+      temperature: config.temperature,
+      maxTokens: config.maxTokens,
+      skipQuietHours: Boolean(config.skipQuietHours),
+      blockGroups: true,
+      hasApiKey: Boolean(apiKey),
+      apiKeyMasked: maskApiKey(apiKey),
+      apiKeySource: source,
+    };
+  }
+
+  updateConfig(tenantId, updates = {}) {
+    const { dir, filePath, cleanTenantId } = this.getConfigFilePath(tenantId);
+    const current = this.getConfig(cleanTenantId);
+
+    const provider = updates.provider && PROVIDER_PRESETS[updates.provider]
+      ? updates.provider
+      : current.provider;
+
+    let nextBaseUrl =
+      typeof updates.baseUrl === 'string' && updates.baseUrl.trim()
+        ? updates.baseUrl.trim()
+        : provider !== current.provider && PROVIDER_PRESETS[provider]?.baseUrl
+        ? PROVIDER_PRESETS[provider].baseUrl
+        : current.baseUrl;
+
+    if (!nextBaseUrl && PROVIDER_PRESETS[provider]?.baseUrl) {
+      nextBaseUrl = PROVIDER_PRESETS[provider].baseUrl;
+    }
+
+    try {
+      const parsed = new URL(nextBaseUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Invalid protocol');
+      }
+    } catch {
+      throw new ValidationError('Invalid Nemotron API Base URL. Must start with http:// or https://');
+    }
+
+    let nextApiKey = current.apiKey;
+    if (updates.clearApiKey === true) {
+      nextApiKey = '';
+    } else if (typeof updates.apiKey === 'string' && updates.apiKey.trim()) {
+      nextApiKey = updates.apiKey.trim();
+    }
+
+    const nextModel =
+      typeof updates.model === 'string' && updates.model.trim()
+        ? updates.model.trim()
+        : current.model || NEMOTRON_DEFAULT_MODEL;
+
+    const nextSystemPrompt =
+      typeof updates.systemPrompt === 'string'
+        ? updates.systemPrompt.trim() || DEFAULT_SYSTEM_PROMPT
+        : current.systemPrompt;
+
+    const contactFilterMode =
+      updates.contactFilterMode === 'whitelist' ||
+      updates.contactFilterMode === 'blacklist' ||
+      updates.contactFilterMode === 'all'
+        ? updates.contactFilterMode
+        : current.contactFilterMode || 'all';
+
+    const whitelistContacts =
+      updates.whitelistContacts !== undefined
+        ? normalizeContactList(updates.whitelistContacts)
+        : current.whitelistContacts || [];
+
+    const blacklistContacts =
+      updates.blacklistContacts !== undefined
+        ? normalizeContactList(updates.blacklistContacts)
+        : current.blacklistContacts || [];
+
+    const keywordTriggers =
+      updates.keywordTriggers !== undefined
+        ? normalizeKeywordList(updates.keywordTriggers)
+        : current.keywordTriggers || [];
+
+    const ignoreKeywords =
+      updates.ignoreKeywords !== undefined
+        ? normalizeKeywordList(updates.ignoreKeywords)
+        : current.ignoreKeywords || [];
+
+    const humanTakeoverMinutes =
+      updates.humanTakeoverMinutes !== undefined && !Number.isNaN(Number(updates.humanTakeoverMinutes))
+        ? Math.min(10080, Math.max(0, Math.round(Number(updates.humanTakeoverMinutes))))
+        : Number(current.humanTakeoverMinutes ?? DEFAULT_HUMAN_TAKEOVER_MINUTES);
+
+    const temperature =
+      updates.temperature !== undefined && !Number.isNaN(Number(updates.temperature))
+        ? Math.min(2, Math.max(0, Number(updates.temperature)))
+        : current.temperature;
+
+    const maxTokens =
+      updates.maxTokens !== undefined && !Number.isNaN(Number(updates.maxTokens))
+        ? Math.min(16384, Math.max(64, Math.round(Number(updates.maxTokens))))
+        : current.maxTokens;
+
+    const nextConfig = {
+      enabled: updates.enabled !== undefined ? Boolean(updates.enabled) : current.enabled,
+      provider,
+      baseUrl: nextBaseUrl.replace(/\/+$/, ''),
+      model: nextModel,
+      apiKey: nextApiKey,
+      personaName:
+        typeof updates.personaName === 'string' ? updates.personaName.trim() : current.personaName || '',
+      systemPrompt: nextSystemPrompt,
+      knowledgeBase:
+        typeof updates.knowledgeBase === 'string'
+          ? updates.knowledgeBase.trim()
+          : current.knowledgeBase || '',
+      keywordTriggers,
+      ignoreKeywords,
+      contactFilterMode,
+      whitelistContacts,
+      blacklistContacts,
+      humanTakeoverEnabled:
+        updates.humanTakeoverEnabled !== undefined
+          ? Boolean(updates.humanTakeoverEnabled)
+          : current.humanTakeoverEnabled !== false,
+      humanTakeoverMinutes,
+      temperature,
+      maxTokens,
+      skipQuietHours:
+        updates.skipQuietHours !== undefined ? Boolean(updates.skipQuietHours) : current.skipQuietHours,
+      blockGroups: true,
+    };
+
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(nextConfig, null, 2), 'utf8');
+    this.configs.set(cleanTenantId, nextConfig);
+    this.onStateMutated?.();
+    return this.getPublicConfig(cleanTenantId);
+  }
+
+  ensureTenantStorageLoaded(tenantId) {
+    const { filePath, cleanTenantId } = this.getHistoryFilePath(tenantId);
+    if (this.histories.has(cleanTenantId) && this.pausedContacts.has(cleanTenantId)) {
+      return {
+        cleanTenantId,
+        historyMap: this.histories.get(cleanTenantId),
+        pausedMap: this.pausedContacts.get(cleanTenantId),
+      };
+    }
+
+    const historyMap = new Map();
+    const pausedMap = new Map();
+
+    if (fs.existsSync(filePath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        if (parsed.histories && typeof parsed.histories === 'object') {
+          for (const [jid, entry] of Object.entries(parsed.histories)) {
+            if (entry && Array.isArray(entry.messages)) {
+              historyMap.set(jid, {
+                messages: entry.messages.slice(-this.maxHistoryMessages),
+                pushName: entry.pushName || null,
+                updatedAt: entry.updatedAt || null,
+              });
+            }
+          }
+        }
+        if (parsed.pausedContacts && typeof parsed.pausedContacts === 'object') {
+          for (const [jid, pauseEntry] of Object.entries(parsed.pausedContacts)) {
+            if (pauseEntry && typeof pauseEntry === 'object') {
+              pausedMap.set(jid, pauseEntry);
+            }
+          }
+        }
+      } catch {
+        // Ignore corrupt history file
+      }
+    }
+
+    this.histories.set(cleanTenantId, historyMap);
+    this.pausedContacts.set(cleanTenantId, pausedMap);
+    return { cleanTenantId, historyMap, pausedMap };
+  }
+
+  persistTenantStorage(tenantId) {
+    const { dir, filePath, cleanTenantId } = this.getHistoryFilePath(tenantId);
+    const historyMap = this.histories.get(cleanTenantId) ?? new Map();
+    const pausedMap = this.pausedContacts.get(cleanTenantId) ?? new Map();
+
+    // Trim oldest histories if contact count exceeds limit
+    while (historyMap.size > this.maxPersistedContacts) {
+      const oldestKey = historyMap.keys().next().value;
+      historyMap.delete(oldestKey);
+    }
+
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      filePath,
+      JSON.stringify(
+        {
+          histories: Object.fromEntries(historyMap),
+          pausedContacts: Object.fromEntries(pausedMap),
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    this.onStateMutated?.();
+  }
+
+  /**
+   * Evaluate whether an incoming direct message should trigger an AI reply
+   * based on contact allow/block lists, human takeover pauses, and keyword filters.
+   */
+  evaluateIncomingPolicy(tenantId, senderJid, altJid, incomingText) {
+    const config = this.getConfig(tenantId);
+    const { pausedMap } = this.ensureTenantStorageLoaded(tenantId);
+    const canonical = stripDeviceFromJid(senderJid);
+    const canonicalAlt = altJid ? stripDeviceFromJid(altJid) : null;
+
+    // 1. Check active human-takeover pause
+    for (const candidate of [canonical, canonicalAlt].filter(Boolean)) {
+      const pause = pausedMap.get(candidate);
+      if (pause) {
+        if (pause.resumeAt && Date.now() >= pause.resumeAt) {
+          pausedMap.delete(candidate);
+          this.persistTenantStorage(tenantId);
+        } else {
+          return {
+            allowed: false,
+            reason: 'human_takeover_paused',
+            detail: pause.resumeAt
+              ? `Paused until ${new Date(pause.resumeAt).toLocaleTimeString()}`
+              : 'Paused manually',
+          };
+        }
+      }
+    }
+
+    // 2. Contact whitelist / blacklist filtering
+    const mode = config.contactFilterMode || 'all';
+    if (mode === 'whitelist') {
+      if (!contactMatchesList(canonical, canonicalAlt, config.whitelistContacts)) {
+        return { allowed: false, reason: 'not_in_whitelist' };
+      }
+    } else if (mode === 'blacklist') {
+      if (contactMatchesList(canonical, canonicalAlt, config.blacklistContacts)) {
+        return { allowed: false, reason: 'blacklisted_contact' };
+      }
+    }
+
+    // 3. Keyword ignore / trigger rules
+    const normalizedText = String(incomingText ?? '').toLowerCase();
+    const ignoreList = Array.isArray(config.ignoreKeywords) ? config.ignoreKeywords : [];
+    if (ignoreList.some((kw) => kw && normalizedText.includes(kw))) {
+      return { allowed: false, reason: 'ignore_keyword_matched' };
+    }
+
+    const triggerList = Array.isArray(config.keywordTriggers) ? config.keywordTriggers : [];
+    if (triggerList.length > 0 && !triggerList.some((kw) => kw && normalizedText.includes(kw))) {
+      return { allowed: false, reason: 'keyword_trigger_not_matched' };
+    }
+
+    return { allowed: true };
+  }
+
+  pauseContact(tenantId, target, options = {}) {
+    const canonical = normalizeContactIdentifier(target);
+    const { cleanTenantId, pausedMap } = this.ensureTenantStorageLoaded(tenantId);
+    const config = this.getConfig(cleanTenantId);
+
+    const minutes =
+      options.minutes !== undefined
+        ? Math.max(0, Number(options.minutes))
+        : Number(config.humanTakeoverMinutes ?? DEFAULT_HUMAN_TAKEOVER_MINUTES);
+
+    const now = Date.now();
+    const entry = {
+      jid: canonical,
+      label: options.label || canonical,
+      reason: options.reason || 'human_takeover',
+      pausedAt: now,
+      resumeAt: minutes > 0 ? now + minutes * 60 * 1000 : null,
+    };
+
+    pausedMap.set(canonical, entry);
+    this.persistTenantStorage(cleanTenantId);
+    return entry;
+  }
+
+  resumeContact(tenantId, target) {
+    const canonical = normalizeContactIdentifier(target);
+    const { cleanTenantId, pausedMap } = this.ensureTenantStorageLoaded(tenantId);
+    const existed = pausedMap.delete(canonical);
+    if (existed) {
+      this.persistTenantStorage(cleanTenantId);
+    }
+    return { jid: canonical, resumed: existed };
+  }
+
+  listContacts(tenantId) {
+    const { cleanTenantId, historyMap, pausedMap } = this.ensureTenantStorageLoaded(tenantId);
+    const now = Date.now();
+    let expiredRemoved = false;
+
+    for (const [jid, pause] of pausedMap.entries()) {
+      if (pause.resumeAt && now >= pause.resumeAt) {
+        pausedMap.delete(jid);
+        expiredRemoved = true;
+      }
+    }
+    if (expiredRemoved) {
+      this.persistTenantStorage(cleanTenantId);
+    }
+
+    const combined = new Map();
+    for (const [jid, hist] of historyMap.entries()) {
+      combined.set(jid, {
+        jid,
+        pushName: hist.pushName || null,
+        messageCount: hist.messages?.length ?? 0,
+        updatedAt: hist.updatedAt || null,
+        paused: false,
+        pauseReason: null,
+        resumeAt: null,
+      });
+    }
+
+    for (const [jid, pause] of pausedMap.entries()) {
+      const existing = combined.get(jid) ?? {
+        jid,
+        pushName: pause.label && pause.label !== jid ? pause.label : null,
+        messageCount: 0,
+        updatedAt: null,
+      };
+      combined.set(jid, {
+        ...existing,
+        paused: true,
+        pauseReason: pause.reason,
+        resumeAt: pause.resumeAt,
+      });
+    }
+
+    return Array.from(combined.values()).sort((a, b) => {
+      if (a.paused !== b.paused) return a.paused ? -1 : 1;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+  }
+
+  clearHistory(tenantId, senderJid = null) {
+    const { cleanTenantId, historyMap } = this.ensureTenantStorageLoaded(tenantId);
+    if (senderJid) {
+      const canonical = stripDeviceFromJid(senderJid);
+      historyMap.delete(canonical);
+      historyMap.delete(senderJid);
+    } else {
+      historyMap.clear();
+    }
+    this.persistTenantStorage(cleanTenantId);
+  }
+
+  buildSystemPrompt(config) {
+    const parts = [];
+    if (config.personaName) {
+      parts.push(`Your assistant persona name is "${config.personaName}".`);
+    }
+    parts.push(config.systemPrompt || DEFAULT_SYSTEM_PROMPT);
+    if (config.knowledgeBase) {
+      parts.push(`Reference Knowledge Base & Rules:\n${config.knowledgeBase}`);
+    }
+    return parts.join('\n\n');
+  }
+
+  async callChatCompletions(config, apiKey, messages) {
+    const url = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    };
+
+    if (config.baseUrl.includes('openrouter.ai')) {
+      headers['HTTP-Referer'] = 'http://localhost:3001';
+      headers['X-Title'] = 'WhatsApp Multi-Tenant Gateway';
+    }
+
+    const response = await this.fetchFn(url, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(this.timeoutMs),
+      body: JSON.stringify({
+        model: config.model,
+        messages,
+        temperature: config.temperature,
+        max_tokens: config.maxTokens,
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const msg = data?.error?.message || data?.detail || data?.message || `HTTP ${response.status}`;
+      throw new ValidationError(
+        `Nemotron API error: ${msg}`,
+        response.status >= 400 && response.status < 500 ? response.status : 502
+      );
+    }
+
+    const rawContent = data?.choices?.[0]?.message?.content;
+    const textContent = Array.isArray(rawContent)
+      ? rawContent.map((part) => (typeof part === 'string' ? part : part?.text || '')).join('')
+      : String(rawContent ?? '');
+
+    const replyText = stripReasoningTags(textContent);
+    if (!replyText) {
+      throw new ValidationError('Nemotron returned an empty response', 502);
+    }
+
+    return {
+      replyText,
+      model: data?.model || config.model,
+      usage: data?.usage || null,
+    };
+  }
+
+  /**
+   * Generate an auto-reply for an incoming direct WhatsApp message using Nemotron 3 Ultra.
+   */
+  async generateReply(tenantId, senderJid, userText, meta = {}) {
+    const { cleanTenantId, historyMap } = this.ensureTenantStorageLoaded(tenantId);
+    const config = this.getConfig(cleanTenantId);
+    const { apiKey } = this.resolveApiKey(config);
+
+    if (!apiKey) {
+      throw new ValidationError('Nemotron 3 Ultra API key is not configured for this tenant', 400);
+    }
+
+    const canonicalSender = stripDeviceFromJid(senderJid);
+    const entry = historyMap.get(canonicalSender) ?? { messages: [], pushName: null, updatedAt: null };
+    const senderPrefix = meta.pushName ? `[Sender: ${meta.pushName}] ` : '';
+
+    const messages = [
+      { role: 'system', content: this.buildSystemPrompt(config) },
+      ...entry.messages,
+      { role: 'user', content: `${senderPrefix}${userText}` },
+    ];
+
+    const result = await this.callChatCompletions(config, apiKey, messages);
+
+    const updatedMessages = [
+      ...entry.messages,
+      { role: 'user', content: `${senderPrefix}${userText}` },
+      { role: 'assistant', content: result.replyText },
+    ].slice(-this.maxHistoryMessages);
+
+    historyMap.set(canonicalSender, {
+      messages: updatedMessages,
+      pushName: meta.pushName || entry.pushName || null,
+      updatedAt: new Date().toISOString(),
+    });
+    this.persistTenantStorage(cleanTenantId);
+
+    return result;
+  }
+
+  /**
+   * Run a live test prompt against Nemotron 3 Ultra without touching chat history.
+   */
+  async testConnection(tenantId, prompt = 'Reply in one short sentence: Nemotron 3 Ultra is connected.') {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const config = this.getConfig(cleanTenantId);
+    const { apiKey } = this.resolveApiKey(config);
+
+    if (!apiKey) {
+      throw new ValidationError('Please save or enter an NVIDIA NIM / OpenRouter API key first.', 400);
+    }
+
+    const started = Date.now();
+    const result = await this.callChatCompletions(config, apiKey, [
+      { role: 'system', content: this.buildSystemPrompt(config) },
+      { role: 'user', content: String(prompt).trim() },
+    ]);
+
+    return {
+      ...result,
+      latencyMs: Date.now() - started,
+    };
+  }
+}
+
+export const nemotronService = new NemotronService();

@@ -1,0 +1,1008 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import dayjs from 'dayjs';
+import pino from 'pino';
+import qrcode from 'qrcode';
+import makeWASocket, {
+  Browsers,
+  DEFAULT_CONNECTION_CONFIG,
+  DisconnectReason,
+  fetchLatestWaWebVersion,
+  makeCacheableSignalKeyStore,
+  useMultiFileAuthState,
+} from '@whiskeysockets/baileys';
+import { emitToTenant as defaultEmitToTenant } from '../core/socket.js';
+import {
+  assertDirectChatJid,
+  cleanPhoneNumber,
+  extractIncomingMessageText,
+  extractPhoneFromJid,
+  formatPairingCode,
+  getSessionPath,
+  getSessionsRoot,
+  isBlockedGroupOrBroadcastJid,
+  isDirectChatJid,
+  isImageAttachment,
+  sanitizeTenantId,
+  stripDeviceFromJid,
+  toWhatsAppChatId,
+  ValidationError,
+} from './whatsapp.helpers.js';
+import { MessagePacer } from './message.pacer.js';
+import { NemotronService, nemotronService } from './nemotron.service.js';
+import { sessionSyncStore } from './session.sync.js';
+
+export const SESSION_STATUS = Object.freeze({
+  DISCONNECTED: 'DISCONNECTED',
+  INITIALIZING: 'INITIALIZING',
+  QR_READY: 'QR_READY',
+  CODE_READY: 'CODE_READY',
+  AUTHENTICATING: 'AUTHENTICATING',
+  CONNECTED: 'CONNECTED',
+  FAILED: 'FAILED',
+});
+
+const WATCHDOG_TIMEOUT_MS = Number(process.env.WA_WATCHDOG_TIMEOUT_MS ?? 45000);
+const RECONNECT_DELAY_MS = Number(process.env.WA_RECONNECT_DELAY_MS ?? 1000);
+const VERSION_FETCH_TIMEOUT_MS = Number(process.env.WA_VERSION_TIMEOUT_MS ?? 5000);
+
+/**
+ * Determine whether persisted `creds.json` belongs to a linked WhatsApp account.
+ */
+export const isCredsLinked = (creds) => {
+  if (!creds || typeof creds !== 'object') return false;
+  if (creds.registered === true) return true;
+  return Boolean(creds.me?.id && creds.account);
+};
+
+/**
+ * Check if a tenant session directory contains a valid linked `creds.json`.
+ */
+export const hasValidSavedCreds = (sessionPath) => {
+  const credsFile = path.join(sessionPath, 'creds.json');
+  if (!fs.existsSync(credsFile)) return false;
+  try {
+    const raw = fs.readFileSync(credsFile, 'utf8');
+    const parsed = JSON.parse(raw);
+    return isCredsLinked(parsed);
+  } catch {
+    return false;
+  }
+};
+
+export class WhatsAppService {
+  constructor(options = {}) {
+    this.sessions = new Map();
+    this.sessionsBaseDir = options.sessionsBaseDir ?? process.cwd();
+    this.sessionsDirName = options.sessionsDirName ?? (process.env.WA_SESSIONS_DIR || '.wa_sessions');
+    this.emitToTenant = options.emitToTenant ?? defaultEmitToTenant;
+    this.watchdogTimeoutMs = options.watchdogTimeoutMs ?? WATCHDOG_TIMEOUT_MS;
+    this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS;
+    this.versionTimeoutMs = options.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS;
+    this.pacer = options.pacer ?? new MessagePacer(options.pacerOptions);
+    this.nemotron =
+      options.nemotron ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new NemotronService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+          })
+        : nemotronService);
+    this.processedMessageIds = new Set();
+    this.botSentMessageIds = new Set();
+    this.inflightBotTargets = new Map();
+    this.onStateMutated =
+      options.onStateMutated ??
+      (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
+    this.logger = options.logger ?? pino({ level: 'silent' });
+    this.qrcodeLib = options.qrcodeLib ?? qrcode;
+
+    this.baileys = {
+      makeWASocket: options.makeWASocket ?? makeWASocket,
+      useMultiFileAuthState: options.useMultiFileAuthState ?? useMultiFileAuthState,
+      makeCacheableSignalKeyStore: options.makeCacheableSignalKeyStore ?? makeCacheableSignalKeyStore,
+      fetchLatestWaWebVersion: options.fetchLatestWaWebVersion ?? fetchLatestWaWebVersion,
+      Browsers: options.Browsers ?? Browsers,
+      DisconnectReason: options.DisconnectReason ?? DisconnectReason,
+      defaultVersion: options.defaultVersion ?? DEFAULT_CONNECTION_CONFIG.version,
+    };
+  }
+
+  trackBotSentId(messageId) {
+    if (!messageId) return;
+    this.botSentMessageIds.add(messageId);
+    if (this.botSentMessageIds.size > 1000) {
+      const oldest = this.botSentMessageIds.values().next().value;
+      this.botSentMessageIds.delete(oldest);
+    }
+  }
+
+  formatTimestamp(date = dayjs()) {
+    return dayjs(date).format('YYYY-MM-DD HH:mm:ss');
+  }
+
+  getStatus(tenantId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const session = this.sessions.get(cleanTenantId);
+
+    return {
+      tenantId: cleanTenantId,
+      status: session?.status ?? SESSION_STATUS.DISCONNECTED,
+      qrCode: session?.qrCode ?? null,
+      pairingCode: session?.pairingCode ?? null,
+      phoneNumber: session?.phoneNumber ?? null,
+      name: session?.name ?? null,
+      error: session?.error ?? null,
+      updatedAt: session?.updatedAt ?? null,
+      pacing: this.pacer.getTenantStats(cleanTenantId),
+      ai: this.nemotron.getPublicConfig(cleanTenantId),
+      contacts: this.nemotron.listContacts(cleanTenantId),
+    };
+  }
+
+  getAiConfig(tenantId) {
+    return this.nemotron.getPublicConfig(tenantId);
+  }
+
+  updateAiConfig(tenantId, updates) {
+    const updated = this.nemotron.updateConfig(tenantId, updates);
+    this.emitStatus(tenantId);
+    return updated;
+  }
+
+  testAiConnection(tenantId, prompt) {
+    return this.nemotron.testConnection(tenantId, prompt);
+  }
+
+  clearAiHistory(tenantId, senderJid = null) {
+    this.nemotron.clearHistory(tenantId, senderJid);
+    this.emitStatus(tenantId);
+    return { cleared: true };
+  }
+
+  listContacts(tenantId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const ai = this.nemotron.getPublicConfig(cleanTenantId);
+    return {
+      filterMode: ai.contactFilterMode,
+      whitelist: ai.whitelistContacts,
+      blacklist: ai.blacklistContacts,
+      humanTakeoverEnabled: ai.humanTakeoverEnabled,
+      humanTakeoverMinutes: ai.humanTakeoverMinutes,
+      contacts: this.nemotron.listContacts(cleanTenantId),
+    };
+  }
+
+  pauseContact(tenantId, target, options = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const entry = this.nemotron.pauseContact(cleanTenantId, target, options);
+    this.emitToTenant(cleanTenantId, 'whatsapp:contact_paused', {
+      tenantId: cleanTenantId,
+      ...entry,
+    });
+    this.emitStatus(cleanTenantId);
+    return entry;
+  }
+
+  resumeContact(tenantId, target) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.nemotron.resumeContact(cleanTenantId, target);
+    this.emitToTenant(cleanTenantId, 'whatsapp:contact_resumed', {
+      tenantId: cleanTenantId,
+      ...res,
+    });
+    this.emitStatus(cleanTenantId);
+    return res;
+  }
+
+  listSessions() {
+    const tenantIds = new Set(this.sessions.keys());
+    const sessionsRoot = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
+
+    if (fs.existsSync(sessionsRoot)) {
+      for (const entry of fs.readdirSync(sessionsRoot, { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name.startsWith('session_')) {
+          const id = entry.name.slice('session_'.length);
+          if (id) tenantIds.add(id);
+        }
+      }
+      const aiDir = path.join(sessionsRoot, 'ai_configs');
+      if (fs.existsSync(aiDir)) {
+        for (const entry of fs.readdirSync(aiDir, { withFileTypes: true })) {
+          if (entry.isFile() && entry.name.startsWith('ai_') && entry.name.endsWith('.json')) {
+            const id = entry.name.slice('ai_'.length, -'.json'.length);
+            if (id) tenantIds.add(id);
+          }
+        }
+      }
+    }
+
+    const list = [];
+    for (const rawId of tenantIds) {
+      try {
+        const cleanId = sanitizeTenantId(rawId);
+        const session = this.sessions.get(cleanId);
+        const ai = this.nemotron.getPublicConfig(cleanId);
+        const pacing = this.pacer.getTenantStats(cleanId);
+        list.push({
+          tenantId: cleanId,
+          status: session?.status ?? SESSION_STATUS.DISCONNECTED,
+          phoneNumber: session?.phoneNumber ?? null,
+          name: session?.name ?? null,
+          aiEnabled: ai.enabled,
+          hasApiKey: ai.hasApiKey,
+          dailySent: pacing.dailySent,
+          dailyCap: pacing.dailyCap,
+        });
+      } catch {
+        // Ignore invalid folders
+      }
+    }
+
+    return list.sort((a, b) => a.tenantId.localeCompare(b.tenantId));
+  }
+
+  emitStatus(tenantId) {
+    const statusPayload = this.getStatus(tenantId);
+    this.emitToTenant(tenantId, 'whatsapp:status', statusPayload);
+    return statusPayload;
+  }
+
+  clearSessionTimers(session) {
+    if (!session) return;
+    if (session.watchdogTimer) {
+      clearTimeout(session.watchdogTimer);
+      session.watchdogTimer = null;
+    }
+    if (session.reconnectTimer) {
+      clearTimeout(session.reconnectTimer);
+      session.reconnectTimer = null;
+    }
+  }
+
+  closeSocketQuietly(sock) {
+    if (!sock) return;
+    try {
+      sock.end?.();
+    } catch {
+      // Ignore socket close errors
+    }
+  }
+
+  async resolveWebVersion() {
+    let timeoutHandle = null;
+    try {
+      const controller = new AbortController();
+      const timeoutPromise = new Promise((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          controller.abort();
+          reject(new Error('Version fetch timed out'));
+        }, this.versionTimeoutMs);
+      });
+
+      const result = await Promise.race([
+        this.baileys.fetchLatestWaWebVersion({ signal: controller.signal }),
+        timeoutPromise,
+      ]);
+
+      if (Array.isArray(result?.version) && result.version.length === 3) {
+        return result.version;
+      }
+    } catch {
+      // Fall back to Baileys default version after timeout or network error
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+
+    return this.baileys.defaultVersion;
+  }
+
+  startWatchdog(cleanTenantId, session) {
+    if (session.watchdogTimer) {
+      clearTimeout(session.watchdogTimer);
+    }
+    session.watchdogTimer = setTimeout(() => {
+      const current = this.sessions.get(cleanTenantId);
+      if (!current || current !== session) return;
+      if (
+        current.status !== SESSION_STATUS.INITIALIZING &&
+        current.status !== SESSION_STATUS.AUTHENTICATING
+      ) {
+        return;
+      }
+
+      this.closeSocketQuietly(current.sock);
+      current.sock = null;
+      current.status = SESSION_STATUS.FAILED;
+      current.error = 'Connection initialization timed out after 45 seconds. Click Retry to try again.';
+      current.updatedAt = this.formatTimestamp();
+      this.clearSessionTimers(current);
+      this.emitStatus(cleanTenantId);
+    }, this.watchdogTimeoutMs);
+
+    if (typeof session.watchdogTimer.unref === 'function') {
+      session.watchdogTimer.unref();
+    }
+  }
+
+  /**
+   * Initialize a per-tenant WhatsApp connection following the 7-step flow.
+   */
+  async initializeSession(tenantId, forceNew = false, options = {}) {
+    const isReconnect = options.isReconnect === true;
+
+    // 1. Clean tenant ID and find its folder
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const sessionPath = getSessionPath(cleanTenantId, this.sessionsBaseDir, this.sessionsDirName);
+    const existing = this.sessions.get(cleanTenantId);
+
+    // 2. If already connected or QR/code/startup already active (when not forcing new or reconnecting), avoid duplicate work
+    if (existing) {
+      if (existing.status === SESSION_STATUS.CONNECTED) {
+        return this.getStatus(cleanTenantId);
+      }
+      if (
+        !forceNew &&
+        !isReconnect &&
+        !existing.awaitingReconnect &&
+        (existing.status === SESSION_STATUS.QR_READY ||
+          existing.status === SESSION_STATUS.CODE_READY ||
+          existing.status === SESSION_STATUS.AUTHENTICATING ||
+          existing.status === SESSION_STATUS.INITIALIZING)
+      ) {
+        return this.getStatus(cleanTenantId);
+      }
+
+      // 3. Previous attempt is stuck, failed, reconnecting, or forceNew requested: close old socket and timers
+      this.clearSessionTimers(existing);
+      const oldSock = existing.sock;
+      existing.sock = null;
+      this.closeSocketQuietly(oldSock);
+    }
+
+    // 4. If forceNew is used and saved login is incomplete, delete it for a fresh start
+    if (forceNew && fs.existsSync(sessionPath) && !hasValidSavedCreds(sessionPath)) {
+      fs.rmSync(sessionPath, { recursive: true, force: true });
+    }
+
+    fs.mkdirSync(sessionPath, { recursive: true });
+
+    const session = {
+      tenantId: cleanTenantId,
+      sessionPath,
+      sock: null,
+      status: isReconnect ? SESSION_STATUS.AUTHENTICATING : SESSION_STATUS.INITIALIZING,
+      qrCode: null,
+      pairingCode: null,
+      phoneNumber: existing?.phoneNumber ?? null,
+      name: existing?.name ?? null,
+      error: null,
+      updatedAt: this.formatTimestamp(),
+      watchdogTimer: null,
+      reconnectTimer: null,
+      awaitingReconnect: false,
+      generation: (existing?.generation ?? 0) + 1,
+    };
+
+    const activeGeneration = session.generation;
+    this.sessions.set(cleanTenantId, session);
+    this.emitStatus(cleanTenantId);
+
+    // 7. Start the 45-second watchdog immediately so stalled initialization always times out
+    this.startWatchdog(cleanTenantId, session);
+
+    try {
+      // 5. Load saved credentials from disk
+      const { state, saveCreds } = await this.baileys.useMultiFileAuthState(sessionPath);
+
+      // Guard if another initializeSession or disconnect replaced this attempt while awaiting disk/network
+      if (this.sessions.get(cleanTenantId)?.generation !== activeGeneration) {
+        return this.getStatus(cleanTenantId);
+      }
+
+      const version = await this.resolveWebVersion();
+
+      if (this.sessions.get(cleanTenantId)?.generation !== activeGeneration) {
+        return this.getStatus(cleanTenantId);
+      }
+
+      // 6. Create the WhatsApp socket and start listening for events
+      const sock = this.baileys.makeWASocket({
+        version,
+        auth: {
+          creds: state.creds,
+          keys: this.baileys.makeCacheableSignalKeyStore(state.keys, this.logger),
+        },
+        logger: this.logger,
+        printQRInTerminal: false,
+        browser: this.baileys.Browsers.macOS('Chrome'),
+        syncFullHistory: false,
+        shouldSyncHistoryMessage: () => true,
+        markOnlineOnConnect: true,
+        connectTimeoutMs: 60000,
+        keepAliveIntervalMs: 25000,
+      });
+
+      session.sock = sock;
+
+      const isCurrentSocket = () => {
+        const current = this.sessions.get(cleanTenantId);
+        return Boolean(current && current.generation === activeGeneration && current.sock === sock);
+      };
+
+      sock.ev.on('creds.update', async () => {
+        try {
+          await saveCreds();
+          this.onStateMutated?.();
+        } catch {
+          // Ignore transient credential save errors
+        }
+
+        if (!isCurrentSocket()) return;
+
+        if (
+          isCredsLinked(state.creds) &&
+          session.status !== SESSION_STATUS.CONNECTED &&
+          session.status !== SESSION_STATUS.AUTHENTICATING
+        ) {
+          if (session.watchdogTimer) {
+            clearTimeout(session.watchdogTimer);
+            session.watchdogTimer = null;
+          }
+          session.status = SESSION_STATUS.AUTHENTICATING;
+          session.qrCode = null;
+          session.pairingCode = null;
+          session.updatedAt = this.formatTimestamp();
+          this.emitToTenant(cleanTenantId, 'whatsapp:authenticated', {
+            tenantId: cleanTenantId,
+            status: SESSION_STATUS.AUTHENTICATING,
+          });
+          this.emitStatus(cleanTenantId);
+        }
+      });
+
+      sock.ev.on('connection.update', async (update) => {
+        if (!isCurrentSocket()) return;
+
+        if (update.qr) {
+          if (session.watchdogTimer) {
+            clearTimeout(session.watchdogTimer);
+            session.watchdogTimer = null;
+          }
+          try {
+            session.qrCode = await this.qrcodeLib.toDataURL(update.qr);
+          } catch {
+            session.qrCode = update.qr;
+          }
+          if (!isCurrentSocket()) return;
+
+          session.status = SESSION_STATUS.QR_READY;
+          session.pairingCode = null;
+          session.error = null;
+          session.updatedAt = this.formatTimestamp();
+          this.emitToTenant(cleanTenantId, 'whatsapp:qr', {
+            tenantId: cleanTenantId,
+            qrCode: session.qrCode,
+          });
+          this.emitStatus(cleanTenantId);
+        }
+
+        if (update.isNewLogin && session.status !== SESSION_STATUS.CONNECTED) {
+          if (session.watchdogTimer) {
+            clearTimeout(session.watchdogTimer);
+            session.watchdogTimer = null;
+          }
+          session.status = SESSION_STATUS.AUTHENTICATING;
+          session.qrCode = null;
+          session.pairingCode = null;
+          session.updatedAt = this.formatTimestamp();
+          this.emitToTenant(cleanTenantId, 'whatsapp:authenticated', {
+            tenantId: cleanTenantId,
+            status: SESSION_STATUS.AUTHENTICATING,
+          });
+          this.emitStatus(cleanTenantId);
+        }
+
+        if (update.connection === 'open') {
+          this.clearSessionTimers(session);
+          const phoneNumber =
+            extractPhoneFromJid(sock.user?.id) ?? extractPhoneFromJid(state.creds?.me?.id);
+          const name = sock.user?.name || sock.user?.verifiedName || state.creds?.me?.name || null;
+
+          session.status = SESSION_STATUS.CONNECTED;
+          session.qrCode = null;
+          session.pairingCode = null;
+          session.error = null;
+          session.phoneNumber = phoneNumber;
+          session.name = name;
+          session.updatedAt = this.formatTimestamp();
+
+          this.emitToTenant(cleanTenantId, 'whatsapp:ready', {
+            tenantId: cleanTenantId,
+            phoneNumber,
+            name,
+            status: SESSION_STATUS.CONNECTED,
+          });
+          this.emitStatus(cleanTenantId);
+          this.onStateMutated?.();
+        }
+
+        if (update.connection === 'close') {
+          this.clearSessionTimers(session);
+          const statusCode =
+            update.lastDisconnect?.error?.output?.statusCode ??
+            update.lastDisconnect?.error?.statusCode;
+          const errorMessage = update.lastDisconnect?.error?.message || 'Connection closed';
+
+          if (statusCode === this.baileys.DisconnectReason.loggedOut) {
+            session.sock = null;
+            this.sessions.delete(cleanTenantId);
+            fs.rmSync(sessionPath, { recursive: true, force: true });
+            this.onStateMutated?.();
+
+            this.emitToTenant(cleanTenantId, 'whatsapp:disconnected', {
+              tenantId: cleanTenantId,
+              loggedOut: true,
+              reason: 'Logged out from WhatsApp',
+              status: SESSION_STATUS.DISCONNECTED,
+            });
+            this.emitStatus(cleanTenantId);
+            return;
+          }
+
+          if (statusCode === this.baileys.DisconnectReason.restartRequired) {
+            // Normal 515 restart right after QR/pairing scan: reconnect automatically after 1 second
+            session.sock = null;
+            session.status = SESSION_STATUS.AUTHENTICATING;
+            session.awaitingReconnect = true;
+            session.qrCode = null;
+            session.pairingCode = null;
+            session.error = null;
+            session.updatedAt = this.formatTimestamp();
+            this.emitStatus(cleanTenantId);
+
+            session.reconnectTimer = setTimeout(() => {
+              const latest = this.sessions.get(cleanTenantId);
+              if (!latest || latest.generation !== activeGeneration) return;
+              latest.awaitingReconnect = false;
+              this.initializeSession(cleanTenantId, false, { isReconnect: true }).catch(() => {});
+            }, this.reconnectDelayMs);
+            if (typeof session.reconnectTimer.unref === 'function') {
+              session.reconnectTimer.unref();
+            }
+            return;
+          }
+
+          session.sock = null;
+          session.status = SESSION_STATUS.DISCONNECTED;
+          session.qrCode = null;
+          session.pairingCode = null;
+          session.error = errorMessage;
+          session.updatedAt = this.formatTimestamp();
+
+          this.emitToTenant(cleanTenantId, 'whatsapp:disconnected', {
+            tenantId: cleanTenantId,
+            loggedOut: false,
+            error: errorMessage,
+            status: SESSION_STATUS.DISCONNECTED,
+          });
+          this.emitStatus(cleanTenantId);
+        }
+      });
+
+      sock.ev.on('messages.upsert', async (upsert) => {
+        if (!isCurrentSocket()) return;
+        if (upsert?.type !== 'notify' || !Array.isArray(upsert.messages)) return;
+
+        for (const msg of upsert.messages) {
+          this.handleIncomingMessage(cleanTenantId, msg).catch(() => {});
+        }
+      });
+
+      return this.getStatus(cleanTenantId);
+    } catch (error) {
+      if (this.sessions.get(cleanTenantId)?.generation === activeGeneration) {
+        this.clearSessionTimers(session);
+        session.sock = null;
+        session.status = SESSION_STATUS.FAILED;
+        session.error = error?.message || 'Failed to initialize WhatsApp session';
+        session.updatedAt = this.formatTimestamp();
+        this.emitStatus(cleanTenantId);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Request an 8-character pairing code (ABCD-1234) as an alternative to scanning QR.
+   */
+  async requestPairingCode(tenantId, phoneNumber) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const cleanPhone = cleanPhoneNumber(phoneNumber);
+
+    let session = this.sessions.get(cleanTenantId);
+    if (session?.status === SESSION_STATUS.CONNECTED) {
+      throw new ValidationError('WhatsApp is already connected for this tenant', 409);
+    }
+
+    if (!session || session.status === SESSION_STATUS.DISCONNECTED || session.status === SESSION_STATUS.FAILED) {
+      await this.initializeSession(cleanTenantId, true);
+      session = this.sessions.get(cleanTenantId);
+    }
+
+    // Wait briefly if socket is still spinning up or its WebSocket handshake hasn't opened yet
+    const deadline = Date.now() + 10000;
+    while (
+      session &&
+      Date.now() < deadline &&
+      ((!session.sock && session.status === SESSION_STATUS.INITIALIZING) ||
+        (session.sock && session.sock.ws && session.sock.ws.isOpen === false && session.status !== SESSION_STATUS.DISCONNECTED && session.status !== SESSION_STATUS.FAILED))
+    ) {
+      await new Promise((r) => setTimeout(r, 100));
+      session = this.sessions.get(cleanTenantId);
+    }
+
+    if (!session?.sock || typeof session.sock.requestPairingCode !== 'function') {
+      throw new ValidationError('WhatsApp socket is not ready for pairing code. Please try again.', 503);
+    }
+
+    const rawCode = await session.sock.requestPairingCode(cleanPhone);
+    const formatted = formatPairingCode(rawCode);
+
+    if (session.watchdogTimer) {
+      clearTimeout(session.watchdogTimer);
+      session.watchdogTimer = null;
+    }
+
+    session.status = SESSION_STATUS.CODE_READY;
+    session.pairingCode = formatted;
+    session.qrCode = null;
+    session.error = null;
+    session.updatedAt = this.formatTimestamp();
+
+    this.emitToTenant(cleanTenantId, 'whatsapp:code', {
+      tenantId: cleanTenantId,
+      pairingCode: formatted,
+    });
+    this.emitStatus(cleanTenantId);
+
+    return {
+      code: formatted,
+      ...this.getStatus(cleanTenantId),
+    };
+  }
+
+  /**
+   * Send a WhatsApp text message and optional attachments with production pacing.
+   */
+  async sendMessage(tenantId, { phone, message = '', attachments = [], skipQuietHours = false } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const session = this.sessions.get(cleanTenantId);
+
+    if (!session || session.status !== SESSION_STATUS.CONNECTED || !session.sock) {
+      throw new ValidationError('WhatsApp is not connected. Please link your device first.', 409);
+    }
+
+    const chatId = assertDirectChatJid(toWhatsAppChatId(phone));
+    const trimmedMessage = String(message ?? '').trim();
+    const attachmentList = Array.isArray(attachments) ? attachments : [];
+
+    if (!trimmedMessage && attachmentList.length === 0) {
+      throw new ValidationError('Provide a message or at least one attachment to send');
+    }
+
+    for (const attachment of attachmentList) {
+      if (!attachment || typeof attachment.url !== 'string' || !attachment.url.trim()) {
+        throw new ValidationError('Each attachment must include a valid url');
+      }
+    }
+
+    return this.pacer.scheduleSend(
+      cleanTenantId,
+      async () => {
+        const currentSession = this.sessions.get(cleanTenantId);
+        if (!currentSession || currentSession.status !== SESSION_STATUS.CONNECTED || !currentSession.sock) {
+          throw new ValidationError('WhatsApp disconnected before message could be sent', 409);
+        }
+
+        let textSent = false;
+        if (trimmedMessage) {
+          const sent = await currentSession.sock.sendMessage(chatId, { text: trimmedMessage });
+          this.trackBotSentId(sent?.key?.id);
+          textSent = true;
+        }
+
+        let attachmentsSent = 0;
+        for (const attachment of attachmentList) {
+          const url = attachment.url.trim();
+          const name = attachment.name || attachment.fileName || 'attachment';
+          const isImage = isImageAttachment(attachment);
+
+          const payload = isImage
+            ? { image: { url }, caption: attachment.caption ?? name }
+            : {
+                document: { url },
+                fileName: name,
+                mimetype: attachment.mimetype || 'application/pdf',
+              };
+
+          const sent = await currentSession.sock.sendMessage(chatId, payload);
+          this.trackBotSentId(sent?.key?.id);
+          attachmentsSent += 1;
+        }
+
+        const aiConfig = this.nemotron.getConfig(cleanTenantId);
+        if (aiConfig.humanTakeoverEnabled !== false) {
+          const pauseEntry = this.nemotron.pauseContact(cleanTenantId, chatId, {
+            reason: 'manual_send',
+          });
+          this.emitToTenant(cleanTenantId, 'whatsapp:contact_paused', {
+            tenantId: cleanTenantId,
+            ...pauseEntry,
+          });
+          this.emitStatus(cleanTenantId);
+        }
+
+        return {
+          tenantId: cleanTenantId,
+          chatId,
+          phone: cleanPhoneNumber(phone),
+          textSent,
+          attachmentsSent,
+          sentAt: this.formatTimestamp(),
+          pacing: this.pacer.getTenantStats(cleanTenantId),
+        };
+      },
+      { skipQuietHours }
+    ).then((res) => {
+      this.onStateMutated?.();
+      return res;
+    });
+  }
+
+  /**
+   * Handle incoming live WhatsApp messages:
+   * - Detects manual `fromMe` phone replies for human-takeover auto-pause
+   * - Strictly blocks all group/broadcast/channel messages
+   * - Evaluates whitelist/blacklist, keyword filters, and active takeover pauses
+   * - Emits live `whatsapp:incoming` and sends paced Nemotron 3 Ultra DM replies
+   */
+  async handleIncomingMessage(tenantId, msg) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    if (!msg) return null;
+
+    const remoteJid = msg.key?.remoteJid;
+    const altJid = msg.key?.remoteJidAlt || null;
+    if (!remoteJid) return null;
+
+    const msgId = msg.key?.id;
+
+    // Handle outbound `fromMe` echoes: ignore our own bot replies, pause AI if owner replied manually
+    if (msg.key?.fromMe) {
+      if (msgId && this.botSentMessageIds.has(msgId)) return null;
+      const canonical = stripDeviceFromJid(remoteJid);
+      const inflightAt = this.inflightBotTargets.get(`${cleanTenantId}:${canonical}`);
+      if (inflightAt && Date.now() - inflightAt < 5000) return null;
+
+      if (isDirectChatJid(remoteJid) && !msg.key?.participant) {
+        const aiConfig = this.nemotron.getConfig(cleanTenantId);
+        if (aiConfig.humanTakeoverEnabled !== false) {
+          const pauseEntry = this.nemotron.pauseContact(cleanTenantId, remoteJid, {
+            reason: 'phone_reply',
+            label: msg.pushName || canonical,
+          });
+          this.emitToTenant(cleanTenantId, 'whatsapp:contact_paused', {
+            tenantId: cleanTenantId,
+            ...pauseEntry,
+          });
+          this.emitStatus(cleanTenantId);
+          return { paused: true, reason: 'phone_reply', remoteJid: canonical };
+        }
+      }
+      return null;
+    }
+
+    if (msgId) {
+      const dedupeKey = `${cleanTenantId}:${msgId}`;
+      if (this.processedMessageIds.has(dedupeKey)) return null;
+      this.processedMessageIds.add(dedupeKey);
+      if (this.processedMessageIds.size > 1000) {
+        const oldest = this.processedMessageIds.values().next().value;
+        this.processedMessageIds.delete(oldest);
+      }
+    }
+
+    // Strict no-group guard: never auto-reply to groups, broadcasts, statuses, or channels
+    if (
+      isBlockedGroupOrBroadcastJid(remoteJid) ||
+      !isDirectChatJid(remoteJid) ||
+      Boolean(msg.key?.participant)
+    ) {
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+        tenantId: cleanTenantId,
+        remoteJid,
+        reason: 'group_blocked',
+        timestamp: this.formatTimestamp(),
+      });
+      return { skipped: true, reason: 'group_blocked', remoteJid };
+    }
+
+    const incomingText = extractIncomingMessageText(msg.message);
+    if (!incomingText) return null;
+
+    this.emitToTenant(cleanTenantId, 'whatsapp:incoming', {
+      tenantId: cleanTenantId,
+      remoteJid,
+      pushName: msg.pushName || null,
+      text: incomingText,
+      timestamp: this.formatTimestamp(),
+    });
+
+    const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
+    if (!aiPublic.enabled || !aiPublic.hasApiKey) {
+      return {
+        skipped: true,
+        reason: aiPublic.enabled ? 'missing_api_key' : 'disabled',
+        remoteJid,
+      };
+    }
+
+    const policy = this.nemotron.evaluateIncomingPolicy(
+      cleanTenantId,
+      remoteJid,
+      altJid,
+      incomingText
+    );
+    if (!policy.allowed) {
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+        tenantId: cleanTenantId,
+        remoteJid,
+        reason: policy.reason,
+        detail: policy.detail || null,
+        timestamp: this.formatTimestamp(),
+      });
+      return { skipped: true, reason: policy.reason, remoteJid };
+    }
+
+    try {
+      const aiResult = await this.nemotron.generateReply(cleanTenantId, remoteJid, incomingText, {
+        pushName: msg.pushName,
+      });
+
+      const safeJid = assertDirectChatJid(remoteJid);
+      const canonical = stripDeviceFromJid(safeJid);
+
+      await this.pacer.scheduleSend(
+        cleanTenantId,
+        async () => {
+          const currentSession = this.sessions.get(cleanTenantId);
+          if (!currentSession || currentSession.status !== SESSION_STATUS.CONNECTED || !currentSession.sock) {
+            throw new ValidationError('WhatsApp disconnected before auto-reply could be sent', 409);
+          }
+          this.inflightBotTargets.set(`${cleanTenantId}:${canonical}`, Date.now());
+          try {
+            await currentSession.sock.sendPresenceUpdate?.('composing', safeJid).catch(() => {});
+            const sent = await currentSession.sock.sendMessage(safeJid, { text: aiResult.replyText });
+            this.trackBotSentId(sent?.key?.id);
+            await currentSession.sock.sendPresenceUpdate?.('paused', safeJid).catch(() => {});
+          } finally {
+            this.inflightBotTargets.delete(`${cleanTenantId}:${canonical}`);
+          }
+        },
+        { skipQuietHours: aiPublic.skipQuietHours }
+      );
+
+      const payload = {
+        tenantId: cleanTenantId,
+        to: safeJid,
+        incomingText,
+        replyText: aiResult.replyText,
+        model: aiResult.model,
+        timestamp: this.formatTimestamp(),
+        pacing: this.pacer.getTenantStats(cleanTenantId),
+      };
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', payload);
+      this.emitStatus(cleanTenantId);
+      this.onStateMutated?.();
+      return { replied: true, ...payload };
+    } catch (error) {
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_error', {
+        tenantId: cleanTenantId,
+        remoteJid,
+        error: error?.message || 'Auto-reply failed',
+        timestamp: this.formatTimestamp(),
+      });
+      return { replied: false, error: error?.message };
+    }
+  }
+
+  /**
+   * Disconnect a tenant's WhatsApp socket and optionally wipe saved auth credentials.
+   */
+  async disconnect(tenantId, wipeAuth = false) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const sessionPath = getSessionPath(cleanTenantId, this.sessionsBaseDir, this.sessionsDirName);
+    const session = this.sessions.get(cleanTenantId);
+
+    if (session) {
+      this.clearSessionTimers(session);
+      const sock = session.sock;
+      session.sock = null;
+      this.sessions.delete(cleanTenantId);
+
+      if (sock) {
+        if (wipeAuth && typeof sock.logout === 'function') {
+          try {
+            await sock.logout();
+          } catch {
+            // Ignore logout error if socket was not fully open
+          }
+        }
+        this.closeSocketQuietly(sock);
+      }
+    }
+
+    if (wipeAuth && fs.existsSync(sessionPath)) {
+      fs.rmSync(sessionPath, { recursive: true, force: true });
+      this.onStateMutated?.();
+    }
+
+    this.emitToTenant(cleanTenantId, 'whatsapp:disconnected', {
+      tenantId: cleanTenantId,
+      loggedOut: Boolean(wipeAuth),
+      status: SESSION_STATUS.DISCONNECTED,
+    });
+
+    return this.emitStatus(cleanTenantId);
+  }
+
+  /**
+   * Scan `.wa_sessions/` for previously linked accounts and reconnect them on startup.
+   */
+  async reconnectSavedSessions() {
+    const sessionsRoot = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
+    if (!fs.existsSync(sessionsRoot)) {
+      return [];
+    }
+
+    const entries = fs.readdirSync(sessionsRoot, { withFileTypes: true });
+    const reconnected = [];
+
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !entry.name.startsWith('session_')) continue;
+      const rawTenantId = entry.name.slice('session_'.length);
+      if (!rawTenantId) continue;
+
+      let cleanTenantId;
+      try {
+        cleanTenantId = sanitizeTenantId(rawTenantId);
+      } catch {
+        continue;
+      }
+
+      if (cleanTenantId !== rawTenantId) continue;
+
+      const sessionPath = path.join(sessionsRoot, entry.name);
+      if (!hasValidSavedCreds(sessionPath)) continue;
+
+      reconnected.push(cleanTenantId);
+      this.initializeSession(cleanTenantId, false).catch(() => {});
+    }
+
+    return reconnected;
+  }
+
+  /**
+   * Gracefully close all active sockets without wiping saved auth on disk.
+   */
+  async shutdown() {
+    for (const [, session] of this.sessions) {
+      this.clearSessionTimers(session);
+      this.closeSocketQuietly(session.sock);
+      session.sock = null;
+    }
+    this.sessions.clear();
+  }
+}
+
+export const whatsappService = new WhatsAppService();

@@ -1,0 +1,55 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import HtmlWebpackPlugin from 'html-webpack-plugin';
+import MiniCssExtractPlugin from 'mini-css-extract-plugin';
+import webpack from 'webpack';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export default (_env, argv) => {
+  const isProd = argv.mode === 'production';
+
+  return {
+    entry: path.join(__dirname, 'src', 'main.jsx'),
+    output: {
+      path: path.join(__dirname, 'dist'),
+      filename: isProd ? 'assets/app.[contenthash:8].js' : 'assets/app.js',
+      publicPath: '/',
+      clean: true,
+    },
+    resolve: {
+      extensions: ['.js', '.jsx'],
+    },
+    module: {
+      rules: [
+        {
+          test: /\.jsx?$/,
+          exclude: /node_modules/,
+          use: {
+            loader: 'babel-loader',
+            options: {
+              presets: [['@babel/preset-react', { runtime: 'automatic' }]],
+            },
+          },
+        },
+        {
+          test: /\.css$/,
+          use: [MiniCssExtractPlugin.loader, 'css-loader'],
+        },
+      ],
+    },
+    plugins: [
+      new MiniCssExtractPlugin({
+        filename: isProd ? 'assets/app.[contenthash:8].css' : 'assets/app.css',
+      }),
+      new HtmlWebpackPlugin({
+        template: path.join(__dirname, 'index.html'),
+      }),
+      new webpack.DefinePlugin({
+        'import.meta.env.VITE_API_URL': JSON.stringify(process.env.VITE_API_URL || ''),
+        'import.meta.env.VITE_SOCKET_URL': JSON.stringify(process.env.VITE_SOCKET_URL || ''),
+      }),
+    ],
+    devtool: isProd ? false : 'source-map',
+  };
+};

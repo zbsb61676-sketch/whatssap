@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: whatsapp-nemotron-gateway
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm --prefix frontend install && npm run build:frontend
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: OWNER_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: NEMOTRON_API_KEY
+        sync: false
+      - key: NEMOTRON_BASE_URL
+        value: https://integrate.api.nvidia.com/v1
+      - key: NEMOTRON_MODEL
+        value: nvidia/nemotron-3-ultra-550b-a55b
+      - key: WA_QUIET_HOURS_ENABLED
+        value: "true"

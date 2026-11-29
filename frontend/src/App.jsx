@@ -1,0 +1,1070 @@
+import { useEffect, useState } from 'react';
+import { useWhatsAppSocket } from './hooks/useWhatsAppSocket.js';
+
+const PRESET_TENANTS = ['tenant-101', 'tenant-102', 'acme-sales'];
+
+const STATUS_META = {
+  DISCONNECTED: { label: 'Disconnected', tone: 'neutral', hint: 'No active session. Click Connect to link a WhatsApp account.' },
+  INITIALIZING: { label: 'Initializing', tone: 'info', hint: 'Starting up and contacting WhatsApp servers...' },
+  QR_READY: { label: 'QR Ready', tone: 'warn', hint: 'Open WhatsApp > Linked Devices > Link a device and scan this QR code.' },
+  CODE_READY: { label: 'Code Ready', tone: 'warn', hint: 'Open WhatsApp > Linked Devices > Link with phone number and enter this code.' },
+  AUTHENTICATING: { label: 'Linking...', tone: 'info', hint: 'Phone linked! Finishing session setup...' },
+  CONNECTED: { label: 'Connected', tone: 'success', hint: 'Ready to send paced messages from this tenant number.' },
+  FAILED: { label: 'Failed', tone: 'danger', hint: 'Connection failed or timed out. Click Retry to start fresh.' },
+};
+
+const PROVIDER_URLS = {
+  nvidia: 'https://integrate.api.nvidia.com/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+  custom: '',
+};
+
+function normalizeFallbackPhone(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.substring(2);
+  if (digits.length === 10) digits = `91${digits}`;
+  return digits;
+}
+
+export default function App() {
+  const [tenantId, setTenantId] = useState('tenant-101');
+  const [customTenant, setCustomTenant] = useState('');
+  const [linkMethod, setLinkMethod] = useState('qr');
+  const [pairingPhone, setPairingPhone] = useState('');
+
+  const [recipientPhone, setRecipientPhone] = useState('');
+  const [messageText, setMessageText] = useState('');
+  const [attachments, setAttachments] = useState([]);
+  const [attachmentUrl, setAttachmentUrl] = useState('');
+  const [attachmentName, setAttachmentName] = useState('');
+
+  // Nemotron 3 Ultra Auto-Reply & Persona form state
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiProvider, setAiProvider] = useState('nvidia');
+  const [aiBaseUrl, setAiBaseUrl] = useState(PROVIDER_URLS.nvidia);
+  const [aiModel, setAiModel] = useState('nvidia/nemotron-3-ultra-550b-a55b');
+  const [aiApiKey, setAiApiKey] = useState('');
+  const [aiPersonaName, setAiPersonaName] = useState('');
+  const [aiSystemPrompt, setAiSystemPrompt] = useState(
+    'You are a helpful, concise WhatsApp assistant powered by NVIDIA Nemotron 3 Ultra. Answer incoming messages clearly, politely, and briefly.'
+  );
+  const [aiKnowledgeBase, setAiKnowledgeBase] = useState('');
+  const [aiKeywordTriggers, setAiKeywordTriggers] = useState('');
+  const [aiIgnoreKeywords, setAiIgnoreKeywords] = useState('');
+  const [aiTemperature, setAiTemperature] = useState(0.7);
+  const [aiMaxTokens, setAiMaxTokens] = useState(1024);
+  const [aiSkipQuietHours, setAiSkipQuietHours] = useState(false);
+
+  // Per-contact & Human Takeover controls
+  const [contactFilterMode, setContactFilterMode] = useState('all');
+  const [whitelistText, setWhitelistText] = useState('');
+  const [blacklistText, setBlacklistText] = useState('');
+  const [humanTakeoverEnabled, setHumanTakeoverEnabled] = useState(true);
+  const [humanTakeoverMinutes, setHumanTakeoverMinutes] = useState(15);
+  const [manualPauseTarget, setManualPauseTarget] = useState('');
+
+  const [authPassword, setAuthPassword] = useState('');
+  const [authConfirmPassword, setAuthConfirmPassword] = useState('');
+  const [authError, setAuthError] = useState(null);
+  const [aiTestResult, setAiTestResult] = useState(null);
+  const [busyAction, setBusyAction] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+
+  const {
+    auth,
+    session,
+    allTenants,
+    socketConnected,
+    logs,
+    setupOwnerPassword,
+    loginOwner,
+    logoutOwner,
+    connect,
+    requestPairingCode,
+    sendMessage,
+    disconnect,
+    saveAiConfig,
+    testAiConnection,
+    clearAiHistory,
+    pauseContact,
+    resumeContact,
+    refreshStatus,
+    refreshTenants,
+  } = useWhatsAppSocket(tenantId);
+
+  useEffect(() => {
+    if (!session.ai) return;
+    setAiEnabled(Boolean(session.ai.enabled));
+    setAiProvider(session.ai.provider || 'nvidia');
+    setAiBaseUrl(session.ai.baseUrl || PROVIDER_URLS.nvidia);
+    setAiModel(session.ai.model || 'nvidia/nemotron-3-ultra-550b-a55b');
+    setAiPersonaName(session.ai.personaName || '');
+    setAiSystemPrompt(session.ai.systemPrompt || '');
+    setAiKnowledgeBase(session.ai.knowledgeBase || '');
+    setAiKeywordTriggers((session.ai.keywordTriggers || []).join(', '));
+    setAiIgnoreKeywords((session.ai.ignoreKeywords || []).join(', '));
+    setAiTemperature(session.ai.temperature ?? 0.7);
+    setAiMaxTokens(session.ai.maxTokens ?? 1024);
+    setAiSkipQuietHours(Boolean(session.ai.skipQuietHours));
+    setContactFilterMode(session.ai.contactFilterMode || 'all');
+    setWhitelistText((session.ai.whitelistContacts || []).join('\n'));
+    setBlacklistText((session.ai.blacklistContacts || []).join('\n'));
+    setHumanTakeoverEnabled(session.ai.humanTakeoverEnabled !== false);
+    setHumanTakeoverMinutes(session.ai.humanTakeoverMinutes ?? 15);
+    setAiApiKey('');
+  }, [session.ai]);
+
+  const meta = STATUS_META[session.status] || STATUS_META.DISCONNECTED;
+  const isConnected = session.status === 'CONNECTED';
+
+  const tenantPillMap = new Map();
+  for (const id of PRESET_TENANTS) {
+    tenantPillMap.set(id, { tenantId: id, status: 'DISCONNECTED', aiEnabled: false });
+  }
+  for (const item of allTenants) {
+    tenantPillMap.set(item.tenantId, item);
+  }
+  if (!tenantPillMap.has(tenantId)) {
+    tenantPillMap.set(tenantId, { tenantId, status: session.status, aiEnabled: Boolean(session.ai?.enabled) });
+  }
+  const tenantFleet = Array.from(tenantPillMap.values());
+
+  const runAction = async (name, fn) => {
+    setBusyAction(name);
+    setFeedback(null);
+    try {
+      await fn();
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSwitchTenant = (nextTenant) => {
+    const cleaned = nextTenant.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (!cleaned) return;
+    setFeedback(null);
+    setAiTestResult(null);
+    setTenantId(cleaned);
+  };
+
+  const handleAddAttachment = () => {
+    if (!attachmentUrl.trim()) return;
+    setAttachments((prev) => [
+      ...prev,
+      {
+        url: attachmentUrl.trim(),
+        name: attachmentName.trim() || attachmentUrl.trim().split('/').pop() || 'attachment.pdf',
+      },
+    ]);
+    setAttachmentUrl('');
+    setAttachmentName('');
+  };
+
+  const handleSend = async (e) => {
+    e.preventDefault();
+    await runAction('send', async () => {
+      const res = await sendMessage({
+        phone: recipientPhone,
+        message: messageText,
+        attachments,
+      });
+      setFeedback({
+        type: 'success',
+        text: `Sent to ${res.chatId} at ${res.sentAt}`,
+      });
+      setMessageText('');
+      setAttachments([]);
+    });
+  };
+
+  const buildAiPayload = () => ({
+    enabled: aiEnabled,
+    provider: aiProvider,
+    baseUrl: aiBaseUrl,
+    model: aiModel,
+    apiKey: aiApiKey.trim() || undefined,
+    personaName: aiPersonaName,
+    systemPrompt: aiSystemPrompt,
+    knowledgeBase: aiKnowledgeBase,
+    keywordTriggers: aiKeywordTriggers,
+    ignoreKeywords: aiIgnoreKeywords,
+    temperature: Number(aiTemperature),
+    maxTokens: Number(aiMaxTokens),
+    skipQuietHours: aiSkipQuietHours,
+    contactFilterMode,
+    whitelistContacts: whitelistText,
+    blacklistContacts: blacklistText,
+    humanTakeoverEnabled,
+    humanTakeoverMinutes: Number(humanTakeoverMinutes),
+  });
+
+  const handleSaveAiConfig = async (e) => {
+    e.preventDefault();
+    await runAction('save-ai', async () => {
+      const saved = await saveAiConfig(buildAiPayload());
+      setAiApiKey('');
+      setFeedback({
+        type: 'success',
+        text: `Saved Nemotron 3 Ultra settings (${saved.enabled ? 'Auto-Reply Active' : 'Paused'}, filter: ${saved.contactFilterMode}, groups blocked).`,
+      });
+    });
+  };
+
+  const handleSaveContactRules = async (e) => {
+    e.preventDefault();
+    await runAction('save-contacts', async () => {
+      const saved = await saveAiConfig({
+        contactFilterMode,
+        whitelistContacts: whitelistText,
+        blacklistContacts: blacklistText,
+        humanTakeoverEnabled,
+        humanTakeoverMinutes: Number(humanTakeoverMinutes),
+      });
+      setFeedback({
+        type: 'success',
+        text: `Saved contact rules (mode: ${saved.contactFilterMode}, human takeover: ${saved.humanTakeoverEnabled ? `${saved.humanTakeoverMinutes}m` : 'off'}).`,
+      });
+    });
+  };
+
+  const handleTestAi = async () => {
+    setAiTestResult(null);
+    await runAction('test-ai', async () => {
+      if (aiApiKey.trim()) {
+        await saveAiConfig(buildAiPayload());
+        setAiApiKey('');
+      }
+      const res = await testAiConnection();
+      setAiTestResult(res);
+      setFeedback({
+        type: 'success',
+        text: `Nemotron 3 Ultra connected (${res.latencyMs}ms).`,
+      });
+    });
+  };
+
+  const handleOpenFallbackWeb = () => {
+    const phone = normalizeFallbackPhone(recipientPhone);
+    if (!phone) {
+      setFeedback({ type: 'error', text: 'Enter a recipient phone number to open WhatsApp Web fallback.' });
+      return;
+    }
+    window.open(
+      `https://wa.me/${phone}?text=${encodeURIComponent(messageText)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+  };
+
+  const contacts = Array.isArray(session.contacts) ? session.contacts : [];
+
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    setAuthError(null);
+    setBusyAction('auth');
+    try {
+      if (!auth.configured) {
+        if (authPassword.length < 6) {
+          throw new Error('Password must be at least 6 characters.');
+        }
+        if (authPassword !== authConfirmPassword) {
+          throw new Error('Passwords do not match.');
+        }
+        await setupOwnerPassword(authPassword);
+      } else {
+        await loginOwner(authPassword);
+      }
+      setAuthPassword('');
+      setAuthConfirmPassword('');
+    } catch (err) {
+      setAuthError(err.message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  if (auth.loading) {
+    return (
+      <div className="auth-shell">
+        <div className="card auth-card">
+          <div className="stage-center">
+            <div className="spinner" />
+            <p className="muted">Checking gateway lock status...</p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!auth.authenticated) {
+    return (
+      <div className="auth-shell">
+        <div className="card auth-card">
+          <span className="eyebrow">Private Owner Access Only</span>
+          <h1>WhatsApp &amp; Nemotron Gateway</h1>
+          <p className="status-hint">
+            {!auth.configured
+              ? 'First-time setup: create your owner password so nobody else can view sessions, scan QRs, or send messages.'
+              : 'This gateway is locked. Enter your owner password to unlock the dashboard.'}
+          </p>
+
+          {authError && <div className="alert alert-error">{authError}</div>}
+
+          <form className="send-form" onSubmit={handleAuthSubmit}>
+            <label className="label">Owner Password</label>
+            <input
+              type="password"
+              value={authPassword}
+              onChange={(e) => setAuthPassword(e.target.value)}
+              placeholder="Minimum 6 characters"
+              required
+              autoFocus
+            />
+
+            {!auth.configured && (
+              <>
+                <label className="label">Confirm Owner Password</label>
+                <input
+                  type="password"
+                  value={authConfirmPassword}
+                  onChange={(e) => setAuthConfirmPassword(e.target.value)}
+                  placeholder="Re-enter password"
+                  required
+                />
+              </>
+            )}
+
+            <button type="submit" className="btn btn-primary" disabled={busyAction === 'auth'}>
+              {busyAction === 'auth'
+                ? 'Please wait...'
+                : !auth.configured
+                ? 'Set Password & Lock Gateway'
+                : 'Unlock Gateway'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="page">
+      <header className="topbar">
+        <div>
+          <span className="eyebrow">Node.js · Baileys v7 · Socket.IO · Nemotron 3 Ultra</span>
+          <h1>WhatsApp Multi-Tenant Gateway</h1>
+        </div>
+        <div className="topbar-right">
+          <div className={`pill ${socketConnected ? 'pill-live' : 'pill-offline'}`}>
+            <span className="dot" />
+            Socket.IO: {socketConnected ? `Room tenant:${tenantId}` : 'Reconnecting...'}
+          </div>
+          <button type="button" className="btn btn-secondary" onClick={logoutOwner}>
+            Lock / Log Out
+          </button>
+        </div>
+      </header>
+
+      {/* Multi-Tenant Fleet Switcher */}
+      <section className="card tenant-bar">
+        <div className="tenant-bar-left">
+          <label className="label">Tenants</label>
+          <div className="tenant-chips">
+            {tenantFleet.map((t) => (
+              <button
+                key={t.tenantId}
+                type="button"
+                className={`chip ${tenantId === t.tenantId ? 'chip-active' : ''}`}
+                onClick={() => handleSwitchTenant(t.tenantId)}
+              >
+                <span className={`fleet-dot ${t.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
+                {t.tenantId}
+                {t.phoneNumber ? ` (+${t.phoneNumber})` : ''}
+                {t.aiEnabled ? ' · AI' : ''}
+              </button>
+            ))}
+          </div>
+        </div>
+        <form
+          className="tenant-custom"
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleSwitchTenant(customTenant);
+            setCustomTenant('');
+          }}
+        >
+          <input
+            type="text"
+            placeholder="Add / switch tenant (e.g. client_42)"
+            value={customTenant}
+            onChange={(e) => setCustomTenant(e.target.value)}
+          />
+          <button type="submit" className="btn btn-secondary">
+            Switch
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={refreshTenants}>
+            Sync
+          </button>
+        </form>
+      </section>
+
+      {feedback && (
+        <div className={`alert ${feedback.type === 'error' ? 'alert-error' : 'alert-success'}`}>
+          {feedback.text}
+        </div>
+      )}
+
+      <main className="grid">
+        {/* Device Link Card */}
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2>Device Link Status</h2>
+              <p className="muted">Session folder: <code>.wa_sessions/session_{tenantId}</code></p>
+            </div>
+            <span className={`badge badge-${meta.tone}`}>{meta.label}</span>
+          </div>
+
+          <p className="status-hint">{session.error || meta.hint}</p>
+
+          <div className="stage-box">
+            {session.status === 'DISCONNECTED' && (
+              <div className="stage-center">
+                <p className="muted">Choose QR Code or Pairing Code below to link this tenant.</p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busyAction !== null}
+                  onClick={() => runAction('connect', () => connect(false))}
+                >
+                  {busyAction === 'connect' ? 'Starting...' : 'Connect WhatsApp'}
+                </button>
+              </div>
+            )}
+
+            {(session.status === 'INITIALIZING' || session.status === 'AUTHENTICATING') && (
+              <div className="stage-center">
+                <div className="spinner" />
+                <p className="stage-title">
+                  {session.status === 'AUTHENTICATING' ? 'Linking...' : 'Connecting to WhatsApp...'}
+                </p>
+                <p className="muted">45-second watchdog timer active for startup safety.</p>
+              </div>
+            )}
+
+            {session.status === 'QR_READY' && session.qrCode && (
+              <div className="stage-center">
+                <img className="qr-image" src={session.qrCode} alt="WhatsApp Link QR Code" />
+                <p className="muted">Scan with WhatsApp &gt; Linked Devices</p>
+              </div>
+            )}
+
+            {session.status === 'CODE_READY' && session.pairingCode && (
+              <div className="stage-center">
+                <div className="pairing-code">{session.pairingCode}</div>
+                <p className="muted">Enter this 8-character code in WhatsApp &gt; Link with phone number</p>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => navigator.clipboard?.writeText(session.pairingCode)}
+                >
+                  Copy Code
+                </button>
+              </div>
+            )}
+
+            {session.status === 'CONNECTED' && (
+              <div className="stage-center">
+                <div className="connected-check">&#10003;</div>
+                <p className="stage-title">
+                  +{session.phoneNumber || 'Linked'}
+                  {session.name ? ` (${session.name})` : ''}
+                </p>
+                <div className="btn-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={busyAction !== null}
+                    onClick={() => runAction('disconnect', () => disconnect(false))}
+                  >
+                    Disconnect
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={busyAction !== null}
+                    onClick={() => runAction('wipe', () => disconnect(true))}
+                  >
+                    Log Out &amp; Wipe Auth
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {session.status === 'FAILED' && (
+              <div className="stage-center">
+                <p className="error-text">{session.error || 'Connection timed out or failed.'}</p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={busyAction !== null}
+                  onClick={() => runAction('retry', () => connect(true))}
+                >
+                  Retry Connection (Force New)
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="tabs">
+            <button
+              type="button"
+              className={`tab ${linkMethod === 'qr' ? 'tab-active' : ''}`}
+              onClick={() => setLinkMethod('qr')}
+            >
+              QR Code
+            </button>
+            <button
+              type="button"
+              className={`tab ${linkMethod === 'code' ? 'tab-active' : ''}`}
+              onClick={() => setLinkMethod('code')}
+            >
+              Pairing Code
+            </button>
+            <button
+              type="button"
+              className="tab"
+              onClick={() => runAction('refresh', () => refreshStatus(tenantId))}
+            >
+              Refresh Status
+            </button>
+          </div>
+
+          {linkMethod === 'qr' ? (
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busyAction !== null || isConnected}
+                onClick={() => runAction('connect', () => connect(false))}
+              >
+                Start QR Session
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={busyAction !== null || isConnected}
+                onClick={() => runAction('force', () => connect(true))}
+              >
+                Force Fresh QR
+              </button>
+            </div>
+          ) : (
+            <form
+              className="pair-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                runAction('pair', () => requestPairingCode(pairingPhone));
+              }}
+            >
+              <input
+                type="text"
+                placeholder="Your WhatsApp number (e.g. +91 98765 43210)"
+                value={pairingPhone}
+                onChange={(e) => setPairingPhone(e.target.value)}
+                required
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busyAction !== null || isConnected}
+              >
+                {busyAction === 'pair' ? 'Requesting...' : 'Get 8-Char Code'}
+              </button>
+            </form>
+          )}
+        </section>
+
+        {/* Send Message Card */}
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2>Send Message</h2>
+              <p className="muted">Clean phone normalization + random 3–8s pacing (DMs only)</p>
+            </div>
+            {session.pacing && (
+              <span className="badge badge-neutral">
+                Today: {session.pacing.dailySent}/{session.pacing.dailyCap}
+              </span>
+            )}
+          </div>
+
+          {session.pacing && (
+            <div className="pacing-strip">
+              <span>Delay: {session.pacing.minDelayMs / 1000}–{session.pacing.maxDelayMs / 1000}s</span>
+              <span>
+                Quiet Hours ({session.pacing.quietHoursWindow}):{' '}
+                {session.pacing.quietHoursActive ? 'ACTIVE' : 'Clear'}
+              </span>
+            </div>
+          )}
+
+          <form className="send-form" onSubmit={handleSend}>
+            <label className="label">Recipient Phone Number</label>
+            <input
+              type="text"
+              placeholder="98765 43210 or +91 98765-43210 or 0044 7911 123456"
+              value={recipientPhone}
+              onChange={(e) => setRecipientPhone(e.target.value)}
+              required
+            />
+
+            <label className="label">Message Text</label>
+            <textarea
+              rows={4}
+              placeholder="Write your WhatsApp message..."
+              value={messageText}
+              onChange={(e) => setMessageText(e.target.value)}
+            />
+
+            <label className="label">Optional Attachments (Images: png/jpg/webp; Others: PDF)</label>
+            <div className="attachment-inputs">
+              <input
+                type="url"
+                placeholder="https://example.com/invoice.pdf"
+                value={attachmentUrl}
+                onChange={(e) => setAttachmentUrl(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder="Filename (e.g. invoice.pdf)"
+                value={attachmentName}
+                onChange={(e) => setAttachmentName(e.target.value)}
+              />
+              <button type="button" className="btn btn-secondary" onClick={handleAddAttachment}>
+                Add
+              </button>
+            </div>
+
+            {attachments.length > 0 && (
+              <ul className="attachment-list">
+                {attachments.map((att, idx) => (
+                  <li key={`${att.url}-${idx}`}>
+                    <span>{att.name} ({att.url})</span>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="btn-row">
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={!isConnected || busyAction !== null}
+              >
+                {busyAction === 'send' ? 'Sending...' : 'Send via Gateway'}
+              </button>
+
+              {!isConnected && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={handleOpenFallbackWeb}
+                >
+                  Fallback: Open WhatsApp Web (wa.me)
+                </button>
+              )}
+            </div>
+          </form>
+        </section>
+      </main>
+
+      {/* Nemotron 3 Ultra Auto-Reply & Persona Card */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>Nemotron 3 Ultra Auto-Reply &amp; Persona</h2>
+            <p className="muted">
+              Automatically replies to incoming 1-on-1 DMs using <code>{aiModel}</code>. Groups &amp;
+              broadcasts are strictly blocked.
+            </p>
+          </div>
+          <div className="badge-group">
+            <span className="badge badge-info">Groups Blocked (@g.us)</span>
+            <span className={`badge ${session.ai?.enabled ? 'badge-success' : 'badge-neutral'}`}>
+              {session.ai?.enabled ? 'Auto-Reply On' : 'Auto-Reply Off'}
+            </span>
+          </div>
+        </div>
+
+        <form className="ai-form" onSubmit={handleSaveAiConfig}>
+          <div className="ai-toggles">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiEnabled}
+                onChange={(e) => setAiEnabled(e.target.checked)}
+              />
+              <span>Enable automatic replies for incoming direct messages</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiSkipQuietHours}
+                onChange={(e) => setAiSkipQuietHours(e.target.checked)}
+              />
+              <span>Allow auto-replies during quiet hours (22:00–07:00)</span>
+            </label>
+          </div>
+
+          <div className="ai-grid">
+            <div>
+              <label className="label">Provider</label>
+              <select
+                value={aiProvider}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setAiProvider(next);
+                  if (PROVIDER_URLS[next]) {
+                    setAiBaseUrl(PROVIDER_URLS[next]);
+                  }
+                }}
+              >
+                <option value="nvidia">NVIDIA NIM (integrate.api.nvidia.com)</option>
+                <option value="openrouter">OpenRouter (openrouter.ai)</option>
+                <option value="custom">Custom OpenAI-Compatible Endpoint</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="label">Model ID</label>
+              <input
+                type="text"
+                value={aiModel}
+                onChange={(e) => setAiModel(e.target.value)}
+                placeholder="nvidia/nemotron-3-ultra-550b-a55b"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="label">API Base URL</label>
+              <input
+                type="url"
+                value={aiBaseUrl}
+                onChange={(e) => setAiBaseUrl(e.target.value)}
+                placeholder="https://integrate.api.nvidia.com/v1"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="label">
+                API Key{' '}
+                {session.ai?.hasApiKey && (
+                  <span className="muted">(Saved: {session.ai.apiKeyMasked})</span>
+                )}
+              </label>
+              <input
+                type="password"
+                value={aiApiKey}
+                onChange={(e) => setAiApiKey(e.target.value)}
+                placeholder={session.ai?.hasApiKey ? 'Leave blank to keep saved key' : 'nvapi-... or sk-or-...'}
+              />
+            </div>
+
+            <div>
+              <label className="label">Persona / Assistant Name</label>
+              <input
+                type="text"
+                value={aiPersonaName}
+                onChange={(e) => setAiPersonaName(e.target.value)}
+                placeholder="e.g. Guru Assistant"
+              />
+            </div>
+
+            <div>
+              <label className="label">Temperature (0–2)</label>
+              <input
+                type="number"
+                min="0"
+                max="2"
+                step="0.1"
+                value={aiTemperature}
+                onChange={(e) => setAiTemperature(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="label">Max Tokens</label>
+              <input
+                type="number"
+                min="64"
+                max="16384"
+                step="64"
+                value={aiMaxTokens}
+                onChange={(e) => setAiMaxTokens(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="label">Trigger Keywords (optional, comma-separated)</label>
+              <input
+                type="text"
+                value={aiKeywordTriggers}
+                onChange={(e) => setAiKeywordTriggers(e.target.value)}
+                placeholder="Blank = reply to all DMs (e.g. price, help, order)"
+              />
+            </div>
+
+            <div>
+              <label className="label">Ignore Keywords (optional, comma-separated)</label>
+              <input
+                type="text"
+                value={aiIgnoreKeywords}
+                onChange={(e) => setAiIgnoreKeywords(e.target.value)}
+                placeholder="e.g. stop, unsubscribe"
+              />
+            </div>
+          </div>
+
+          <label className="label">System Prompt / Instructions</label>
+          <textarea
+            rows={2}
+            value={aiSystemPrompt}
+            onChange={(e) => setAiSystemPrompt(e.target.value)}
+          />
+
+          <label className="label">Knowledge Base / FAQs / Business Info (injected into context)</label>
+          <textarea
+            rows={3}
+            value={aiKnowledgeBase}
+            onChange={(e) => setAiKnowledgeBase(e.target.value)}
+            placeholder="Hours: 9 AM - 6 PM IST. Pricing, website, policies, or personal rules..."
+          />
+
+          <div className="btn-row">
+            <button type="submit" className="btn btn-primary" disabled={busyAction !== null}>
+              {busyAction === 'save-ai' ? 'Saving...' : 'Save Auto-Reply Settings'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busyAction !== null}
+              onClick={handleTestAi}
+            >
+              {busyAction === 'test-ai' ? 'Testing...' : 'Test Nemotron Connection'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busyAction !== null}
+              onClick={() =>
+                runAction('clear-ai', async () => {
+                  await clearAiHistory();
+                  setFeedback({ type: 'success', text: 'Cleared all Nemotron chat memory.' });
+                })
+              }
+            >
+              Clear All Chat Memory
+            </button>
+          </div>
+
+          {aiTestResult && (
+            <div className="alert alert-success">
+              <strong>Nemotron Test Reply ({aiTestResult.latencyMs}ms):</strong> {aiTestResult.replyText}
+            </div>
+          )}
+        </form>
+      </section>
+
+      {/* Per-Contact Controls & Human Takeover Card */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>Per-Contact Controls &amp; Human Takeover</h2>
+            <p className="muted">
+              Auto-pause AI when you reply manually, filter specific contacts, and manage persistent DM memory.
+            </p>
+          </div>
+          <span className="badge badge-neutral">{contacts.length} Tracked Contacts</span>
+        </div>
+
+        <form className="ai-form" onSubmit={handleSaveContactRules}>
+          <div className="ai-toggles">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={humanTakeoverEnabled}
+                onChange={(e) => setHumanTakeoverEnabled(e.target.checked)}
+              />
+              <span>Human Takeover: auto-pause AI when I reply from my phone or dashboard</span>
+            </label>
+          </div>
+
+          <div className="ai-grid">
+            <div>
+              <label className="label">Human Takeover Pause (minutes, 0 = manual resume)</label>
+              <input
+                type="number"
+                min="0"
+                max="10080"
+                value={humanTakeoverMinutes}
+                onChange={(e) => setHumanTakeoverMinutes(e.target.value)}
+              />
+            </div>
+
+            <div>
+              <label className="label">Contact Filter Mode</label>
+              <select value={contactFilterMode} onChange={(e) => setContactFilterMode(e.target.value)}>
+                <option value="all">Reply to All Direct Messages</option>
+                <option value="whitelist">Whitelist Only (reply only to listed)</option>
+                <option value="blacklist">Blacklist (ignore listed contacts)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="ai-grid">
+            <div>
+              <label className="label">Whitelist Contacts (phones or @lid JIDs, comma/newline separated)</label>
+              <textarea
+                rows={2}
+                value={whitelistText}
+                onChange={(e) => setWhitelistText(e.target.value)}
+                placeholder="98765 43210, 156912553316485@lid"
+              />
+            </div>
+            <div>
+              <label className="label">Blacklist Contacts (phones or @lid JIDs, comma/newline separated)</label>
+              <textarea
+                rows={2}
+                value={blacklistText}
+                onChange={(e) => setBlacklistText(e.target.value)}
+                placeholder="98765 00000, 76454847062112@lid"
+              />
+            </div>
+          </div>
+
+          <div className="btn-row">
+            <button type="submit" className="btn btn-primary" disabled={busyAction !== null}>
+              {busyAction === 'save-contacts' ? 'Saving...' : 'Save Contact Rules'}
+            </button>
+          </div>
+        </form>
+
+        <div className="manual-pause-row">
+          <input
+            type="text"
+            placeholder="Pause AI for phone or @lid JID (e.g. 98765 43210)"
+            value={manualPauseTarget}
+            onChange={(e) => setManualPauseTarget(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busyAction !== null || !manualPauseTarget.trim()}
+            onClick={() =>
+              runAction('pause-contact', async () => {
+                const entry = await pauseContact(manualPauseTarget.trim(), Number(humanTakeoverMinutes));
+                setManualPauseTarget('');
+                setFeedback({ type: 'success', text: `Paused AI for ${entry.jid}` });
+              })
+            }
+          >
+            Pause AI
+          </button>
+        </div>
+
+        {contacts.length === 0 ? (
+          <p className="muted">No direct contacts have conversed with Nemotron yet for this tenant.</p>
+        ) : (
+          <div className="contacts-table-wrap">
+            <table className="contacts-table">
+              <thead>
+                <tr>
+                  <th>Contact</th>
+                  <th>History</th>
+                  <th>AI Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {contacts.map((c) => (
+                  <tr key={c.jid}>
+                    <td>
+                      <strong>{c.pushName || 'Direct Contact'}</strong>
+                      <div className="muted"><code>{c.jid}</code></div>
+                    </td>
+                    <td>{c.messageCount} msgs</td>
+                    <td>
+                      <span className={`badge ${c.paused ? 'badge-warn' : 'badge-success'}`}>
+                        {c.paused ? `Paused (${c.pauseReason || 'manual'})` : 'Active'}
+                      </span>
+                    </td>
+                    <td>
+                      <div className="btn-row">
+                        {c.paused ? (
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => runAction('resume', () => resumeContact(c.jid))}
+                          >
+                            Resume AI
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() =>
+                              runAction('pause', () => pauseContact(c.jid, Number(humanTakeoverMinutes)))
+                            }
+                          >
+                            Pause AI
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => runAction('clear-one', () => clearAiHistory(c.jid))}
+                        >
+                          Clear Memory
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="card logs-card">
+        <h3>Live Socket.IO &amp; API Events ({tenantId})</h3>
+        {logs.length === 0 ? (
+          <p className="muted">No events recorded yet for this tenant.</p>
+        ) : (
+          <ul className="logs-list">
+            {logs.map((entry) => (
+              <li key={entry.id}>
+                <span className="log-time">{entry.time}</span>
+                <code className="log-event">{entry.event}</code>
+                <span>{entry.detail}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  );
+}
