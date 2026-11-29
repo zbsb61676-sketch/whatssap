@@ -8,6 +8,8 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test tests/*.test.js",
+    "build": "node scripts/postinstall.mjs --force",
+    "postinstall": "node scripts/postinstall.mjs",
     "build:frontend": "npm --prefix frontend run build",
     "dev:frontend": "npm --prefix frontend run dev"
   },

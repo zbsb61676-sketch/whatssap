@@ -3,7 +3,7 @@ services:
     name: whatsapp-nemotron-gateway
     runtime: node
     plan: free
-    buildCommand: npm install && npm --prefix frontend install && npm run build:frontend
+    buildCommand: npm install && npm --prefix frontend install --include=dev && npm run build:frontend
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
