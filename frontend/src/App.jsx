@@ -54,6 +54,7 @@ export default function App() {
   const [aiTemperature, setAiTemperature] = useState(0.7);
   const [aiMaxTokens, setAiMaxTokens] = useState(1024);
   const [aiSkipQuietHours, setAiSkipQuietHours] = useState(false);
+  const [aiAdaptiveTone, setAiAdaptiveTone] = useState(true);
 
   // Per-contact & Human Takeover controls
   const [contactFilterMode, setContactFilterMode] = useState('all');
@@ -106,6 +107,7 @@ export default function App() {
     setAiTemperature(session.ai.temperature ?? 0.7);
     setAiMaxTokens(session.ai.maxTokens ?? 1024);
     setAiSkipQuietHours(Boolean(session.ai.skipQuietHours));
+    setAiAdaptiveTone(session.ai.adaptiveTone !== false);
     setContactFilterMode(session.ai.contactFilterMode || 'all');
     setWhitelistText((session.ai.whitelistContacts || []).join('\n'));
     setBlacklistText((session.ai.blacklistContacts || []).join('\n'));
@@ -193,6 +195,7 @@ export default function App() {
     temperature: Number(aiTemperature),
     maxTokens: Number(aiMaxTokens),
     skipQuietHours: aiSkipQuietHours,
+    adaptiveTone: aiAdaptiveTone,
     contactFilterMode,
     whitelistContacts: whitelistText,
     blacklistContacts: blacklistText,
@@ -724,6 +727,15 @@ export default function App() {
                 onChange={(e) => setAiSkipQuietHours(e.target.checked)}
               />
               <span>Allow auto-replies during quiet hours (22:00–07:00)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiAdaptiveTone}
+                onChange={(e) => setAiAdaptiveTone(e.target.checked)}
+              />
+              <span>Adaptive Vibe &amp; Savage Mode (match tone &amp; clap back at slang)</span>
             </label>
           </div>
 

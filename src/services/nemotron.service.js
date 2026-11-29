@@ -34,7 +34,24 @@ export const PROVIDER_PRESETS = Object.freeze({
 const DEFAULT_HUMAN_TAKEOVER_MINUTES = 15;
 
 const DEFAULT_SYSTEM_PROMPT =
-  'You are a helpful, concise WhatsApp assistant powered by NVIDIA Nemotron 3 Ultra. Answer incoming messages clearly, politely, and briefly.';
+  'You are a WhatsApp assistant powered by NVIDIA Nemotron 3 Ultra. Keep replies short, natural, and conversational like real WhatsApp texts.';
+
+const SLANG_ROAST_PATTERN =
+  /\b(fuck|fck|fk|fuk|shit|bitch|asshole|bastard|idiot|stupid|moron|dumb|dumbass|loser|stfu|gtfo|wtf|crap|trash|noob|clown|suck|bsdk|bc|mc|chutiya|chutia|gandu|harami|kamina|madarchod|behenchod|bhosdike|laude|lode|saale|kutta|gadha|bewakoof|aukat|bakwas|chup|chapri|bkl|mkc|tmkc)\b/i;
+
+const CASUAL_VIBE_PATTERN =
+  /\b(bro|bruh|dude|yaar|bhai|mate|yo|sup|lol|lmao|rofl|homie|fam|chill|vibe|hlw)\b/i;
+
+/**
+ * Classify incoming message tone so Nemotron can mirror casual slang or clap back savagely.
+ */
+export const detectMessageVibe = (text) => {
+  const value = String(text ?? '');
+  if (!value.trim()) return 'normal';
+  if (SLANG_ROAST_PATTERN.test(value)) return 'savage';
+  if (CASUAL_VIBE_PATTERN.test(value)) return 'casual';
+  return 'normal';
+};
 
 /**
  * Remove chain-of-thought `<think>...</think>` blocks if a model emits reasoning inline.
@@ -131,6 +148,7 @@ export class NemotronService {
       blacklistContacts: [],
       humanTakeoverEnabled: true,
       humanTakeoverMinutes: DEFAULT_HUMAN_TAKEOVER_MINUTES,
+      adaptiveTone: true,
       temperature: Number(process.env.NEMOTRON_TEMPERATURE ?? 0.7),
       maxTokens: Number(process.env.NEMOTRON_MAX_TOKENS ?? 1024),
       skipQuietHours: process.env.NEMOTRON_SKIP_QUIET_HOURS === 'true',
@@ -189,6 +207,7 @@ export class NemotronService {
       blacklistContacts: Array.isArray(config.blacklistContacts) ? config.blacklistContacts : [],
       humanTakeoverEnabled: config.humanTakeoverEnabled !== false,
       humanTakeoverMinutes: Number(config.humanTakeoverMinutes ?? DEFAULT_HUMAN_TAKEOVER_MINUTES),
+      adaptiveTone: config.adaptiveTone !== false,
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       skipQuietHours: Boolean(config.skipQuietHours),
@@ -309,6 +328,10 @@ export class NemotronService {
           ? Boolean(updates.humanTakeoverEnabled)
           : current.humanTakeoverEnabled !== false,
       humanTakeoverMinutes,
+      adaptiveTone:
+        updates.adaptiveTone !== undefined
+          ? Boolean(updates.adaptiveTone)
+          : current.adaptiveTone !== false,
       temperature,
       maxTokens,
       skipQuietHours:
@@ -551,6 +574,16 @@ export class NemotronService {
       parts.push(`Your assistant persona name is "${config.personaName}".`);
     }
     parts.push(config.systemPrompt || DEFAULT_SYSTEM_PROMPT);
+    if (config.adaptiveTone !== false) {
+      parts.push(
+        [
+          'Adaptive Tone & Slang Rules:',
+          '- Mirror the sender’s tone, energy, and language naturally (English, Hinglish, Hindi, casual chat).',
+          '- If the sender is polite or asks a real question, reply clearly, helpfully, and briefly.',
+          '- If the sender uses slang, cusses, insults, or trash-talks you, DO NOT sound robotic or overly apologetic—clap back with a witty, confident, savage comeback matching their energy in 1–2 punchy lines (no threats of violence, hate slurs, or leaking personal info).',
+        ].join('\n')
+      );
+    }
     if (config.knowledgeBase) {
       parts.push(`Reference Knowledge Base & Rules:\n${config.knowledgeBase}`);
     }
@@ -622,12 +655,28 @@ export class NemotronService {
     const canonicalSender = stripDeviceFromJid(senderJid);
     const entry = historyMap.get(canonicalSender) ?? { messages: [], pushName: null, updatedAt: null };
     const senderPrefix = meta.pushName ? `[Sender: ${meta.pushName}] ` : '';
+    const vibe = config.adaptiveTone !== false ? detectMessageVibe(userText) : 'normal';
 
     const messages = [
       { role: 'system', content: this.buildSystemPrompt(config) },
       ...entry.messages,
-      { role: 'user', content: `${senderPrefix}${userText}` },
     ];
+
+    if (vibe === 'savage') {
+      messages.push({
+        role: 'system',
+        content:
+          '[TONE OVERRIDE: The sender just used slang/insults/attitude. Drop polite AI disclaimers and reply with a witty, sharp, savage comeback matching their vibe in 1–2 short WhatsApp lines.]',
+      });
+    } else if (vibe === 'casual') {
+      messages.push({
+        role: 'system',
+        content:
+          '[TONE HINT: The sender is texting casually. Match their relaxed, conversational WhatsApp vibe briefly.]',
+      });
+    }
+
+    messages.push({ role: 'user', content: `${senderPrefix}${userText}` });
 
     const result = await this.callChatCompletions(config, apiKey, messages);
 

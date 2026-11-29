@@ -8,7 +8,7 @@ import path from 'node:path';
 import { createApp } from '../src/app.js';
 import { closeSocket, emitToTenant, initSocket } from '../src/core/socket.js';
 import { MessagePacer } from '../src/services/message.pacer.js';
-import { NemotronService, stripReasoningTags } from '../src/services/nemotron.service.js';
+import { detectMessageVibe, NemotronService, stripReasoningTags } from '../src/services/nemotron.service.js';
 import {
   assertDirectChatJid,
   cleanPhoneNumber,
@@ -104,6 +104,16 @@ test('NemotronService persists config safely, masks key, and preserves rolling c
   const lastBody = requests[2].body;
   assert.equal(lastBody.messages.length, 4); // system + user1 + assistant1 + user2
   assert.equal(lastBody.messages[1].content, '[Sender: Riya] Order #42?');
+
+  // Adaptive vibe detection triggers savage override on slang/insults and casual hint on casual chat
+  assert.equal(detectMessageVibe('Fuck u idiot'), 'savage');
+  assert.equal(detectMessageVibe('Hey bro what is up'), 'casual');
+  assert.equal(detectMessageVibe('What are your store timings?'), 'normal');
+
+  await nemotron.generateReply('tenant_ai', '919876543210@s.whatsapp.net', 'Fuck u');
+  const savageMessages = requests[3].body.messages;
+  assert.ok(savageMessages[0].content.includes('Adaptive Tone & Slang Rules'));
+  assert.ok(savageMessages.some((m) => m.role === 'system' && m.content.includes('TONE OVERRIDE')));
 });
 
 test('WhatsAppService auto-replies to direct DMs via Nemotron 3 Ultra and strictly blocks groups', async (t) => {
