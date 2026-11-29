@@ -140,6 +140,7 @@ export class WhatsAppService {
       pacing: this.pacer.getTenantStats(cleanTenantId),
       ai: this.nemotron.getPublicConfig(cleanTenantId),
       contacts: this.nemotron.listContacts(cleanTenantId),
+      stats: this.nemotron.getChatDashboard(cleanTenantId).stats,
     };
   }
 
@@ -196,6 +197,21 @@ export class WhatsAppService {
     });
     this.emitStatus(cleanTenantId);
     return res;
+  }
+
+  setContactTone(tenantId, target, mode) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.nemotron.setContactTone(cleanTenantId, target, mode);
+    this.emitStatus(cleanTenantId);
+    return res;
+  }
+
+  getChatDashboard(tenantId) {
+    return this.nemotron.getChatDashboard(sanitizeTenantId(tenantId));
+  }
+
+  getChatHistory(tenantId, target) {
+    return this.nemotron.getChatHistory(sanitizeTenantId(tenantId), target);
   }
 
   listSessions() {
@@ -965,6 +981,7 @@ export class WhatsAppService {
 
       const aiResult = await this.nemotron.generateReply(cleanTenantId, remoteJid, incomingText, {
         pushName: msg.pushName,
+        altJid,
         media: mediaPayload,
       });
 
@@ -997,6 +1014,8 @@ export class WhatsAppService {
         incomingText: previewText,
         replyText: aiResult.replyText,
         model: aiResult.model,
+        toneMode: aiResult.toneMode,
+        modality: aiResult.modality,
         timestamp: this.formatTimestamp(),
         pacing: this.pacer.getTenantStats(cleanTenantId),
       };

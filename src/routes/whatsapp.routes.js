@@ -20,6 +20,10 @@ export const createWhatsAppRouter = (service) => {
   router.get('/contacts', ctrl.listContacts);
   router.post('/contacts/pause', ctrl.pauseContact);
   router.post('/contacts/resume', ctrl.resumeContact);
+  router.post('/contacts/tone', ctrl.setContactTone);
+
+  router.get('/chats', ctrl.getChats);
+  router.get('/chat-history', ctrl.getChatHistory);
 
   return router;
 };

@@ -106,6 +106,7 @@ export class NemotronService {
     this.configs = new Map();
     this.histories = new Map(); // tenantId -> Map<senderJid, { messages, pushName, updatedAt }>
     this.pausedContacts = new Map(); // tenantId -> Map<canonicalJid, { jid, label, reason, pausedAt, resumeAt }>
+    this.stats = new Map(); // tenantId -> { totalReplies, textReplies, imageReplies, audioReplies, savageReplies, politeReplies }
   }
 
   getScopedFilePath(subdir, prefix, tenantId) {
@@ -149,6 +150,8 @@ export class NemotronService {
       contactFilterMode: 'all', // 'all' | 'whitelist' | 'blacklist'
       whitelistContacts: [],
       blacklistContacts: [],
+      vipContacts: [],
+      contactToneOverrides: {}, // Record<canonicalJid, 'polite' | 'savage'>
       humanTakeoverEnabled: true,
       humanTakeoverMinutes: DEFAULT_HUMAN_TAKEOVER_MINUTES,
       adaptiveTone: true,
@@ -212,6 +215,11 @@ export class NemotronService {
       contactFilterMode: config.contactFilterMode || 'all',
       whitelistContacts: Array.isArray(config.whitelistContacts) ? config.whitelistContacts : [],
       blacklistContacts: Array.isArray(config.blacklistContacts) ? config.blacklistContacts : [],
+      vipContacts: Array.isArray(config.vipContacts) ? config.vipContacts : [],
+      contactToneOverrides:
+        config.contactToneOverrides && typeof config.contactToneOverrides === 'object'
+          ? config.contactToneOverrides
+          : {},
       humanTakeoverEnabled: config.humanTakeoverEnabled !== false,
       humanTakeoverMinutes: Number(config.humanTakeoverMinutes ?? DEFAULT_HUMAN_TAKEOVER_MINUTES),
       adaptiveTone: config.adaptiveTone !== false,
@@ -291,6 +299,16 @@ export class NemotronService {
         ? normalizeContactList(updates.blacklistContacts)
         : current.blacklistContacts || [];
 
+    const vipContacts =
+      updates.vipContacts !== undefined
+        ? normalizeContactList(updates.vipContacts)
+        : current.vipContacts || [];
+
+    const contactToneOverrides =
+      current.contactToneOverrides && typeof current.contactToneOverrides === 'object'
+        ? { ...current.contactToneOverrides }
+        : {};
+
     const keywordTriggers =
       updates.keywordTriggers !== undefined
         ? normalizeKeywordList(updates.keywordTriggers)
@@ -334,6 +352,8 @@ export class NemotronService {
       contactFilterMode,
       whitelistContacts,
       blacklistContacts,
+      vipContacts,
+      contactToneOverrides,
       humanTakeoverEnabled:
         updates.humanTakeoverEnabled !== undefined
           ? Boolean(updates.humanTakeoverEnabled)
@@ -370,18 +390,35 @@ export class NemotronService {
     return this.getPublicConfig(cleanTenantId);
   }
 
+  defaultStats() {
+    return {
+      totalReplies: 0,
+      textReplies: 0,
+      imageReplies: 0,
+      audioReplies: 0,
+      savageReplies: 0,
+      politeReplies: 0,
+    };
+  }
+
   ensureTenantStorageLoaded(tenantId) {
     const { filePath, cleanTenantId } = this.getHistoryFilePath(tenantId);
-    if (this.histories.has(cleanTenantId) && this.pausedContacts.has(cleanTenantId)) {
+    if (
+      this.histories.has(cleanTenantId) &&
+      this.pausedContacts.has(cleanTenantId) &&
+      this.stats.has(cleanTenantId)
+    ) {
       return {
         cleanTenantId,
         historyMap: this.histories.get(cleanTenantId),
         pausedMap: this.pausedContacts.get(cleanTenantId),
+        statsObj: this.stats.get(cleanTenantId),
       };
     }
 
     const historyMap = new Map();
     const pausedMap = new Map();
+    let statsObj = this.defaultStats();
 
     if (fs.existsSync(filePath)) {
       try {
@@ -404,6 +441,9 @@ export class NemotronService {
             }
           }
         }
+        if (parsed.stats && typeof parsed.stats === 'object') {
+          statsObj = { ...statsObj, ...parsed.stats };
+        }
       } catch {
         // Ignore corrupt history file
       }
@@ -411,13 +451,15 @@ export class NemotronService {
 
     this.histories.set(cleanTenantId, historyMap);
     this.pausedContacts.set(cleanTenantId, pausedMap);
-    return { cleanTenantId, historyMap, pausedMap };
+    this.stats.set(cleanTenantId, statsObj);
+    return { cleanTenantId, historyMap, pausedMap, statsObj };
   }
 
   persistTenantStorage(tenantId) {
     const { dir, filePath, cleanTenantId } = this.getHistoryFilePath(tenantId);
     const historyMap = this.histories.get(cleanTenantId) ?? new Map();
     const pausedMap = this.pausedContacts.get(cleanTenantId) ?? new Map();
+    const statsObj = this.stats.get(cleanTenantId) ?? this.defaultStats();
 
     // Trim oldest histories if contact count exceeds limit
     while (historyMap.size > this.maxPersistedContacts) {
@@ -432,6 +474,7 @@ export class NemotronService {
         {
           histories: Object.fromEntries(historyMap),
           pausedContacts: Object.fromEntries(pausedMap),
+          stats: statsObj,
         },
         null,
         2
@@ -531,8 +574,59 @@ export class NemotronService {
     return { jid: canonical, resumed: existed };
   }
 
+  setContactTone(tenantId, target, mode = 'default') {
+    const canonical = normalizeContactIdentifier(target);
+    if (mode !== 'default' && mode !== 'polite' && mode !== 'savage') {
+      throw new ValidationError('Tone mode must be one of: default, polite, savage');
+    }
+
+    const { dir, filePath, cleanTenantId } = this.getConfigFilePath(tenantId);
+    const current = this.getConfig(cleanTenantId);
+    const overrides = {
+      ...(current.contactToneOverrides && typeof current.contactToneOverrides === 'object'
+        ? current.contactToneOverrides
+        : {}),
+    };
+
+    if (mode === 'default') {
+      delete overrides[canonical];
+    } else {
+      overrides[canonical] = mode;
+    }
+
+    const nextConfig = { ...current, contactToneOverrides: overrides };
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify(nextConfig, null, 2), 'utf8');
+    this.configs.set(cleanTenantId, nextConfig);
+    this.onStateMutated?.();
+    return { jid: canonical, mode };
+  }
+
+  resolveContactTonePreference(config, senderJid, altJid = null) {
+    const overrides =
+      config.contactToneOverrides && typeof config.contactToneOverrides === 'object'
+        ? config.contactToneOverrides
+        : {};
+    const canonical = stripDeviceFromJid(senderJid);
+    const canonicalAlt = altJid ? stripDeviceFromJid(altJid) : null;
+
+    for (const candidate of [canonical, canonicalAlt].filter(Boolean)) {
+      const override = overrides[candidate];
+      if (override === 'polite' || override === 'savage') {
+        return { preference: override, isVip: override === 'polite' };
+      }
+    }
+
+    if (contactMatchesList(canonical, canonicalAlt, config.vipContacts)) {
+      return { preference: 'polite', isVip: true };
+    }
+
+    return { preference: 'default', isVip: false };
+  }
+
   listContacts(tenantId) {
     const { cleanTenantId, historyMap, pausedMap } = this.ensureTenantStorageLoaded(tenantId);
+    const config = this.getConfig(cleanTenantId);
     const now = Date.now();
     let expiredRemoved = false;
 
@@ -548,11 +642,22 @@ export class NemotronService {
 
     const combined = new Map();
     for (const [jid, hist] of historyMap.entries()) {
+      const msgs = Array.isArray(hist.messages) ? hist.messages : [];
+      const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
+      const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+      const lastAssistant = [...msgs].reverse().find((m) => m.role === 'assistant');
+      const { preference, isVip } = this.resolveContactTonePreference(config, jid, null);
+
       combined.set(jid, {
         jid,
         pushName: hist.pushName || null,
-        messageCount: hist.messages?.length ?? 0,
+        messageCount: msgs.length,
         updatedAt: hist.updatedAt || null,
+        lastMessage: lastMsg?.content || '',
+        lastModality: lastUser?.modality || 'text',
+        lastToneMode: lastAssistant?.toneMode || 'normal',
+        toneOverride: preference,
+        isVip,
         paused: false,
         pauseReason: null,
         resumeAt: null,
@@ -560,11 +665,17 @@ export class NemotronService {
     }
 
     for (const [jid, pause] of pausedMap.entries()) {
+      const { preference, isVip } = this.resolveContactTonePreference(config, jid, null);
       const existing = combined.get(jid) ?? {
         jid,
         pushName: pause.label && pause.label !== jid ? pause.label : null,
         messageCount: 0,
         updatedAt: null,
+        lastMessage: '',
+        lastModality: 'text',
+        lastToneMode: 'normal',
+        toneOverride: preference,
+        isVip,
       };
       combined.set(jid, {
         ...existing,
@@ -580,6 +691,34 @@ export class NemotronService {
     });
   }
 
+  getChatDashboard(tenantId) {
+    const { cleanTenantId, statsObj } = this.ensureTenantStorageLoaded(tenantId);
+    return {
+      stats: { ...this.defaultStats(), ...statsObj },
+      contacts: this.listContacts(cleanTenantId),
+    };
+  }
+
+  getChatHistory(tenantId, target) {
+    const canonical = normalizeContactIdentifier(target);
+    const { cleanTenantId, historyMap, pausedMap } = this.ensureTenantStorageLoaded(tenantId);
+    const config = this.getConfig(cleanTenantId);
+    const entry = historyMap.get(canonical);
+    const pause = pausedMap.get(canonical);
+    const { preference, isVip } = this.resolveContactTonePreference(config, canonical, null);
+
+    return {
+      jid: canonical,
+      pushName: entry?.pushName || (pause?.label !== canonical ? pause?.label : null) || null,
+      updatedAt: entry?.updatedAt || null,
+      toneOverride: preference,
+      isVip,
+      paused: Boolean(pause && (!pause.resumeAt || Date.now() < pause.resumeAt)),
+      pauseReason: pause?.reason || null,
+      messages: Array.isArray(entry?.messages) ? entry.messages : [],
+    };
+  }
+
   clearHistory(tenantId, senderJid = null) {
     const { cleanTenantId, historyMap } = this.ensureTenantStorageLoaded(tenantId);
     if (senderJid) {
@@ -592,13 +731,21 @@ export class NemotronService {
     this.persistTenantStorage(cleanTenantId);
   }
 
-  buildSystemPrompt(config) {
+  buildSystemPrompt(config, tonePreference = 'default') {
     const parts = [];
     if (config.personaName) {
       parts.push(`Your assistant persona name is "${config.personaName}".`);
     }
     parts.push(config.systemPrompt || DEFAULT_SYSTEM_PROMPT);
-    if (config.adaptiveTone !== false) {
+    if (tonePreference === 'polite') {
+      parts.push(
+        [
+          'VIP / Client Polite Mode (Strict):',
+          '- This contact is a VIP/Client. Always stay warm, respectful, polite, and professional.',
+          '- NEVER use sarcasm, insults, or savage comebacks, even if the sender texts casually or expresses frustration.',
+        ].join('\n')
+      );
+    } else if (config.adaptiveTone !== false) {
       parts.push(
         [
           'Adaptive Tone & Slang Rules:',
@@ -669,7 +816,7 @@ export class NemotronService {
    * Generate an auto-reply for an incoming direct WhatsApp message (text, image, or voice note).
    */
   async generateReply(tenantId, senderJid, userText, meta = {}) {
-    const { cleanTenantId, historyMap } = this.ensureTenantStorageLoaded(tenantId);
+    const { cleanTenantId, historyMap, statsObj } = this.ensureTenantStorageLoaded(tenantId);
     const config = this.getConfig(cleanTenantId);
     const { apiKey } = this.resolveApiKey(config);
 
@@ -681,20 +828,40 @@ export class NemotronService {
     const entry = historyMap.get(canonicalSender) ?? { messages: [], pushName: null, updatedAt: null };
     const senderPrefix = meta.pushName ? `[Sender: ${meta.pushName}] ` : '';
     const media = meta.media && Buffer.isBuffer(meta.media.buffer) ? meta.media : null;
-    const vibe = config.adaptiveTone !== false ? detectMessageVibe(userText) : 'normal';
+
+    const { preference } = this.resolveContactTonePreference(config, canonicalSender, meta.altJid);
+    let effectiveTone = 'normal';
+    if (preference === 'polite') {
+      effectiveTone = 'polite';
+    } else if (preference === 'savage') {
+      effectiveTone = 'savage';
+    } else if (config.adaptiveTone !== false) {
+      effectiveTone = detectMessageVibe(userText);
+    }
+
+    // Strip custom metadata fields when passing history to OpenAI-compatible chat completions
+    const cleanHistoryMessages = (entry.messages || []).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
 
     const messages = [
-      { role: 'system', content: this.buildSystemPrompt(config) },
-      ...entry.messages,
+      { role: 'system', content: this.buildSystemPrompt(config, preference) },
+      ...cleanHistoryMessages,
     ];
 
-    if (vibe === 'savage') {
+    if (effectiveTone === 'polite') {
+      messages.push({
+        role: 'system',
+        content: '[VIP / CLIENT MODE: Respond warmly, politely, and professionally.]',
+      });
+    } else if (effectiveTone === 'savage') {
       messages.push({
         role: 'system',
         content:
-          '[TONE OVERRIDE: The sender just used slang/insults/attitude. Drop polite AI disclaimers and reply with a witty, sharp, savage comeback matching their vibe in 1–2 short WhatsApp lines.]',
+          '[TONE OVERRIDE: Use sharp, witty, savage comeback energy in 1–2 punchy WhatsApp lines (stay safe, no violence threats or hate slurs).]',
       });
-    } else if (vibe === 'casual') {
+    } else if (effectiveTone === 'casual') {
       messages.push({
         role: 'system',
         content:
@@ -704,6 +871,7 @@ export class NemotronService {
 
     let modelOverride = null;
     let historyUserSummary = `${senderPrefix}${userText}`;
+    const modality = media?.kind || 'text';
 
     if (media && media.kind === 'image') {
       modelOverride = config.visionModel || NEMOTRON_DEFAULT_VISION_MODEL;
@@ -727,8 +895,9 @@ export class NemotronService {
       const dataUrl = `data:${media.mimetype || 'audio/ogg'};base64,${media.buffer.toString('base64')}`;
       const durationLabel = media.seconds ? ` (${media.seconds}s)` : '';
       const audioPrompt =
-        `${senderPrefix}Listen to this WhatsApp ${media.ptt ? 'voice note' : 'audio message'}${durationLabel} ` +
-        `and reply directly to what they said in the same language and tone (if they used slang or insults, clap back savagely in 1–2 lines).`;
+        preference === 'polite'
+          ? `${senderPrefix}Listen to this WhatsApp ${media.ptt ? 'voice note' : 'audio message'}${durationLabel} from a VIP/client and reply warmly, politely, and helpfully in their language.`
+          : `${senderPrefix}Listen to this WhatsApp ${media.ptt ? 'voice note' : 'audio message'}${durationLabel} and reply directly to what they said in the same language and tone (if they used slang or insults, clap back savagely in 1–2 lines).`;
 
       messages.push({
         role: 'user',
@@ -743,21 +912,46 @@ export class NemotronService {
     }
 
     const result = await this.callChatCompletions(config, apiKey, messages, modelOverride);
+    const nowIso = new Date().toISOString();
 
     const updatedMessages = [
       ...entry.messages,
-      { role: 'user', content: historyUserSummary },
-      { role: 'assistant', content: result.replyText },
+      {
+        role: 'user',
+        content: historyUserSummary,
+        timestamp: nowIso,
+        modality,
+      },
+      {
+        role: 'assistant',
+        content: result.replyText,
+        timestamp: nowIso,
+        model: result.model,
+        toneMode: effectiveTone,
+      },
     ].slice(-this.maxHistoryMessages);
 
     historyMap.set(canonicalSender, {
       messages: updatedMessages,
       pushName: meta.pushName || entry.pushName || null,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     });
+
+    statsObj.totalReplies = (statsObj.totalReplies || 0) + 1;
+    if (modality === 'image') statsObj.imageReplies = (statsObj.imageReplies || 0) + 1;
+    else if (modality === 'audio') statsObj.audioReplies = (statsObj.audioReplies || 0) + 1;
+    else statsObj.textReplies = (statsObj.textReplies || 0) + 1;
+
+    if (effectiveTone === 'savage') statsObj.savageReplies = (statsObj.savageReplies || 0) + 1;
+    if (effectiveTone === 'polite') statsObj.politeReplies = (statsObj.politeReplies || 0) + 1;
+
     this.persistTenantStorage(cleanTenantId);
 
-    return result;
+    return {
+      ...result,
+      toneMode: effectiveTone,
+      modality,
+    };
   }
 
   /**

@@ -63,9 +63,16 @@ export default function App() {
   const [contactFilterMode, setContactFilterMode] = useState('all');
   const [whitelistText, setWhitelistText] = useState('');
   const [blacklistText, setBlacklistText] = useState('');
+  const [vipText, setVipText] = useState('');
   const [humanTakeoverEnabled, setHumanTakeoverEnabled] = useState(true);
   const [humanTakeoverMinutes, setHumanTakeoverMinutes] = useState(15);
   const [manualPauseTarget, setManualPauseTarget] = useState('');
+
+  // Chat Viewer state
+  const [chatSearch, setChatSearch] = useState('');
+  const [selectedChatJid, setSelectedChatJid] = useState('');
+  const [selectedThread, setSelectedThread] = useState(null);
+  const [loadingThread, setLoadingThread] = useState(false);
 
   const [authPassword, setAuthPassword] = useState('');
   const [authConfirmPassword, setAuthConfirmPassword] = useState('');
@@ -92,6 +99,8 @@ export default function App() {
     clearAiHistory,
     pauseContact,
     resumeContact,
+    setContactTone,
+    fetchChatHistory,
     refreshStatus,
     refreshTenants,
   } = useWhatsAppSocket(tenantId);
@@ -117,10 +126,31 @@ export default function App() {
     setContactFilterMode(session.ai.contactFilterMode || 'all');
     setWhitelistText((session.ai.whitelistContacts || []).join('\n'));
     setBlacklistText((session.ai.blacklistContacts || []).join('\n'));
+    setVipText((session.ai.vipContacts || []).join('\n'));
     setHumanTakeoverEnabled(session.ai.humanTakeoverEnabled !== false);
     setHumanTakeoverMinutes(session.ai.humanTakeoverMinutes ?? 15);
     setAiApiKey('');
   }, [session.ai]);
+
+  useEffect(() => {
+    if (!auth.authenticated || !selectedChatJid) {
+      if (!selectedChatJid) setSelectedThread(null);
+      return;
+    }
+    let cancelled = false;
+    setLoadingThread(true);
+    fetchChatHistory(selectedChatJid)
+      .then((thread) => {
+        if (!cancelled) setSelectedThread(thread);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingThread(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [auth.authenticated, selectedChatJid, session.contacts, fetchChatHistory]);
 
   const meta = STATUS_META[session.status] || STATUS_META.DISCONNECTED;
   const isConnected = session.status === 'CONNECTED';
@@ -208,6 +238,7 @@ export default function App() {
     contactFilterMode,
     whitelistContacts: whitelistText,
     blacklistContacts: blacklistText,
+    vipContacts: vipText,
     humanTakeoverEnabled,
     humanTakeoverMinutes: Number(humanTakeoverMinutes),
   });
@@ -231,12 +262,13 @@ export default function App() {
         contactFilterMode,
         whitelistContacts: whitelistText,
         blacklistContacts: blacklistText,
+        vipContacts: vipText,
         humanTakeoverEnabled,
         humanTakeoverMinutes: Number(humanTakeoverMinutes),
       });
       setFeedback({
         type: 'success',
-        text: `Saved contact rules (mode: ${saved.contactFilterMode}, human takeover: ${saved.humanTakeoverEnabled ? `${saved.humanTakeoverMinutes}m` : 'off'}).`,
+        text: `Saved contact rules (mode: ${saved.contactFilterMode}, VIPs: ${saved.vipContacts.length}, human takeover: ${saved.humanTakeoverEnabled ? `${saved.humanTakeoverMinutes}m` : 'off'}).`,
       });
     });
   };
@@ -1003,6 +1035,15 @@ export default function App() {
                 placeholder="98765 00000, 76454847062112@lid"
               />
             </div>
+            <div>
+              <label className="label">VIP / Client Polite Contacts (always polite, never savage)</label>
+              <textarea
+                rows={2}
+                value={vipText}
+                onChange={(e) => setVipText(e.target.value)}
+                placeholder="98765 11111, client@s.whatsapp.net"
+              />
+            </div>
           </div>
 
           <div className="btn-row">
@@ -1043,6 +1084,7 @@ export default function App() {
               <thead>
                 <tr>
                   <th>Contact</th>
+                  <th>Tone Mode</th>
                   <th>History</th>
                   <th>AI Status</th>
                   <th>Actions</th>
@@ -1055,6 +1097,17 @@ export default function App() {
                       <strong>{c.pushName || 'Direct Contact'}</strong>
                       <div className="muted"><code>{c.jid}</code></div>
                     </td>
+                    <td>
+                      <select
+                        className="tone-select"
+                        value={c.toneOverride || 'default'}
+                        onChange={(e) => runAction('tone', () => setContactTone(c.jid, e.target.value))}
+                      >
+                        <option value="default">Auto (Adaptive)</option>
+                        <option value="polite">Polite (VIP / Client)</option>
+                        <option value="savage">Savage (Friend)</option>
+                      </select>
+                    </td>
                     <td>{c.messageCount} msgs</td>
                     <td>
                       <span className={`badge ${c.paused ? 'badge-warn' : 'badge-success'}`}>
@@ -1063,6 +1116,13 @@ export default function App() {
                     </td>
                     <td>
                       <div className="btn-row">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => setSelectedChatJid(c.jid)}
+                        >
+                          View Chat
+                        </button>
                         {c.paused ? (
                           <button
                             type="button"
@@ -1097,6 +1157,179 @@ export default function App() {
             </table>
           </div>
         )}
+      </section>
+
+      {/* Dashboard Chat Viewer & Analytics */}
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>Chat Viewer &amp; AI Analytics</h2>
+            <p className="muted">
+              Inspect persisted DM threads, modality triggers (Text / Image / Voice Note), and Friend vs. VIP tone stats.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => runAction('refresh-chats', () => refreshStatus(tenantId))}
+          >
+            Refresh
+          </button>
+        </div>
+
+        <div className="stats-grid">
+          <div className="stat-tile">
+            <span className="stat-label">Sent Today</span>
+            <strong className="stat-value">
+              {session.pacing ? `${session.pacing.dailySent}/${session.pacing.dailyCap}` : '0/200'}
+            </strong>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-label">Total AI Replies</span>
+            <strong className="stat-value">{session.stats?.totalReplies ?? 0}</strong>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-label">Images Analyzed</span>
+            <strong className="stat-value">{session.stats?.imageReplies ?? 0}</strong>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-label">Voice Notes</span>
+            <strong className="stat-value">{session.stats?.audioReplies ?? 0}</strong>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-label">Savage / VIP Replies</span>
+            <strong className="stat-value">
+              {session.stats?.savageReplies ?? 0} / {session.stats?.politeReplies ?? 0}
+            </strong>
+          </div>
+        </div>
+
+        <div className="chat-viewer-grid">
+          <div className="chat-list-pane">
+            <input
+              type="text"
+              placeholder="Search contact name or JID..."
+              value={chatSearch}
+              onChange={(e) => setChatSearch(e.target.value)}
+            />
+            <div className="chat-threads-list">
+              {contacts
+                .filter((c) => {
+                  const q = chatSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    c.jid.toLowerCase().includes(q) ||
+                    String(c.pushName || '').toLowerCase().includes(q)
+                  );
+                })
+                .map((c) => (
+                  <button
+                    key={c.jid}
+                    type="button"
+                    className={`chat-thread-item ${selectedChatJid === c.jid ? 'chat-thread-active' : ''}`}
+                    onClick={() => setSelectedChatJid(c.jid)}
+                  >
+                    <div className="chat-thread-top">
+                      <strong>{c.pushName || c.jid}</strong>
+                      <span className="muted">{c.messageCount}</span>
+                    </div>
+                    <div className="chat-thread-preview">
+                      {c.lastMessage || 'No messages yet'}
+                    </div>
+                    <div className="chat-thread-badges">
+                      {c.isVip && <span className="mini-pill mini-polite">VIP Polite</span>}
+                      {c.toneOverride === 'savage' && <span className="mini-pill mini-savage">Savage</span>}
+                      {c.lastModality === 'image' && <span className="mini-pill mini-media">Image</span>}
+                      {c.lastModality === 'audio' && <span className="mini-pill mini-media">Voice</span>}
+                      {c.paused && <span className="mini-pill mini-paused">Paused</span>}
+                    </div>
+                  </button>
+                ))}
+              {contacts.length === 0 && (
+                <p className="muted">No DM threads recorded yet for {tenantId}.</p>
+              )}
+            </div>
+          </div>
+
+          <div className="chat-detail-pane">
+            {!selectedChatJid ? (
+              <div className="stage-center">
+                <p className="muted">Select a contact on the left (or click View Chat) to inspect their conversation.</p>
+              </div>
+            ) : loadingThread && !selectedThread ? (
+              <div className="stage-center">
+                <div className="spinner" />
+                <p className="muted">Loading thread...</p>
+              </div>
+            ) : (
+              <>
+                <div className="chat-detail-header">
+                  <div>
+                    <strong>{selectedThread?.pushName || selectedChatJid}</strong>
+                    <div className="muted"><code>{selectedChatJid}</code></div>
+                  </div>
+                  <div className="btn-row">
+                    <select
+                      className="tone-select"
+                      value={selectedThread?.toneOverride || 'default'}
+                      onChange={(e) =>
+                        runAction('thread-tone', () => setContactTone(selectedChatJid, e.target.value))
+                      }
+                    >
+                      <option value="default">Auto Tone</option>
+                      <option value="polite">Polite (VIP)</option>
+                      <option value="savage">Savage (Friend)</option>
+                    </select>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => runAction('clear-thread', () => clearAiHistory(selectedChatJid))}
+                    >
+                      Clear Thread
+                    </button>
+                  </div>
+                </div>
+
+                <div className="chat-bubbles">
+                  {(selectedThread?.messages || []).length === 0 ? (
+                    <p className="muted">No saved messages in this thread.</p>
+                  ) : (
+                    selectedThread.messages.map((m, idx) => (
+                      <div
+                        key={idx}
+                        className={`bubble ${m.role === 'assistant' ? 'bubble-ai' : 'bubble-user'}`}
+                      >
+                        <div className="bubble-meta">
+                          <span>{m.role === 'assistant' ? 'Nemotron' : 'Sender'}</span>
+                          {m.modality && m.modality !== 'text' && (
+                            <span className="mini-pill mini-media">{m.modality}</span>
+                          )}
+                          {m.toneMode && m.toneMode !== 'normal' && (
+                            <span
+                              className={`mini-pill ${
+                                m.toneMode === 'polite'
+                                  ? 'mini-polite'
+                                  : m.toneMode === 'savage'
+                                  ? 'mini-savage'
+                                  : ''
+                              }`}
+                            >
+                              {m.toneMode}
+                            </span>
+                          )}
+                          {m.timestamp && (
+                            <span>{new Date(m.timestamp).toLocaleTimeString()}</span>
+                          )}
+                        </div>
+                        <div className="bubble-text">{m.content}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       </section>
 
       <section className="card logs-card">

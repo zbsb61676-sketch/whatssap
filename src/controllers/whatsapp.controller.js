@@ -142,6 +142,39 @@ export const createWhatsAppController = (service = defaultService) => ({
       return next(error);
     }
   },
+
+  setContactTone: (req, res, next) => {
+    try {
+      const { target, mode } = req.body ?? {};
+      const result = service.setContactTone(req.tenantId, target, mode);
+      return res.json({
+        status: true,
+        data: result,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  getChats: (req, res) => {
+    return res.json({
+      status: true,
+      data: service.getChatDashboard(req.tenantId),
+    });
+  },
+
+  getChatHistory: (req, res, next) => {
+    try {
+      const target = req.query?.jid;
+      const result = service.getChatHistory(req.tenantId, target);
+      return res.json({
+        status: true,
+        data: result,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  },
 });
 
 export const whatsappController = createWhatsAppController();

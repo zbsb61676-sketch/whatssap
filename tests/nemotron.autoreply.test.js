@@ -606,3 +606,132 @@ test('Incoming WhatsApp images and voice notes are analyzed via Vision/Omni mode
 
   await service.shutdown();
 });
+
+test('VIP Polite mode, per-contact tone overrides, chat viewer API, and stats work end-to-end', async (t) => {
+  const baseDir = createTempDir();
+  const capturedBodies = [];
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      capturedBodies.push(body);
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: body.model,
+            choices: [{ message: { content: 'Reply recorded.' } }],
+          };
+        },
+      };
+    },
+  });
+
+  nemotron.updateConfig('t_vip', {
+    enabled: true,
+    apiKey: 'nvapi-vip-key-5678',
+    vipContacts: ['98765 11111'],
+    skipQuietHours: true,
+  });
+
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    emitToTenant,
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      return {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage() {
+          return { key: { id: `m-${capturedBodies.length}` } };
+        },
+      };
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  const app = createApp({ service, authService: null, corsOrigin: true });
+  const server = http.createServer(app);
+  initSocket(server, true);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    await service.shutdown();
+    await closeSocket();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  await service.initializeSession('t_vip');
+  service.sessions.get('t_vip').status = 'CONNECTED';
+
+  // 1. VIP contact sending slang STILL gets forced Polite mode (never savage)
+  const vipRes = await service.handleIncomingMessage('t_vip', {
+    key: { id: 'vip-1', fromMe: false, remoteJid: '919876511111@s.whatsapp.net' },
+    pushName: 'Client Raj',
+    message: { conversation: 'wtf why is this delayed?' },
+  });
+  assert.equal(vipRes.toneMode, 'polite');
+  assert.ok(capturedBodies[0].messages[0].content.includes('VIP / Client Polite Mode'));
+  assert.equal(capturedBodies[0].messages.some((m) => m.content.includes('TONE OVERRIDE')), false);
+
+  // 2. Non-VIP friend with per-contact 'savage' override gets savage mode even on normal text
+  const toneRes = await fetch(`${baseUrl}/api/whatsapp/contacts/tone`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tenant-id': 't_vip' },
+    body: JSON.stringify({ target: '98765 22222', mode: 'savage' }),
+  });
+  assert.equal(toneRes.status, 200);
+
+  const friendRes = await service.handleIncomingMessage('t_vip', {
+    key: { id: 'fr-1', fromMe: false, remoteJid: '919876522222@s.whatsapp.net' },
+    pushName: 'Dost',
+    message: { conversation: 'Hi' },
+  });
+  assert.equal(friendRes.toneMode, 'savage');
+  assert.ok(capturedBodies[1].messages.some((m) => m.content.includes('TONE OVERRIDE')));
+
+  // Second message verifies history sent to OpenAI only contains { role, content }
+  await service.handleIncomingMessage('t_vip', {
+    key: { id: 'fr-2', fromMe: false, remoteJid: '919876522222@s.whatsapp.net' },
+    pushName: 'Dost',
+    message: { conversation: 'Tell me more' },
+  });
+  for (const msg of capturedBodies[2].messages) {
+    assert.deepEqual(Object.keys(msg).sort(), ['content', 'role']);
+  }
+
+  // 3. Chat Viewer & Stats endpoints return persisted stats and thread messages
+  const chatsRes = await fetch(`${baseUrl}/api/whatsapp/chats`, {
+    headers: { 'x-tenant-id': 't_vip' },
+  });
+  const chatsJson = await chatsRes.json();
+  assert.equal(chatsRes.status, 200);
+  assert.equal(chatsJson.data.stats.totalReplies, 3);
+  assert.equal(chatsJson.data.stats.politeReplies, 1);
+  assert.equal(chatsJson.data.stats.savageReplies, 2);
+  assert.equal(chatsJson.data.contacts.length, 2);
+
+  const threadRes = await fetch(
+    `${baseUrl}/api/whatsapp/chat-history?jid=${encodeURIComponent('919876511111@s.whatsapp.net')}`,
+    { headers: { 'x-tenant-id': 't_vip' } }
+  );
+  const threadJson = await threadRes.json();
+  assert.equal(threadRes.status, 200);
+  assert.equal(threadJson.data.isVip, true);
+  assert.equal(threadJson.data.messages.length, 2);
+  assert.equal(threadJson.data.messages[1].toneMode, 'polite');
+});

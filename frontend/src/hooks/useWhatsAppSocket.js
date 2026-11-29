@@ -15,6 +15,7 @@ const DEFAULT_SESSION = {
   pacing: null,
   ai: null,
   contacts: [],
+  stats: null,
 };
 
 const DEFAULT_AUTH = {
@@ -439,6 +440,23 @@ export function useWhatsAppSocket(tenantId) {
     [callApi]
   );
 
+  const setContactTone = useCallback(
+    async (target, mode) => {
+      const data = await callApi('/contacts/tone', { body: { target, mode } });
+      appendLog('POST /contacts/tone', `Set ${data.jid} tone -> ${data.mode}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const fetchChatHistory = useCallback(
+    async (jid) => {
+      const data = await callApi(`/chat-history?jid=${encodeURIComponent(jid)}`, { method: 'GET' });
+      return data;
+    },
+    [callApi]
+  );
+
   return {
     auth,
     session,
@@ -457,6 +475,8 @@ export function useWhatsAppSocket(tenantId) {
     clearAiHistory,
     pauseContact,
     resumeContact,
+    setContactTone,
+    fetchChatHistory,
     refreshStatus: fetchStatus,
     refreshTenants: fetchAllTenants,
   };
