@@ -62,6 +62,10 @@ export default function App() {
   const [aiReactionsEnabled, setAiReactionsEnabled] = useState(true);
   const [aiVoiceReplyMode, setAiVoiceReplyMode] = useState('match_voice');
   const [aiVoiceName, setAiVoiceName] = useState('en-IN-PrabhatNeural');
+  const [aiSelfCopilotEnabled, setAiSelfCopilotEnabled] = useState(true);
+  const [aiSlashCommandsEnabled, setAiSlashCommandsEnabled] = useState(true);
+  const [aiDocumentRepliesEnabled, setAiDocumentRepliesEnabled] = useState(true);
+  const [aiStickerRepliesEnabled, setAiStickerRepliesEnabled] = useState(true);
 
   // Per-contact & Human Takeover controls
   const [contactFilterMode, setContactFilterMode] = useState('all');
@@ -131,6 +135,10 @@ export default function App() {
     setAiReactionsEnabled(session.ai.reactionsEnabled !== false);
     setAiVoiceReplyMode(session.ai.voiceReplyMode || 'match_voice');
     setAiVoiceName(session.ai.voiceName || 'en-IN-PrabhatNeural');
+    setAiSelfCopilotEnabled(session.ai.selfCopilotEnabled !== false);
+    setAiSlashCommandsEnabled(session.ai.slashCommandsEnabled !== false);
+    setAiDocumentRepliesEnabled(session.ai.documentRepliesEnabled !== false);
+    setAiStickerRepliesEnabled(session.ai.stickerRepliesEnabled !== false);
     setContactFilterMode(session.ai.contactFilterMode || 'all');
     setWhitelistText((session.ai.whitelistContacts || []).join('\n'));
     setBlacklistText((session.ai.blacklistContacts || []).join('\n'));
@@ -247,6 +255,10 @@ export default function App() {
     reactionsEnabled: aiReactionsEnabled,
     voiceReplyMode: aiVoiceReplyMode,
     voiceName: aiVoiceName,
+    selfCopilotEnabled: aiSelfCopilotEnabled,
+    slashCommandsEnabled: aiSlashCommandsEnabled,
+    documentRepliesEnabled: aiDocumentRepliesEnabled,
+    stickerRepliesEnabled: aiStickerRepliesEnabled,
     contactFilterMode,
     whitelistContacts: whitelistText,
     blacklistContacts: blacklistText,
@@ -808,6 +820,42 @@ export default function App() {
               />
               <span>Smart Emoji Reactions (react with 🙏 😂 🔥 💀 👀 🎧 when replying)</span>
             </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiDocumentRepliesEnabled}
+                onChange={(e) => setAiDocumentRepliesEnabled(e.target.checked)}
+              />
+              <span>PDF &amp; Document Reader (summarize &amp; answer questions from .pdf / .txt / .csv)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiStickerRepliesEnabled}
+                onChange={(e) => setAiStickerRepliesEnabled(e.target.checked)}
+              />
+              <span>Sticker Meme Vision (see incoming WhatsApp stickers &amp; react)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiSelfCopilotEnabled}
+                onChange={(e) => setAiSelfCopilotEnabled(e.target.checked)}
+              />
+              <span>"Message Yourself" AI Copilot (use your WhatsApp self-chat as private AI assistant)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiSlashCommandsEnabled}
+                onChange={(e) => setAiSlashCommandsEnabled(e.target.checked)}
+              />
+              <span>Slash Commands (/help, /voice, /roast, /tldr, /translate, /ask)</span>
+            </label>
           </div>
 
           <div className="ai-grid">
@@ -1267,6 +1315,12 @@ export default function App() {
               {session.stats?.savageReplies ?? 0} / {session.stats?.politeReplies ?? 0}
             </strong>
           </div>
+          <div className="stat-tile">
+            <span className="stat-label">PDFs / Stickers</span>
+            <strong className="stat-value">
+              {session.stats?.documentReplies ?? 0} / {session.stats?.stickerReplies ?? 0}
+            </strong>
+          </div>
         </div>
 
         <div className="chat-viewer-grid">
@@ -1306,6 +1360,8 @@ export default function App() {
                       {c.toneOverride === 'savage' && <span className="mini-pill mini-savage">Savage</span>}
                       {c.lastModality === 'image' && <span className="mini-pill mini-media">Image</span>}
                       {c.lastModality === 'audio' && <span className="mini-pill mini-media">Voice</span>}
+                      {c.lastModality === 'document' && <span className="mini-pill mini-media">PDF/Doc</span>}
+                      {c.lastModality === 'sticker' && <span className="mini-pill mini-media">Sticker</span>}
                       {c.paused && <span className="mini-pill mini-paused">Paused</span>}
                     </div>
                   </button>

@@ -19,6 +19,7 @@ import {
   extractIncomingMediaInfo,
   extractIncomingMessageText,
   extractPhoneFromJid,
+  extractQuotedMessageText,
   formatPairingCode,
   getSessionPath,
   getSessionsRoot,
@@ -30,8 +31,15 @@ import {
   toWhatsAppChatId,
   ValidationError,
 } from './whatsapp.helpers.js';
+import { documentService } from './document.service.js';
 import { MessagePacer } from './message.pacer.js';
-import { NemotronService, nemotronService, pickReactionEmoji } from './nemotron.service.js';
+import {
+  NemotronService,
+  nemotronService,
+  parseSlashCommand,
+  pickReactionEmoji,
+  SLASH_HELP_TEXT,
+} from './nemotron.service.js';
 import { sessionSyncStore } from './session.sync.js';
 import { ttsService } from './tts.service.js';
 
@@ -96,6 +104,7 @@ export class WhatsAppService {
     this.inflightBotTargets = new Map();
     this.incomingBatches = new Map();
     this.tts = options.tts ?? ttsService;
+    this.documentService = options.documentService ?? documentService;
     this.onStateMutated =
       options.onStateMutated ??
       (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
@@ -846,12 +855,25 @@ export class WhatsAppService {
     }
   }
 
+  isSelfChatTarget(tenantId, remoteJid, altJid = null) {
+    const session = this.sessions.get(tenantId);
+    const ownCandidates = [session?.sock?.user?.id, session?.sock?.user?.lid]
+      .filter(Boolean)
+      .map((id) => stripDeviceFromJid(id));
+    if (ownCandidates.length === 0) return false;
+    const targets = [remoteJid, altJid]
+      .filter(Boolean)
+      .map((id) => stripDeviceFromJid(id));
+    return targets.some((t) => ownCandidates.includes(t));
+  }
+
   /**
    * Handle incoming live WhatsApp messages:
-   * - Detects manual `fromMe` phone replies for human-takeover auto-pause
+   * - Routes owner "Message Yourself" self-chats to AI Copilot (never auto-pausing)
+   * - Detects manual `fromMe` phone replies to friends/clients for human-takeover auto-pause
    * - Strictly blocks all group/broadcast/channel messages
-   * - Evaluates whitelist/blacklist, keyword filters, and active takeover pauses
-   * - Optionally buffers rapid message bursts (debounceMs) and sends paced text/voice replies + reactions
+   * - Supports slash commands (/help, /voice, /roast, /tldr, /translate, /ask), PDF/doc text, stickers,
+   *   batch debouncing, reactions, and voice note replies
    */
   async handleIncomingMessage(tenantId, msg) {
     const cleanTenantId = sanitizeTenantId(tenantId);
@@ -862,8 +884,9 @@ export class WhatsAppService {
     if (!remoteJid) return null;
 
     const msgId = msg.key?.id;
+    let isSelfChat = false;
 
-    // Handle outbound `fromMe` echoes: ignore our own bot replies, pause AI if owner replied manually
+    // Handle outbound `fromMe` echoes: ignore our own bot replies, route self-chat to Copilot, or pause takeover
     if (msg.key?.fromMe) {
       if (msgId && this.botSentMessageIds.has(msgId)) return null;
       const canonical = stripDeviceFromJid(remoteJid);
@@ -871,22 +894,32 @@ export class WhatsAppService {
       if (inflightAt && Date.now() - inflightAt < 5000) return null;
 
       if (isDirectChatJid(remoteJid) && !msg.key?.participant) {
-        const aiConfig = this.nemotron.getConfig(cleanTenantId);
-        if (aiConfig.humanTakeoverEnabled !== false) {
-          this.clearPendingBatch(cleanTenantId, canonical, 'phone_reply');
-          const pauseEntry = this.nemotron.pauseContact(cleanTenantId, remoteJid, {
-            reason: 'phone_reply',
-            label: msg.pushName || canonical,
-          });
-          this.emitToTenant(cleanTenantId, 'whatsapp:contact_paused', {
-            tenantId: cleanTenantId,
-            ...pauseEntry,
-          });
-          this.emitStatus(cleanTenantId);
-          return { paused: true, reason: 'phone_reply', remoteJid: canonical };
+        if (this.isSelfChatTarget(cleanTenantId, remoteJid, altJid)) {
+          const aiConfig = this.nemotron.getConfig(cleanTenantId);
+          if (aiConfig.selfCopilotEnabled === false) {
+            return { skipped: true, reason: 'self_copilot_disabled', remoteJid: canonical };
+          }
+          isSelfChat = true;
+        } else {
+          const aiConfig = this.nemotron.getConfig(cleanTenantId);
+          if (aiConfig.humanTakeoverEnabled !== false) {
+            this.clearPendingBatch(cleanTenantId, canonical, 'phone_reply');
+            const pauseEntry = this.nemotron.pauseContact(cleanTenantId, remoteJid, {
+              reason: 'phone_reply',
+              label: msg.pushName || canonical,
+            });
+            this.emitToTenant(cleanTenantId, 'whatsapp:contact_paused', {
+              tenantId: cleanTenantId,
+              ...pauseEntry,
+            });
+            this.emitStatus(cleanTenantId);
+            return { paused: true, reason: 'phone_reply', remoteJid: canonical };
+          }
+          return null;
         }
+      } else {
+        return null;
       }
-      return null;
     }
 
     if (msgId) {
@@ -915,62 +948,94 @@ export class WhatsAppService {
     }
 
     const incomingText = extractIncomingMessageText(msg.message);
+    const quotedText = extractQuotedMessageText(msg.message);
     const mediaInfo = extractIncomingMediaInfo(msg.message);
     if (!incomingText && !mediaInfo) return null;
 
-    const previewText =
-      incomingText ||
-      (mediaInfo?.kind === 'audio'
-        ? `[Voice note${mediaInfo.seconds ? ` ${mediaInfo.seconds}s` : ''}]`
-        : '[Image]');
+    const previewLabelMap = {
+      audio: `[Voice note${mediaInfo?.seconds ? ` ${mediaInfo.seconds}s` : ''}]`,
+      sticker: '[Sticker]',
+      document: `[File: ${mediaInfo?.fileName || 'document'}]`,
+      image: '[Image]',
+    };
+    const previewText = incomingText || previewLabelMap[mediaInfo?.kind] || '[Media]';
 
     this.emitToTenant(cleanTenantId, 'whatsapp:incoming', {
       tenantId: cleanTenantId,
       remoteJid,
-      pushName: msg.pushName || null,
+      pushName: msg.pushName || (isSelfChat ? 'Self Copilot' : null),
       text: previewText,
       mediaKind: mediaInfo?.kind || null,
+      isSelfChat,
       timestamp: this.formatTimestamp(),
     });
 
     const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
-    if (!aiPublic.enabled || !aiPublic.hasApiKey) {
-      return {
-        skipped: true,
-        reason: aiPublic.enabled ? 'missing_api_key' : 'disabled',
-        remoteJid,
-      };
+    const slashCmd = aiPublic.slashCommandsEnabled ? parseSlashCommand(incomingText) : null;
+    const isZeroKeyCommand = slashCmd && (slashCmd.name === 'help' || slashCmd.name === 'voice');
+
+    if (!isSelfChat && !aiPublic.enabled) {
+      return { skipped: true, reason: 'disabled', remoteJid };
+    }
+    if (!aiPublic.hasApiKey && !isZeroKeyCommand) {
+      return { skipped: true, reason: 'missing_api_key', remoteJid };
     }
 
-    if (!incomingText && mediaInfo && !aiPublic.mediaRepliesEnabled) {
-      return {
-        skipped: true,
-        reason: 'media_replies_disabled',
-        remoteJid,
-      };
+    if (mediaInfo && !incomingText) {
+      if (mediaInfo.kind === 'document' && !aiPublic.documentRepliesEnabled) {
+        return { skipped: true, reason: 'document_replies_disabled', remoteJid };
+      }
+      if (mediaInfo.kind === 'sticker' && !aiPublic.stickerRepliesEnabled) {
+        return { skipped: true, reason: 'sticker_replies_disabled', remoteJid };
+      }
+      if ((mediaInfo.kind === 'image' || mediaInfo.kind === 'audio') && !aiPublic.mediaRepliesEnabled) {
+        return { skipped: true, reason: 'media_replies_disabled', remoteJid };
+      }
     }
 
-    const debounceMs = Math.max(0, Number(aiPublic.debounceMs ?? 0));
-    const prePolicy = this.nemotron.evaluateIncomingPolicy(
-      cleanTenantId,
-      remoteJid,
-      altJid,
-      incomingText,
-      { skipKeywordTrigger: debounceMs > 0 }
-    );
-    if (!prePolicy.allowed) {
-      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
-        tenantId: cleanTenantId,
+    const debounceMs = slashCmd || isSelfChat ? 0 : Math.max(0, Number(aiPublic.debounceMs ?? 0));
+
+    if (!isSelfChat) {
+      const prePolicy = this.nemotron.evaluateIncomingPolicy(
+        cleanTenantId,
         remoteJid,
-        reason: prePolicy.reason,
-        detail: prePolicy.detail || null,
-        timestamp: this.formatTimestamp(),
+        altJid,
+        incomingText,
+        { skipKeywordTrigger: debounceMs > 0 }
+      );
+      if (!prePolicy.allowed) {
+        this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+          tenantId: cleanTenantId,
+          remoteJid,
+          reason: prePolicy.reason,
+          detail: prePolicy.detail || null,
+          timestamp: this.formatTimestamp(),
+        });
+        return { skipped: true, reason: prePolicy.reason, remoteJid };
+      }
+    }
+
+    // Fast path for non-LLM slash commands (/help and /voice)
+    if (slashCmd?.name === 'help' || slashCmd?.name === 'voice') {
+      return this.executeDirectSlashCommand(cleanTenantId, {
+        msg,
+        remoteJid,
+        slashCmd,
+        quotedText,
+        previewText,
+        isSelfChat,
+        aiPublic,
       });
-      return { skipped: true, reason: prePolicy.reason, remoteJid };
     }
 
     let mediaPayload = null;
-    if (mediaInfo && aiPublic.mediaRepliesEnabled) {
+    const wantsMediaDownload =
+      mediaInfo &&
+      ((mediaInfo.kind === 'document' && aiPublic.documentRepliesEnabled) ||
+        (mediaInfo.kind === 'sticker' && aiPublic.stickerRepliesEnabled) ||
+        ((mediaInfo.kind === 'image' || mediaInfo.kind === 'audio') && aiPublic.mediaRepliesEnabled));
+
+    if (wantsMediaDownload) {
       if (mediaInfo.fileLength > aiPublic.maxMediaBytes) {
         this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
           tenantId: cleanTenantId,
@@ -1003,7 +1068,19 @@ export class WhatsAppService {
             });
             return { skipped: true, reason: 'media_too_large', remoteJid };
           }
-          mediaPayload = { ...mediaInfo, buffer };
+          if (mediaInfo.kind === 'document') {
+            const docRes = await this.documentService.extractDocumentText(buffer, mediaInfo);
+            mediaPayload = { ...mediaInfo, buffer, ...docRes };
+          } else if (mediaInfo.kind === 'sticker') {
+            const normalized = await this.documentService.normalizeStickerForVision(buffer);
+            mediaPayload = {
+              ...mediaInfo,
+              buffer: normalized?.buffer ?? buffer,
+              mimetype: normalized?.mimetype ?? mediaInfo.mimetype,
+            };
+          } else {
+            mediaPayload = { ...mediaInfo, buffer };
+          }
         }
       } catch (error) {
         this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_error', {
@@ -1020,14 +1097,20 @@ export class WhatsAppService {
       return { skipped: true, reason: 'empty_media', remoteJid };
     }
 
+    const commandText = slashCmd
+      ? slashCmd.arg || quotedText || incomingText
+      : incomingText;
+
     const item = {
       msg,
       remoteJid,
       altJid,
       pushName: msg.pushName || null,
-      incomingText,
+      incomingText: commandText,
       previewText,
       mediaPayload,
+      command: slashCmd,
+      isSelfChat,
     };
 
     if (debounceMs <= 0) {
@@ -1075,6 +1158,112 @@ export class WhatsAppService {
     });
   }
 
+  async dispatchWhatsAppReply(cleanTenantId, { safeJid, targetKey, reactionEmoji, voiceAudio, replyText, skipQuietHours }) {
+    const canonical = stripDeviceFromJid(safeJid);
+    await this.pacer.scheduleSend(
+      cleanTenantId,
+      async () => {
+        const currentSession = this.sessions.get(cleanTenantId);
+        if (!currentSession || currentSession.status !== SESSION_STATUS.CONNECTED || !currentSession.sock) {
+          throw new ValidationError('WhatsApp disconnected before auto-reply could be sent', 409);
+        }
+        this.inflightBotTargets.set(`${cleanTenantId}:${canonical}`, Date.now());
+        try {
+          if (reactionEmoji && targetKey) {
+            const reactSent = await currentSession.sock
+              .sendMessage(safeJid, { react: { text: reactionEmoji, key: targetKey } })
+              .catch(() => null);
+            this.trackBotSentId(reactSent?.key?.id);
+          }
+
+          const presence = voiceAudio?.buffer ? 'recording' : 'composing';
+          await currentSession.sock.sendPresenceUpdate?.(presence, safeJid).catch(() => {});
+
+          let sent;
+          if (voiceAudio?.buffer) {
+            sent = await currentSession.sock.sendMessage(safeJid, {
+              audio: voiceAudio.buffer,
+              mimetype: voiceAudio.mimetype || 'audio/ogg; codecs=opus',
+              ptt: voiceAudio.ptt !== false,
+            });
+          } else {
+            sent = await currentSession.sock.sendMessage(safeJid, { text: replyText });
+          }
+
+          this.trackBotSentId(sent?.key?.id);
+          await currentSession.sock.sendPresenceUpdate?.('paused', safeJid).catch(() => {});
+        } finally {
+          this.inflightBotTargets.delete(`${cleanTenantId}:${canonical}`);
+        }
+      },
+      { skipQuietHours }
+    );
+  }
+
+  async executeDirectSlashCommand(cleanTenantId, { msg, remoteJid, slashCmd, quotedText, previewText, isSelfChat, aiPublic }) {
+    try {
+      const safeJid = assertDirectChatJid(remoteJid);
+      let replyText = SLASH_HELP_TEXT;
+      let voiceAudio = null;
+
+      if (slashCmd.name === 'voice') {
+        const spokenInput = slashCmd.arg || quotedText;
+        if (!spokenInput) {
+          replyText = 'Send */voice* followed by the message to speak (or swipe-reply to a message with /voice).';
+        } else {
+          replyText = spokenInput;
+          if (this.tts) {
+            voiceAudio = await this.tts
+              .synthesizeVoiceNote(spokenInput, { voice: aiPublic.voiceName })
+              .catch(() => null);
+          }
+        }
+      }
+
+      const replyFormat = voiceAudio?.buffer
+        ? voiceAudio.ptt
+          ? 'voice_note'
+          : 'audio'
+        : 'text';
+
+      await this.dispatchWhatsAppReply(cleanTenantId, {
+        safeJid,
+        targetKey: msg?.key,
+        reactionEmoji: null,
+        voiceAudio,
+        replyText,
+        skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
+      });
+
+      const payload = {
+        tenantId: cleanTenantId,
+        to: safeJid,
+        incomingText: previewText,
+        replyText,
+        model: `command:/${slashCmd.name}`,
+        toneMode: isSelfChat ? 'copilot' : 'normal',
+        modality: slashCmd.name === 'voice' ? 'command_voice' : 'command_help',
+        replyFormat,
+        reactionEmoji: null,
+        batchedCount: 1,
+        isSelfChat,
+        timestamp: this.formatTimestamp(),
+        pacing: this.pacer.getTenantStats(cleanTenantId),
+      };
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', payload);
+      this.emitStatus(cleanTenantId);
+      return { replied: true, ...payload };
+    } catch (error) {
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_error', {
+        tenantId: cleanTenantId,
+        remoteJid,
+        error: error?.message || 'Slash command failed',
+        timestamp: this.formatTimestamp(),
+      });
+      return { replied: false, error: error?.message };
+    }
+  }
+
   async processIncomingBatch(cleanTenantId, entries) {
     if (!Array.isArray(entries) || entries.length === 0) return null;
 
@@ -1082,35 +1271,39 @@ export class WhatsAppService {
     const remoteJid = latest.remoteJid;
     const altJid = latest.altJid || entries.find((e) => e.altJid)?.altJid || null;
     const pushName = latest.pushName || entries.find((e) => e.pushName)?.pushName || null;
+    const isSelfChat = entries.some((e) => e.isSelfChat);
+    const command = latest.command || null;
     const combinedText = entries.map((e) => e.incomingText).filter(Boolean).join('\n');
     const previewText =
       combinedText || entries.map((e) => e.previewText).filter(Boolean).join('\n');
     const mediaPayload = [...entries].reverse().find((e) => e.mediaPayload)?.mediaPayload || null;
 
     const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
-    if (!aiPublic.enabled || !aiPublic.hasApiKey) {
+    if ((!isSelfChat && !aiPublic.enabled) || !aiPublic.hasApiKey) {
       return {
         skipped: true,
-        reason: aiPublic.enabled ? 'missing_api_key' : 'disabled',
+        reason: aiPublic.hasApiKey ? 'disabled' : 'missing_api_key',
         remoteJid,
       };
     }
 
-    const policy = this.nemotron.evaluateIncomingPolicy(
-      cleanTenantId,
-      remoteJid,
-      altJid,
-      combinedText
-    );
-    if (!policy.allowed) {
-      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
-        tenantId: cleanTenantId,
+    if (!isSelfChat) {
+      const policy = this.nemotron.evaluateIncomingPolicy(
+        cleanTenantId,
         remoteJid,
-        reason: policy.reason,
-        detail: policy.detail || null,
-        timestamp: this.formatTimestamp(),
-      });
-      return { skipped: true, reason: policy.reason, remoteJid };
+        altJid,
+        combinedText
+      );
+      if (!policy.allowed) {
+        this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+          tenantId: cleanTenantId,
+          remoteJid,
+          reason: policy.reason,
+          detail: policy.detail || null,
+          timestamp: this.formatTimestamp(),
+        });
+        return { skipped: true, reason: policy.reason, remoteJid };
+      }
     }
 
     try {
@@ -1118,19 +1311,21 @@ export class WhatsAppService {
         pushName,
         altJid,
         media: mediaPayload,
+        command,
+        isSelfChat,
       });
 
       const safeJid = assertDirectChatJid(remoteJid);
-      const canonical = stripDeviceFromJid(safeJid);
 
-      const reactionEmoji = aiPublic.reactionsEnabled
-        ? pickReactionEmoji({
-            text: combinedText,
-            toneMode: aiResult.toneMode,
-            modality: aiResult.modality,
-            isVip: aiResult.isVip,
-          })
-        : null;
+      const reactionEmoji =
+        aiPublic.reactionsEnabled && !isSelfChat && !command
+          ? pickReactionEmoji({
+              text: combinedText,
+              toneMode: aiResult.toneMode,
+              modality: aiResult.modality,
+              isVip: aiResult.isVip,
+            })
+          : null;
 
       const wantsVoiceReply =
         aiPublic.voiceReplyMode === 'always' ||
@@ -1153,44 +1348,14 @@ export class WhatsAppService {
           : 'audio'
         : 'text';
 
-      await this.pacer.scheduleSend(
-        cleanTenantId,
-        async () => {
-          const currentSession = this.sessions.get(cleanTenantId);
-          if (!currentSession || currentSession.status !== SESSION_STATUS.CONNECTED || !currentSession.sock) {
-            throw new ValidationError('WhatsApp disconnected before auto-reply could be sent', 409);
-          }
-          this.inflightBotTargets.set(`${cleanTenantId}:${canonical}`, Date.now());
-          try {
-            if (reactionEmoji && latest.msg?.key) {
-              const reactSent = await currentSession.sock
-                .sendMessage(safeJid, { react: { text: reactionEmoji, key: latest.msg.key } })
-                .catch(() => null);
-              this.trackBotSentId(reactSent?.key?.id);
-            }
-
-            const presence = voiceAudio?.buffer ? 'recording' : 'composing';
-            await currentSession.sock.sendPresenceUpdate?.(presence, safeJid).catch(() => {});
-
-            let sent;
-            if (voiceAudio?.buffer) {
-              sent = await currentSession.sock.sendMessage(safeJid, {
-                audio: voiceAudio.buffer,
-                mimetype: voiceAudio.mimetype || 'audio/ogg; codecs=opus',
-                ptt: voiceAudio.ptt !== false,
-              });
-            } else {
-              sent = await currentSession.sock.sendMessage(safeJid, { text: aiResult.replyText });
-            }
-
-            this.trackBotSentId(sent?.key?.id);
-            await currentSession.sock.sendPresenceUpdate?.('paused', safeJid).catch(() => {});
-          } finally {
-            this.inflightBotTargets.delete(`${cleanTenantId}:${canonical}`);
-          }
-        },
-        { skipQuietHours: aiPublic.skipQuietHours }
-      );
+      await this.dispatchWhatsAppReply(cleanTenantId, {
+        safeJid,
+        targetKey: latest.msg?.key,
+        reactionEmoji,
+        voiceAudio,
+        replyText: aiResult.replyText,
+        skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
+      });
 
       this.nemotron.recordReplyDelivery(cleanTenantId, safeJid, {
         voiceOut: Boolean(voiceAudio?.buffer),
@@ -1208,6 +1373,7 @@ export class WhatsAppService {
         replyFormat,
         reactionEmoji,
         batchedCount: entries.length,
+        isSelfChat,
         timestamp: this.formatTimestamp(),
         pacing: this.pacer.getTenantStats(cleanTenantId),
       };

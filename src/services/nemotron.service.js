@@ -70,6 +70,7 @@ export const pickReactionEmoji = ({ text = '', toneMode = 'normal', modality = '
     if (THANKS_PATTERN.test(value)) return '🙏';
     if (modality === 'audio') return '🎧';
     if (modality === 'image') return '👀';
+    if (modality === 'document') return '📄';
     return '👍';
   }
 
@@ -81,10 +82,62 @@ export const pickReactionEmoji = ({ text = '', toneMode = 'normal', modality = '
   if (LAUGH_PATTERN.test(value)) return '😂';
   if (modality === 'image') return '👀';
   if (modality === 'audio') return '🎧';
+  if (modality === 'document') return '📄';
+  if (modality === 'sticker') return '😂';
   if (toneMode === 'casual') return '🔥';
 
   return value.endsWith('?') ? null : '👍';
 };
+
+/**
+ * Parse WhatsApp AI slash commands (`/voice`, `/roast`, `/tldr`, `/translate`, `/ask`, `/help`).
+ */
+export const parseSlashCommand = (rawText) => {
+  const trimmed = String(rawText ?? '').trim();
+  const match = trimmed.match(/^\/([a-zA-Z]+)(?:\s+([\s\S]*))?$/);
+  if (!match) return null;
+
+  const rawCmd = match[1].toLowerCase();
+  const arg = String(match[2] ?? '').trim();
+
+  if (rawCmd === 'help' || rawCmd === 'ai' || rawCmd === 'commands') {
+    return { name: 'help', arg };
+  }
+  if (rawCmd === 'voice' || rawCmd === 'speak' || rawCmd === 'say') {
+    return { name: 'voice', arg };
+  }
+  if (rawCmd === 'roast' || rawCmd === 'burn') {
+    return { name: 'roast', arg };
+  }
+  if (rawCmd === 'tldr' || rawCmd === 'sum' || rawCmd === 'summarize') {
+    return { name: 'tldr', arg };
+  }
+  if (rawCmd === 'translate' || rawCmd === 'tr') {
+    const parts = arg.split(/\s+/);
+    const firstWord = parts[0] || '';
+    const hasExplicitLang = parts.length >= 2 && /^[a-zA-Z-]{2,20}$/.test(firstWord);
+    return {
+      name: 'translate',
+      targetLang: hasExplicitLang ? firstWord : 'English',
+      arg: hasExplicitLang ? arg.slice(firstWord.length).trim() : arg,
+    };
+  }
+  if (rawCmd === 'ask' || rawCmd === 'chat') {
+    return { name: 'ask', arg };
+  }
+
+  return null;
+};
+
+export const SLASH_HELP_TEXT = [
+  '🤖 *Nemotron AI Slash Commands*',
+  '• */voice* <text> — Convert text into an AI voice note',
+  '• */roast* <topic/msg> — Generate a savage 2-line comeback',
+  '• */tldr* <text or reply> — Crisp 3-bullet summary',
+  '• */translate* <lang> <text> — Natural translation (e.g. /translate hindi ...)',
+  '• */ask* <question> — Direct answer from Nemotron 3 Ultra',
+  '• Send any *PDF / .txt / photo / voice note / sticker* and AI will read & reply!',
+].join('\n');
 
 /**
  * Remove chain-of-thought `<think>...</think>` blocks if a model emits reasoning inline.
@@ -193,6 +246,10 @@ export class NemotronService {
       reactionsEnabled: process.env.NEMOTRON_REACTIONS_ENABLED !== 'false',
       voiceReplyMode: 'match_voice', // 'off' | 'match_voice' | 'always'
       voiceName: (process.env.NEMOTRON_VOICE_NAME || DEFAULT_TTS_VOICE).trim(),
+      selfCopilotEnabled: process.env.NEMOTRON_SELF_COPILOT !== 'false',
+      slashCommandsEnabled: process.env.NEMOTRON_SLASH_COMMANDS !== 'false',
+      documentRepliesEnabled: process.env.NEMOTRON_DOCUMENT_REPLIES !== 'false',
+      stickerRepliesEnabled: process.env.NEMOTRON_STICKER_REPLIES !== 'false',
       temperature: Number(process.env.NEMOTRON_TEMPERATURE ?? 0.7),
       maxTokens: Number(process.env.NEMOTRON_MAX_TOKENS ?? 1024),
       skipQuietHours: process.env.NEMOTRON_SKIP_QUIET_HOURS === 'true',
@@ -268,6 +325,10 @@ export class NemotronService {
           ? config.voiceReplyMode
           : 'match_voice',
       voiceName: resolveVoiceName(config.voiceName),
+      selfCopilotEnabled: config.selfCopilotEnabled !== false,
+      slashCommandsEnabled: config.slashCommandsEnabled !== false,
+      documentRepliesEnabled: config.documentRepliesEnabled !== false,
+      stickerRepliesEnabled: config.stickerRepliesEnabled !== false,
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       skipQuietHours: Boolean(config.skipQuietHours),
@@ -441,6 +502,22 @@ export class NemotronService {
           : current.reactionsEnabled !== false,
       voiceReplyMode,
       voiceName,
+      selfCopilotEnabled:
+        updates.selfCopilotEnabled !== undefined
+          ? Boolean(updates.selfCopilotEnabled)
+          : current.selfCopilotEnabled !== false,
+      slashCommandsEnabled:
+        updates.slashCommandsEnabled !== undefined
+          ? Boolean(updates.slashCommandsEnabled)
+          : current.slashCommandsEnabled !== false,
+      documentRepliesEnabled:
+        updates.documentRepliesEnabled !== undefined
+          ? Boolean(updates.documentRepliesEnabled)
+          : current.documentRepliesEnabled !== false,
+      stickerRepliesEnabled:
+        updates.stickerRepliesEnabled !== undefined
+          ? Boolean(updates.stickerRepliesEnabled)
+          : current.stickerRepliesEnabled !== false,
       temperature,
       maxTokens,
       skipQuietHours:
@@ -461,6 +538,8 @@ export class NemotronService {
       textReplies: 0,
       imageReplies: 0,
       audioReplies: 0,
+      documentReplies: 0,
+      stickerReplies: 0,
       voiceOutReplies: 0,
       savageReplies: 0,
       politeReplies: 0,
@@ -895,15 +974,25 @@ export class NemotronService {
     const canonicalSender = stripDeviceFromJid(senderJid);
     const entry = historyMap.get(canonicalSender) ?? { messages: [], pushName: null, updatedAt: null };
     const senderPrefix = meta.pushName ? `[Sender: ${meta.pushName}] ` : '';
-    const media = meta.media && Buffer.isBuffer(meta.media.buffer) ? meta.media : null;
+    const media =
+      meta.media &&
+      (Buffer.isBuffer(meta.media.buffer) ||
+        typeof meta.media.extractedText === 'string' ||
+        typeof meta.media.text === 'string')
+        ? meta.media
+        : null;
+    const command = meta.command || null;
+    const isSelfChat = Boolean(meta.isSelfChat);
 
     const { preference, isVip } = this.resolveContactTonePreference(config, canonicalSender, meta.altJid);
     let effectiveTone = 'normal';
-    if (preference === 'polite') {
+    if (command?.name === 'roast' && (!isVip || isSelfChat)) {
+      effectiveTone = 'savage';
+    } else if (preference === 'polite' && !isSelfChat) {
       effectiveTone = 'polite';
     } else if (preference === 'savage') {
       effectiveTone = 'savage';
-    } else if (config.adaptiveTone !== false) {
+    } else if (!isSelfChat && config.adaptiveTone !== false) {
       effectiveTone = detectMessageVibe(userText);
     }
 
@@ -914,11 +1003,17 @@ export class NemotronService {
     }));
 
     const messages = [
-      { role: 'system', content: this.buildSystemPrompt(config, preference) },
+      { role: 'system', content: this.buildSystemPrompt(config, isSelfChat ? 'default' : preference) },
       ...cleanHistoryMessages,
     ];
 
-    if (effectiveTone === 'polite') {
+    if (isSelfChat && command?.name !== 'roast') {
+      messages.push({
+        role: 'system',
+        content:
+          '[SELF-CHAT AI COPILOT: This is the owner messaging their private WhatsApp self-chat. Be crisp, accurate, genuinely helpful, and skip small talk.]',
+      });
+    } else if (effectiveTone === 'polite') {
       messages.push({
         role: 'system',
         content: '[VIP / CLIENT MODE: Respond warmly, politely, and professionally.]',
@@ -934,6 +1029,23 @@ export class NemotronService {
         role: 'system',
         content:
           '[TONE HINT: The sender is texting casually. Match their relaxed, conversational WhatsApp vibe briefly.]',
+      });
+    }
+
+    if (command?.name === 'tldr') {
+      messages.push({
+        role: 'system',
+        content: '[COMMAND /tldr: Summarize the text or document cleanly into 3 concise bullet points focusing on key takeaways.]',
+      });
+    } else if (command?.name === 'translate') {
+      messages.push({
+        role: 'system',
+        content: `[COMMAND /translate: Translate the user's text naturally into ${command.targetLang || 'English'}. Return only the clean translation unless clarification is critical.]`,
+      });
+    } else if (command?.name === 'roast') {
+      messages.push({
+        role: 'system',
+        content: '[COMMAND /roast: Deliver a hilarious, razor-sharp 2-line playful roast (no threats or slurs).]',
       });
     }
 
@@ -958,12 +1070,51 @@ export class NemotronService {
       historyUserSummary = userText
         ? `${senderPrefix}[Sent an image] ${userText}`
         : `${senderPrefix}[Sent an image]`;
+    } else if (media && media.kind === 'sticker') {
+      modelOverride = config.visionModel || NEMOTRON_DEFAULT_VISION_MODEL;
+      const dataUrl = `data:${media.mimetype || 'image/png'};base64,${media.buffer.toString('base64')}`;
+      const stickerDetail = [
+        media.isAnimated ? 'animated sticker (first frame shown)' : 'WhatsApp sticker',
+        media.accessibilityLabel ? `label: "${media.accessibilityLabel}"` : null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const promptText = userText
+        ? `${senderPrefix}The sender sent a ${stickerDetail} along with: "${userText}". React playfully and accurately to the sticker expression/meme and text.`
+        : `${senderPrefix}The sender sent a ${stickerDetail} on WhatsApp. Read the meme/expression/text on the sticker carefully and respond naturally in matching energy.`;
+
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: promptText },
+          { type: 'image_url', image_url: { url: dataUrl } },
+        ],
+      });
+      historyUserSummary = userText
+        ? `${senderPrefix}[Sent a sticker] ${userText}`
+        : `${senderPrefix}[Sent a sticker]`;
+    } else if (media && media.kind === 'document') {
+      const fileLabel = media.fileName || 'document.pdf';
+      const pageLabel = media.totalPages > 1 ? `, ${media.totalPages} pages` : '';
+      const extractedText = String(media.extractedText ?? media.text ?? '').trim();
+      const docInstruction = userText
+        ? `${senderPrefix}The sender shared "${fileLabel}" (${pageLabel || '1 page'}) with message: "${userText}". Answer based directly on the document contents below.`
+        : `${senderPrefix}The sender shared "${fileLabel}" (${pageLabel || '1 page'}). Give a concise, helpful summary and mention key details from the document.`;
+
+      const fullPrompt = extractedText
+        ? `${docInstruction}\n\n--- Document Content ---\n${extractedText}`
+        : `${senderPrefix}The sender shared "${fileLabel}", but no extractable text layer was found (it may be scanned or image-only). Let them know briefly and offer to inspect a screenshot/photo instead.`;
+
+      messages.push({ role: 'user', content: fullPrompt });
+      historyUserSummary = userText
+        ? `${senderPrefix}[Sent file: ${fileLabel}] ${userText}`
+        : `${senderPrefix}[Sent file: ${fileLabel}]`;
     } else if (media && media.kind === 'audio') {
       modelOverride = config.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL;
       const dataUrl = `data:${media.mimetype || 'audio/ogg'};base64,${media.buffer.toString('base64')}`;
       const durationLabel = media.seconds ? ` (${media.seconds}s)` : '';
       const audioPrompt =
-        preference === 'polite'
+        preference === 'polite' && !isSelfChat
           ? `${senderPrefix}Listen to this WhatsApp ${media.ptt ? 'voice note' : 'audio message'}${durationLabel} from a VIP/client and reply warmly, politely, and helpfully in their language.`
           : `${senderPrefix}Listen to this WhatsApp ${media.ptt ? 'voice note' : 'audio message'}${durationLabel} and reply directly to what they said in the same language and tone (if they used slang or insults, clap back savagely in 1–2 lines).`;
 
@@ -1008,6 +1159,8 @@ export class NemotronService {
     statsObj.totalReplies = (statsObj.totalReplies || 0) + 1;
     if (modality === 'image') statsObj.imageReplies = (statsObj.imageReplies || 0) + 1;
     else if (modality === 'audio') statsObj.audioReplies = (statsObj.audioReplies || 0) + 1;
+    else if (modality === 'document') statsObj.documentReplies = (statsObj.documentReplies || 0) + 1;
+    else if (modality === 'sticker') statsObj.stickerReplies = (statsObj.stickerReplies || 0) + 1;
     else statsObj.textReplies = (statsObj.textReplies || 0) + 1;
 
     if (effectiveTone === 'savage') statsObj.savageReplies = (statsObj.savageReplies || 0) + 1;

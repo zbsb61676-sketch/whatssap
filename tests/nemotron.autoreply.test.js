@@ -8,13 +8,15 @@ import path from 'node:path';
 import { createApp } from '../src/app.js';
 import { closeSocket, emitToTenant, initSocket } from '../src/core/socket.js';
 import { MessagePacer } from '../src/services/message.pacer.js';
-import { detectMessageVibe, NemotronService, pickReactionEmoji, stripReasoningTags } from '../src/services/nemotron.service.js';
+import { detectMessageVibe, NemotronService, parseSlashCommand, pickReactionEmoji, stripReasoningTags } from '../src/services/nemotron.service.js';
+import { DocumentService } from '../src/services/document.service.js';
 import { cleanTextForSpeech, TtsService } from '../src/services/tts.service.js';
 import {
   assertDirectChatJid,
   cleanPhoneNumber,
   extractIncomingMediaInfo,
   extractIncomingMessageText,
+  extractQuotedMessageText,
   isBlockedGroupOrBroadcastJid,
   isDirectChatJid,
   ValidationError,
@@ -913,6 +915,205 @@ test('Smart message batching, emoji reactions, and voice note PTT replies work e
   assert.equal(cancelledRes.skipped, true);
   assert.equal(cancelledRes.reason, 'phone_reply');
   assert.equal(aiRequests.length, 2);
+
+  await service.shutdown();
+});
+
+test('PDF documents, Sticker Vision, Self-Chat Copilot, and Slash Commands work end-to-end', async (t) => {
+  // 1. Helper checks for sticker, document, quoted message, and slash commands
+  assert.deepEqual(
+    extractIncomingMediaInfo({
+      stickerMessage: { mimetype: 'image/webp', isAnimated: true, accessibilityLabel: 'Laughing cat', fileLength: 1024 },
+    }),
+    { kind: 'sticker', mimetype: 'image/webp', isAnimated: true, accessibilityLabel: 'Laughing cat', fileLength: 1024 }
+  );
+  assert.deepEqual(
+    extractIncomingMediaInfo({
+      documentMessage: { mimetype: 'application/pdf', fileName: 'invoice.pdf', caption: 'Total?', fileLength: 2048 },
+    }),
+    { kind: 'document', docType: 'pdf', mimetype: 'application/pdf', fileName: 'invoice.pdf', caption: 'Total?', fileLength: 2048 }
+  );
+  assert.equal(
+    extractQuotedMessageText({
+      extendedTextMessage: {
+        text: '/tldr',
+        contextInfo: { quotedMessage: { conversation: 'Long meeting notes about Q4 launch.' } },
+      },
+    }),
+    'Long meeting notes about Q4 launch.'
+  );
+
+  assert.deepEqual(parseSlashCommand('/help'), { name: 'help', arg: '' });
+  assert.deepEqual(parseSlashCommand('/voice Hey reach by 6pm'), { name: 'voice', arg: 'Hey reach by 6pm' });
+  assert.deepEqual(parseSlashCommand('/translate hindi Good morning'), {
+    name: 'translate',
+    targetLang: 'hindi',
+    arg: 'Good morning',
+  });
+  assert.equal(parseSlashCommand('/notacommand hello'), null);
+
+  // Real PDF text extraction via unpdf inside DocumentService
+  const tinyPdf = '%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj\n4 0 obj<< /Length 44 >>stream\nBT /F1 12 Tf 10 100 Td (Hello Invoice 500 USD) Tj ET\nendstream\nendobj\n5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj\nxref\n0 6\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n0000000241 00000 n \n0000000335 00000 n \ntrailer<< /Size 6 /Root 1 0 R >>\nstartxref\n405\n%%EOF';
+  const docSvc = new DocumentService({
+    convertStickerFn: async () => Buffer.from('converted-png-bytes'),
+  });
+  const pdfExtracted = await docSvc.extractDocumentText(Buffer.from(tinyPdf), {
+    docType: 'pdf',
+    fileName: 'bill.pdf',
+  });
+  assert.equal(pdfExtracted.text.includes('Hello Invoice 500 USD'), true);
+
+  // 2. End-to-end WhatsAppService tests
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const aiRequests = [];
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      aiRequests.push(body);
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: body.model,
+            choices: [{ message: { content: `AI OK (${body.model})` } }],
+          };
+        },
+      };
+    },
+  });
+
+  // Notice contactFilterMode whitelist blocks strangers, yet Self-Chat Copilot still works!
+  nemotron.updateConfig('t_mega', {
+    enabled: true,
+    apiKey: 'nvapi-mega-key-1234',
+    contactFilterMode: 'whitelist',
+    whitelistContacts: ['98765 55555'],
+    debounceMs: 0,
+    reactionsEnabled: true,
+    voiceReplyMode: 'off',
+    skipQuietHours: true,
+  });
+
+  const tts = new TtsService({
+    synthesizeMp3Fn: async () => Buffer.from('mp3-bytes'),
+    transcodeFn: async () => Buffer.from('ogg-opus-bytes'),
+  });
+
+  const mediaBuffers = {
+    'doc-1': Buffer.from(tinyPdf),
+    'stk-1': Buffer.from('fake-webp-bytes'),
+  };
+  const sentActions = [];
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    tts,
+    documentService: docSvc,
+    emitToTenant: () => {},
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    downloadMediaMessage: async (m) => mediaBuffers[m.key.id] || Buffer.from('other'),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net', lid: '999888777666:1@lid' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage(chatId, payload) {
+          sentActions.push({ chatId, payload });
+          return { key: { id: `bot-mega-${sentActions.length}` } };
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  await service.initializeSession('t_mega');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  const friendJid = '919876555555@s.whatsapp.net';
+
+  // PDF document triggers DocumentService + LLM analysis + 📄 reaction
+  const docRes = await service.handleIncomingMessage('t_mega', {
+    key: { id: 'doc-1', fromMe: false, remoteJid: friendJid },
+    pushName: 'Rohan',
+    message: {
+      documentMessage: {
+        mimetype: 'application/pdf',
+        fileName: 'bill.pdf',
+        caption: 'What is the amount?',
+        fileLength: tinyPdf.length,
+      },
+    },
+  });
+  assert.equal(docRes.replied, true);
+  assert.equal(docRes.modality, 'document');
+  assert.equal(docRes.reactionEmoji, '📄');
+  assert.ok(aiRequests[0].messages.at(-1).content.includes('Hello Invoice 500 USD'));
+
+  // Sticker triggers WebP->PNG normalization + Vision model + 😂 reaction
+  const stkRes = await service.handleIncomingMessage('t_mega', {
+    key: { id: 'stk-1', fromMe: false, remoteJid: friendJid },
+    pushName: 'Rohan',
+    message: { stickerMessage: { mimetype: 'image/webp', isAnimated: false, fileLength: 15 } },
+  });
+  assert.equal(stkRes.replied, true);
+  assert.equal(stkRes.modality, 'sticker');
+  assert.equal(stkRes.reactionEmoji, '😂');
+  assert.equal(aiRequests[1].model, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+  assert.ok(aiRequests[1].messages.at(-1).content[1].image_url.url.startsWith('data:image/png;base64,'));
+
+  // "Message Yourself" Self-Chat (fromMe: true matching own JID) does NOT pause, runs Copilot & slash commands!
+  const selfJid = '911111111111@s.whatsapp.net';
+  const helpRes = await service.handleIncomingMessage('t_mega', {
+    key: { id: 'self-help', fromMe: true, remoteJid: selfJid },
+    message: { conversation: '/help' },
+  });
+  assert.equal(helpRes.replied, true);
+  assert.equal(helpRes.isSelfChat, true);
+  assert.equal(aiRequests.length, 2); // No LLM call for /help!
+
+  // /voice in self-chat synthesizes PTT voice note directly without calling LLM
+  const voiceCmdRes = await service.handleIncomingMessage('t_mega', {
+    key: { id: 'self-voice', fromMe: true, remoteJid: selfJid },
+    message: { conversation: '/voice Stuck in traffic, reaching in 10 mins' },
+  });
+  assert.equal(voiceCmdRes.replied, true);
+  assert.equal(voiceCmdRes.replyFormat, 'voice_note');
+  assert.equal(aiRequests.length, 2);
+
+  // /tldr with swipe-quoted message in self-chat sends summarized prompt with /tldr instruction
+  const tldrRes = await service.handleIncomingMessage('t_mega', {
+    key: { id: 'self-tldr', fromMe: true, remoteJid: selfJid },
+    message: {
+      extendedTextMessage: {
+        text: '/tldr',
+        contextInfo: { quotedMessage: { conversation: 'Quarterly budget review starts Monday 10 AM.' } },
+      },
+    },
+  });
+  assert.equal(tldrRes.replied, true);
+  assert.equal(tldrRes.isSelfChat, true);
+  assert.ok(aiRequests[2].messages.some((m) => m.role === 'system' && m.content.includes('SELF-CHAT AI COPILOT')));
+  assert.ok(aiRequests[2].messages.some((m) => m.role === 'system' && m.content.includes('COMMAND /tldr')));
+  assert.ok(aiRequests[2].messages.at(-1).content.includes('Quarterly budget review starts Monday 10 AM.'));
+
+  const dashboard = service.getChatDashboard('t_mega');
+  assert.equal(dashboard.stats.documentReplies, 1);
+  assert.equal(dashboard.stats.stickerReplies, 1);
+  assert.equal(dashboard.contacts.some((c) => c.jid === selfJid && c.paused), false);
 
   await service.shutdown();
 });

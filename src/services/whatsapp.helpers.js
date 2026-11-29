@@ -137,7 +137,7 @@ function toSafeByteLength(rawLen) {
 }
 
 /**
- * Inspect an incoming Baileys message and return metadata if it contains an image or voice note/audio.
+ * Inspect an incoming Baileys message and return metadata if it contains an image, voice note, sticker, or document.
  */
 export const extractIncomingMediaInfo = (rawMessage) => {
   const msg = unwrapMessageContent(rawMessage);
@@ -162,6 +162,42 @@ export const extractIncomingMediaInfo = (rawMessage) => {
     };
   }
 
+  if (msg.stickerMessage) {
+    return {
+      kind: 'sticker',
+      mimetype: normalizeMediaMime(msg.stickerMessage.mimetype, 'image/webp'),
+      isAnimated: Boolean(msg.stickerMessage.isAnimated),
+      accessibilityLabel: String(msg.stickerMessage.accessibilityLabel ?? '').trim(),
+      fileLength: toSafeByteLength(msg.stickerMessage.fileLength),
+    };
+  }
+
+  if (msg.documentMessage) {
+    const fileName = String(
+      msg.documentMessage.fileName || msg.documentMessage.title || 'document'
+    ).trim();
+    const mimetype = normalizeMediaMime(
+      msg.documentMessage.mimetype,
+      'application/octet-stream'
+    );
+    const isPdf = mimetype === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+    const isTextDoc =
+      mimetype.startsWith('text/') ||
+      mimetype === 'application/json' ||
+      /\.(txt|csv|md|markdown|json|log|xml|yaml|yml)$/i.test(fileName);
+
+    if (isPdf || isTextDoc) {
+      return {
+        kind: 'document',
+        docType: isPdf ? 'pdf' : 'text',
+        mimetype: isPdf ? 'application/pdf' : mimetype,
+        fileName,
+        caption: String(msg.documentMessage.caption ?? '').trim(),
+        fileLength: toSafeByteLength(msg.documentMessage.fileLength),
+      };
+    }
+  }
+
   return null;
 };
 
@@ -181,6 +217,23 @@ export const extractIncomingMessageText = (rawMessage) => {
     '';
 
   return String(candidate).trim();
+};
+
+/**
+ * Extract text from a message quoted/replied to via WhatsApp swipe-reply.
+ */
+export const extractQuotedMessageText = (rawMessage) => {
+  const msg = unwrapMessageContent(rawMessage);
+  if (!msg) return '';
+
+  const quoted =
+    msg.extendedTextMessage?.contextInfo?.quotedMessage ??
+    msg.imageMessage?.contextInfo?.quotedMessage ??
+    msg.videoMessage?.contextInfo?.quotedMessage ??
+    msg.documentMessage?.contextInfo?.quotedMessage ??
+    null;
+
+  return quoted ? extractIncomingMessageText(quoted) : '';
 };
 
 /**

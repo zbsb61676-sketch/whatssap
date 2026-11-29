@@ -218,7 +218,7 @@ export function useWhatsAppSocket(tenantId) {
     socket.on('whatsapp:incoming', (data) => {
       if (data?.tenantId && data.tenantId !== tenantRef.current) return;
       const who = data.pushName ? `${data.pushName} (${data.remoteJid})` : data.remoteJid;
-      appendLog('whatsapp:incoming', `From ${who}: "${data.text}"`);
+      appendLog('whatsapp:incoming', `${data.isSelfChat ? '[Self Copilot] ' : ''}From ${who}: "${data.text}"`);
     });
 
     socket.on('whatsapp:autoreply', (data) => {
@@ -228,6 +228,7 @@ export function useWhatsAppSocket(tenantId) {
         pacing: data.pacing ?? prev.pacing,
       }));
       const extras = [
+        data.isSelfChat ? 'self copilot' : null,
         data.batchedCount > 1 ? `${data.batchedCount} msgs batched` : null,
         data.reactionEmoji ? `reacted ${data.reactionEmoji}` : null,
         data.replyFormat === 'voice_note' || data.replyFormat === 'audio' ? 'voice reply' : null,
