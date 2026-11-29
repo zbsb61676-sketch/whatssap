@@ -230,3 +230,52 @@ test('WhatsAppService pairing code and startup reconnectSavedSessions', async (t
 
   await service.shutdown();
 });
+
+test('WhatsAppService automatically reconnects linked sessions after transient network drops', async (t) => {
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const validDir = path.join(baseDir, '.wa_sessions', 'session_bg_tenant');
+  fs.mkdirSync(validDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(validDir, 'creds.json'),
+    JSON.stringify({ registered: true, me: { id: '916372971148@s.whatsapp.net' } })
+  );
+
+  const fake = createFakeBaileys();
+  fake.DisconnectReason.connectionReplaced = 440;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    emitToTenant: () => {},
+    watchdogTimeoutMs: 5000,
+    reconnectDelayMs: 25,
+    ...fake,
+  });
+
+  await service.initializeSession('bg_tenant');
+  fake.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  assert.equal(service.getStatus('bg_tenant').status, SESSION_STATUS.CONNECTED);
+
+  // Simulate transient 408 timeout drop in background -> auto-reconnect spawns new socket
+  fake.sockets[0].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 408 }, message: 'Timed Out' } },
+  });
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(fake.sockets.length, 2);
+
+  fake.sockets[1].ev.emit('connection.update', { connection: 'open' });
+  assert.equal(service.getStatus('bg_tenant').status, SESSION_STATUS.CONNECTED);
+
+  // 440 connectionReplaced does NOT fight the other active session
+  fake.sockets[1].ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 440 }, message: 'Connection Replaced' } },
+  });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(fake.sockets.length, 2);
+  assert.equal(service.getStatus('bg_tenant').status, SESSION_STATUS.DISCONNECTED);
+
+  await service.shutdown();
+});

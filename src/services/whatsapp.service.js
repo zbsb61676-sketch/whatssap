@@ -329,6 +329,7 @@ export class WhatsAppService {
    * Initialize a per-tenant WhatsApp connection following the 7-step flow.
    */
   async initializeSession(tenantId, forceNew = false, options = {}) {
+    const keepAuthenticating = options.keepAuthenticating === true;
     const isReconnect = options.isReconnect === true;
 
     // 1. Clean tenant ID and find its folder
@@ -371,7 +372,7 @@ export class WhatsAppService {
       tenantId: cleanTenantId,
       sessionPath,
       sock: null,
-      status: isReconnect ? SESSION_STATUS.AUTHENTICATING : SESSION_STATUS.INITIALIZING,
+      status: keepAuthenticating ? SESSION_STATUS.AUTHENTICATING : SESSION_STATUS.INITIALIZING,
       qrCode: null,
       pairingCode: null,
       phoneNumber: existing?.phoneNumber ?? null,
@@ -381,6 +382,7 @@ export class WhatsAppService {
       watchdogTimer: null,
       reconnectTimer: null,
       awaitingReconnect: false,
+      reconnectAttempts: isReconnect ? (existing?.reconnectAttempts ?? 0) : 0,
       generation: (existing?.generation ?? 0) + 1,
     };
 
@@ -513,6 +515,7 @@ export class WhatsAppService {
           session.qrCode = null;
           session.pairingCode = null;
           session.error = null;
+          session.reconnectAttempts = 0;
           session.phoneNumber = phoneNumber;
           session.name = name;
           session.updatedAt = this.formatTimestamp();
@@ -565,8 +568,43 @@ export class WhatsAppService {
               const latest = this.sessions.get(cleanTenantId);
               if (!latest || latest.generation !== activeGeneration) return;
               latest.awaitingReconnect = false;
-              this.initializeSession(cleanTenantId, false, { isReconnect: true }).catch(() => {});
+              this.initializeSession(cleanTenantId, false, {
+                isReconnect: true,
+                keepAuthenticating: true,
+              }).catch(() => {});
             }, this.reconnectDelayMs);
+            if (typeof session.reconnectTimer.unref === 'function') {
+              session.reconnectTimer.unref();
+            }
+            return;
+          }
+
+          const isReplaced =
+            this.baileys.DisconnectReason.connectionReplaced &&
+            statusCode === this.baileys.DisconnectReason.connectionReplaced;
+          const isLinked = isCredsLinked(state.creds) || hasValidSavedCreds(sessionPath);
+
+          if (!isReplaced && isLinked && session.reconnectAttempts < 10) {
+            session.reconnectAttempts += 1;
+            const backoffDelay = Math.min(
+              this.reconnectDelayMs * Math.pow(2, session.reconnectAttempts - 1),
+              60000
+            );
+            session.sock = null;
+            session.status = SESSION_STATUS.INITIALIZING;
+            session.awaitingReconnect = true;
+            session.qrCode = null;
+            session.pairingCode = null;
+            session.error = `Connection dropped (${errorMessage}). Auto-reconnecting...`;
+            session.updatedAt = this.formatTimestamp();
+            this.emitStatus(cleanTenantId);
+
+            session.reconnectTimer = setTimeout(() => {
+              const latest = this.sessions.get(cleanTenantId);
+              if (!latest || latest.generation !== activeGeneration) return;
+              latest.awaitingReconnect = false;
+              this.initializeSession(cleanTenantId, false, { isReconnect: true }).catch(() => {});
+            }, backoffDelay);
             if (typeof session.reconnectTimer.unref === 'function') {
               session.reconnectTimer.unref();
             }
