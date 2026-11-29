@@ -55,6 +55,9 @@ export default function App() {
   const [aiMaxTokens, setAiMaxTokens] = useState(1024);
   const [aiSkipQuietHours, setAiSkipQuietHours] = useState(false);
   const [aiAdaptiveTone, setAiAdaptiveTone] = useState(true);
+  const [aiMediaRepliesEnabled, setAiMediaRepliesEnabled] = useState(true);
+  const [aiVisionModel, setAiVisionModel] = useState('nvidia/nemotron-3.5-super-vl-120b-a12b');
+  const [aiAudioModel, setAiAudioModel] = useState('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
 
   // Per-contact & Human Takeover controls
   const [contactFilterMode, setContactFilterMode] = useState('all');
@@ -108,6 +111,9 @@ export default function App() {
     setAiMaxTokens(session.ai.maxTokens ?? 1024);
     setAiSkipQuietHours(Boolean(session.ai.skipQuietHours));
     setAiAdaptiveTone(session.ai.adaptiveTone !== false);
+    setAiMediaRepliesEnabled(session.ai.mediaRepliesEnabled !== false);
+    setAiVisionModel(session.ai.visionModel || 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+    setAiAudioModel(session.ai.audioModel || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
     setContactFilterMode(session.ai.contactFilterMode || 'all');
     setWhitelistText((session.ai.whitelistContacts || []).join('\n'));
     setBlacklistText((session.ai.blacklistContacts || []).join('\n'));
@@ -196,6 +202,9 @@ export default function App() {
     maxTokens: Number(aiMaxTokens),
     skipQuietHours: aiSkipQuietHours,
     adaptiveTone: aiAdaptiveTone,
+    mediaRepliesEnabled: aiMediaRepliesEnabled,
+    visionModel: aiVisionModel,
+    audioModel: aiAudioModel,
     contactFilterMode,
     whitelistContacts: whitelistText,
     blacklistContacts: blacklistText,
@@ -737,6 +746,15 @@ export default function App() {
               />
               <span>Adaptive Vibe &amp; Savage Mode (match tone &amp; clap back at slang)</span>
             </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiMediaRepliesEnabled}
+                onChange={(e) => setAiMediaRepliesEnabled(e.target.checked)}
+              />
+              <span>Voice Note &amp; Image Replies (understand audio notes &amp; photos)</span>
+            </label>
           </div>
 
           <div className="ai-grid">
@@ -759,13 +777,33 @@ export default function App() {
             </div>
 
             <div>
-              <label className="label">Model ID</label>
+              <label className="label">Model ID (Text)</label>
               <input
                 type="text"
                 value={aiModel}
                 onChange={(e) => setAiModel(e.target.value)}
                 placeholder="nvidia/nemotron-3-ultra-550b-a55b"
                 required
+              />
+            </div>
+
+            <div>
+              <label className="label">Vision Model (Images)</label>
+              <input
+                type="text"
+                value={aiVisionModel}
+                onChange={(e) => setAiVisionModel(e.target.value)}
+                placeholder="nvidia/nemotron-3.5-super-vl-120b-a12b"
+              />
+            </div>
+
+            <div>
+              <label className="label">Audio Model (Voice Notes)</label>
+              <input
+                type="text"
+                value={aiAudioModel}
+                onChange={(e) => setAiAudioModel(e.target.value)}
+                placeholder="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
               />
             </div>
 

@@ -12,6 +12,7 @@ import { detectMessageVibe, NemotronService, stripReasoningTags } from '../src/s
 import {
   assertDirectChatJid,
   cleanPhoneNumber,
+  extractIncomingMediaInfo,
   extractIncomingMessageText,
   isBlockedGroupOrBroadcastJid,
   isDirectChatJid,
@@ -476,6 +477,132 @@ test('Persona, knowledge base, keywords, whitelist/blacklist, persistent history
     message: { conversation: 'What is the price?' },
   });
   assert.equal(resumedReply.replied, true);
+
+  await service.shutdown();
+});
+
+test('Incoming WhatsApp images and voice notes are analyzed via Vision/Omni models and blocked in groups', async (t) => {
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  // Helper extraction checks
+  assert.deepEqual(
+    extractIncomingMediaInfo({
+      viewOnceMessageV2: {
+        message: { imageMessage: { mimetype: 'image/png', caption: 'Check bill', fileLength: 2048 } },
+      },
+    }),
+    { kind: 'image', mimetype: 'image/png', caption: 'Check bill', fileLength: 2048 }
+  );
+  assert.deepEqual(
+    extractIncomingMediaInfo({
+      audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: 7, fileLength: 4096 },
+    }),
+    { kind: 'audio', mimetype: 'audio/ogg', ptt: true, seconds: 7, fileLength: 4096 }
+  );
+
+  const apiRequests = [];
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      apiRequests.push(body);
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: body.model,
+            choices: [{ message: { content: `Handled via ${body.model}` } }],
+          };
+        },
+      };
+    },
+  });
+  nemotron.updateConfig('t_media', {
+    enabled: true,
+    apiKey: 'nvapi-media-key-1234',
+    skipQuietHours: true,
+  });
+
+  const downloadedIds = [];
+  const sentMessages = [];
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    emitToTenant: () => {},
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    downloadMediaMessage: async (msg) => {
+      downloadedIds.push(msg.key.id);
+      return Buffer.from('fake-media-bytes');
+    },
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage(chatId, payload) {
+          sentMessages.push({ chatId, payload });
+          return { key: { id: `bot-media-${sentMessages.length}` } };
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  await service.initializeSession('t_media');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  // 1. Group voice note must be blocked BEFORE media download or API call
+  const grpAudio = await service.handleIncomingMessage('t_media', {
+    key: { id: 'grp-aud-1', fromMe: false, remoteJid: '120363042123456@g.us', participant: '919876543210@s.whatsapp.net' },
+    message: { audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: 5 } },
+  });
+  assert.equal(grpAudio.reason, 'group_blocked');
+  assert.equal(downloadedIds.length, 0);
+
+  // 2. Direct DM image routes to visionModel with image_url base64 data URI
+  const imgRes = await service.handleIncomingMessage('t_media', {
+    key: { id: 'dm-img-1', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+    pushName: 'Neha',
+    message: { imageMessage: { mimetype: 'image/jpeg', caption: 'What is this?', fileLength: 16 } },
+  });
+  assert.equal(imgRes.replied, true);
+  assert.equal(apiRequests[0].model, 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+  const imgUserContent = apiRequests[0].messages.at(-1).content;
+  assert.equal(imgUserContent[1].type, 'image_url');
+  assert.ok(imgUserContent[1].image_url.url.startsWith('data:image/jpeg;base64,'));
+
+  // 3. Direct DM voice note routes to audioModel with audio_url data:audio/ogg;base64
+  const audRes = await service.handleIncomingMessage('t_media', {
+    key: { id: 'dm-aud-1', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+    pushName: 'Neha',
+    message: { audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true, seconds: 4, fileLength: 16 } },
+  });
+  assert.equal(audRes.replied, true);
+  assert.equal(apiRequests[1].model, 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
+  const audUserContent = apiRequests[1].messages.at(-1).content;
+  assert.equal(audUserContent[1].type, 'audio_url');
+  assert.ok(audUserContent[1].audio_url.url.startsWith('data:audio/ogg;base64,'));
+
+  // 4. Persisted history keeps text summaries only (never huge base64 blobs)
+  const histRaw = fs.readFileSync(
+    path.join(baseDir, '.wa_sessions', 'ai_histories', 'history_t_media.json'),
+    'utf8'
+  );
+  assert.equal(histRaw.includes('data:image/'), false);
+  assert.equal(histRaw.includes('data:audio/'), false);
+  assert.ok(histRaw.includes('[Sent a voice note (4s)]'));
 
   await service.shutdown();
 });

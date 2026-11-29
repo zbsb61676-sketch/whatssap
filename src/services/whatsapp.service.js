@@ -7,6 +7,7 @@ import makeWASocket, {
   Browsers,
   DEFAULT_CONNECTION_CONFIG,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
@@ -15,6 +16,7 @@ import { emitToTenant as defaultEmitToTenant } from '../core/socket.js';
 import {
   assertDirectChatJid,
   cleanPhoneNumber,
+  extractIncomingMediaInfo,
   extractIncomingMessageText,
   extractPhoneFromJid,
   formatPairingCode,
@@ -102,6 +104,7 @@ export class WhatsAppService {
       useMultiFileAuthState: options.useMultiFileAuthState ?? useMultiFileAuthState,
       makeCacheableSignalKeyStore: options.makeCacheableSignalKeyStore ?? makeCacheableSignalKeyStore,
       fetchLatestWaWebVersion: options.fetchLatestWaWebVersion ?? fetchLatestWaWebVersion,
+      downloadMediaMessage: options.downloadMediaMessage ?? downloadMediaMessage,
       Browsers: options.Browsers ?? Browsers,
       DisconnectReason: options.DisconnectReason ?? DisconnectReason,
       defaultVersion: options.defaultVersion ?? DEFAULT_CONNECTION_CONFIG.version,
@@ -866,13 +869,21 @@ export class WhatsAppService {
     }
 
     const incomingText = extractIncomingMessageText(msg.message);
-    if (!incomingText) return null;
+    const mediaInfo = extractIncomingMediaInfo(msg.message);
+    if (!incomingText && !mediaInfo) return null;
+
+    const previewText =
+      incomingText ||
+      (mediaInfo?.kind === 'audio'
+        ? `[Voice note${mediaInfo.seconds ? ` ${mediaInfo.seconds}s` : ''}]`
+        : '[Image]');
 
     this.emitToTenant(cleanTenantId, 'whatsapp:incoming', {
       tenantId: cleanTenantId,
       remoteJid,
       pushName: msg.pushName || null,
-      text: incomingText,
+      text: previewText,
+      mediaKind: mediaInfo?.kind || null,
       timestamp: this.formatTimestamp(),
     });
 
@@ -881,6 +892,14 @@ export class WhatsAppService {
       return {
         skipped: true,
         reason: aiPublic.enabled ? 'missing_api_key' : 'disabled',
+        remoteJid,
+      };
+    }
+
+    if (!incomingText && mediaInfo && !aiPublic.mediaRepliesEnabled) {
+      return {
+        skipped: true,
+        reason: 'media_replies_disabled',
         remoteJid,
       };
     }
@@ -903,8 +922,50 @@ export class WhatsAppService {
     }
 
     try {
+      let mediaPayload = null;
+      if (mediaInfo && aiPublic.mediaRepliesEnabled) {
+        if (mediaInfo.fileLength > aiPublic.maxMediaBytes) {
+          this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+            tenantId: cleanTenantId,
+            remoteJid,
+            reason: 'media_too_large',
+            timestamp: this.formatTimestamp(),
+          });
+          return { skipped: true, reason: 'media_too_large', remoteJid };
+        }
+
+        const activeSock = this.sessions.get(cleanTenantId)?.sock;
+        const buffer = await this.baileys.downloadMediaMessage(
+          msg,
+          'buffer',
+          {},
+          {
+            logger: this.logger,
+            reuploadRequest: activeSock?.updateMediaMessage,
+          }
+        );
+
+        if (Buffer.isBuffer(buffer) && buffer.length > 0) {
+          if (buffer.length > aiPublic.maxMediaBytes) {
+            this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+              tenantId: cleanTenantId,
+              remoteJid,
+              reason: 'media_too_large',
+              timestamp: this.formatTimestamp(),
+            });
+            return { skipped: true, reason: 'media_too_large', remoteJid };
+          }
+          mediaPayload = { ...mediaInfo, buffer };
+        }
+      }
+
+      if (!incomingText && !mediaPayload) {
+        return { skipped: true, reason: 'empty_media', remoteJid };
+      }
+
       const aiResult = await this.nemotron.generateReply(cleanTenantId, remoteJid, incomingText, {
         pushName: msg.pushName,
+        media: mediaPayload,
       });
 
       const safeJid = assertDirectChatJid(remoteJid);
@@ -933,7 +994,7 @@ export class WhatsAppService {
       const payload = {
         tenantId: cleanTenantId,
         to: safeJid,
-        incomingText,
+        incomingText: previewText,
         replyText: aiResult.replyText,
         model: aiResult.model,
         timestamp: this.formatTimestamp(),

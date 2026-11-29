@@ -12,6 +12,9 @@ import {
 } from './whatsapp.helpers.js';
 
 export const NEMOTRON_DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+export const NEMOTRON_DEFAULT_VISION_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const NEMOTRON_DEFAULT_AUDIO_MODEL = 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning';
+const DEFAULT_MAX_MEDIA_BYTES = 8 * 1024 * 1024; // 8 MB safety cap
 
 export const PROVIDER_PRESETS = Object.freeze({
   nvidia: {
@@ -149,6 +152,10 @@ export class NemotronService {
       humanTakeoverEnabled: true,
       humanTakeoverMinutes: DEFAULT_HUMAN_TAKEOVER_MINUTES,
       adaptiveTone: true,
+      mediaRepliesEnabled: process.env.NEMOTRON_MEDIA_ENABLED !== 'false',
+      visionModel: (process.env.NEMOTRON_VISION_MODEL || NEMOTRON_DEFAULT_VISION_MODEL).trim(),
+      audioModel: (process.env.NEMOTRON_AUDIO_MODEL || NEMOTRON_DEFAULT_AUDIO_MODEL).trim(),
+      maxMediaBytes: Number(process.env.NEMOTRON_MAX_MEDIA_BYTES ?? DEFAULT_MAX_MEDIA_BYTES),
       temperature: Number(process.env.NEMOTRON_TEMPERATURE ?? 0.7),
       maxTokens: Number(process.env.NEMOTRON_MAX_TOKENS ?? 1024),
       skipQuietHours: process.env.NEMOTRON_SKIP_QUIET_HOURS === 'true',
@@ -208,6 +215,10 @@ export class NemotronService {
       humanTakeoverEnabled: config.humanTakeoverEnabled !== false,
       humanTakeoverMinutes: Number(config.humanTakeoverMinutes ?? DEFAULT_HUMAN_TAKEOVER_MINUTES),
       adaptiveTone: config.adaptiveTone !== false,
+      mediaRepliesEnabled: config.mediaRepliesEnabled !== false,
+      visionModel: config.visionModel || NEMOTRON_DEFAULT_VISION_MODEL,
+      audioModel: config.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL,
+      maxMediaBytes: Number(config.maxMediaBytes ?? DEFAULT_MAX_MEDIA_BYTES),
       temperature: config.temperature,
       maxTokens: config.maxTokens,
       skipQuietHours: Boolean(config.skipQuietHours),
@@ -332,6 +343,19 @@ export class NemotronService {
         updates.adaptiveTone !== undefined
           ? Boolean(updates.adaptiveTone)
           : current.adaptiveTone !== false,
+      mediaRepliesEnabled:
+        updates.mediaRepliesEnabled !== undefined
+          ? Boolean(updates.mediaRepliesEnabled)
+          : current.mediaRepliesEnabled !== false,
+      visionModel:
+        typeof updates.visionModel === 'string' && updates.visionModel.trim()
+          ? updates.visionModel.trim()
+          : current.visionModel || NEMOTRON_DEFAULT_VISION_MODEL,
+      audioModel:
+        typeof updates.audioModel === 'string' && updates.audioModel.trim()
+          ? updates.audioModel.trim()
+          : current.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL,
+      maxMediaBytes: Number(current.maxMediaBytes ?? DEFAULT_MAX_MEDIA_BYTES),
       temperature,
       maxTokens,
       skipQuietHours:
@@ -590,7 +614,8 @@ export class NemotronService {
     return parts.join('\n\n');
   }
 
-  async callChatCompletions(config, apiKey, messages) {
+  async callChatCompletions(config, apiKey, messages, modelOverride = null) {
+    const targetModel = modelOverride || config.model;
     const url = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const headers = {
       'Content-Type': 'application/json',
@@ -607,7 +632,7 @@ export class NemotronService {
       headers,
       signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({
-        model: config.model,
+        model: targetModel,
         messages,
         temperature: config.temperature,
         max_tokens: config.maxTokens,
@@ -635,13 +660,13 @@ export class NemotronService {
 
     return {
       replyText,
-      model: data?.model || config.model,
+      model: data?.model || targetModel,
       usage: data?.usage || null,
     };
   }
 
   /**
-   * Generate an auto-reply for an incoming direct WhatsApp message using Nemotron 3 Ultra.
+   * Generate an auto-reply for an incoming direct WhatsApp message (text, image, or voice note).
    */
   async generateReply(tenantId, senderJid, userText, meta = {}) {
     const { cleanTenantId, historyMap } = this.ensureTenantStorageLoaded(tenantId);
@@ -655,6 +680,7 @@ export class NemotronService {
     const canonicalSender = stripDeviceFromJid(senderJid);
     const entry = historyMap.get(canonicalSender) ?? { messages: [], pushName: null, updatedAt: null };
     const senderPrefix = meta.pushName ? `[Sender: ${meta.pushName}] ` : '';
+    const media = meta.media && Buffer.isBuffer(meta.media.buffer) ? meta.media : null;
     const vibe = config.adaptiveTone !== false ? detectMessageVibe(userText) : 'normal';
 
     const messages = [
@@ -676,13 +702,51 @@ export class NemotronService {
       });
     }
 
-    messages.push({ role: 'user', content: `${senderPrefix}${userText}` });
+    let modelOverride = null;
+    let historyUserSummary = `${senderPrefix}${userText}`;
 
-    const result = await this.callChatCompletions(config, apiKey, messages);
+    if (media && media.kind === 'image') {
+      modelOverride = config.visionModel || NEMOTRON_DEFAULT_VISION_MODEL;
+      const dataUrl = `data:${media.mimetype || 'image/jpeg'};base64,${media.buffer.toString('base64')}`;
+      const promptText = userText
+        ? `${senderPrefix}The sender shared an image with caption: "${userText}". Respond directly to both the image and caption.`
+        : `${senderPrefix}The sender shared an image on WhatsApp without text. Look at it carefully and reply naturally.`;
+
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: promptText },
+          { type: 'image_url', image_url: { url: dataUrl } },
+        ],
+      });
+      historyUserSummary = userText
+        ? `${senderPrefix}[Sent an image] ${userText}`
+        : `${senderPrefix}[Sent an image]`;
+    } else if (media && media.kind === 'audio') {
+      modelOverride = config.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL;
+      const dataUrl = `data:${media.mimetype || 'audio/ogg'};base64,${media.buffer.toString('base64')}`;
+      const durationLabel = media.seconds ? ` (${media.seconds}s)` : '';
+      const audioPrompt =
+        `${senderPrefix}Listen to this WhatsApp ${media.ptt ? 'voice note' : 'audio message'}${durationLabel} ` +
+        `and reply directly to what they said in the same language and tone (if they used slang or insults, clap back savagely in 1–2 lines).`;
+
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: audioPrompt },
+          { type: 'audio_url', audio_url: { url: dataUrl } },
+        ],
+      });
+      historyUserSummary = `${senderPrefix}[Sent a voice note${durationLabel}]`;
+    } else {
+      messages.push({ role: 'user', content: `${senderPrefix}${userText}` });
+    }
+
+    const result = await this.callChatCompletions(config, apiKey, messages, modelOverride);
 
     const updatedMessages = [
       ...entry.messages,
-      { role: 'user', content: `${senderPrefix}${userText}` },
+      { role: 'user', content: historyUserSummary },
       { role: 'assistant', content: result.replyText },
     ].slice(-this.maxHistoryMessages);
 

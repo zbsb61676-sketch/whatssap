@@ -88,9 +88,9 @@ export const assertDirectChatJid = (jid) => {
 };
 
 /**
- * Extract readable text from a Baileys incoming message object, unwrapping ephemeral/viewOnce wrappers.
+ * Unwrap ephemeral, view-once, caption-document, and edited message envelopes from Baileys.
  */
-export const extractIncomingMessageText = (rawMessage) => {
+export const unwrapMessageContent = (rawMessage) => {
   let msg = rawMessage;
   for (let depth = 0; depth < 5 && msg && typeof msg === 'object'; depth += 1) {
     if (msg.ephemeralMessage?.message) {
@@ -119,8 +119,58 @@ export const extractIncomingMessageText = (rawMessage) => {
     }
     break;
   }
+  return msg && typeof msg === 'object' ? msg : null;
+};
 
-  if (!msg || typeof msg !== 'object') return '';
+function normalizeMediaMime(mimetype, fallback) {
+  const base = String(mimetype ?? '').split(';')[0].trim().toLowerCase();
+  return base || fallback;
+}
+
+function toSafeByteLength(rawLen) {
+  if (rawLen === null || rawLen === undefined) return 0;
+  if (typeof rawLen === 'object' && typeof rawLen.toNumber === 'function') {
+    return rawLen.toNumber();
+  }
+  const n = Number(rawLen);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+/**
+ * Inspect an incoming Baileys message and return metadata if it contains an image or voice note/audio.
+ */
+export const extractIncomingMediaInfo = (rawMessage) => {
+  const msg = unwrapMessageContent(rawMessage);
+  if (!msg) return null;
+
+  if (msg.imageMessage) {
+    return {
+      kind: 'image',
+      mimetype: normalizeMediaMime(msg.imageMessage.mimetype, 'image/jpeg'),
+      caption: String(msg.imageMessage.caption ?? '').trim(),
+      fileLength: toSafeByteLength(msg.imageMessage.fileLength),
+    };
+  }
+
+  if (msg.audioMessage) {
+    return {
+      kind: 'audio',
+      mimetype: normalizeMediaMime(msg.audioMessage.mimetype, 'audio/ogg'),
+      ptt: Boolean(msg.audioMessage.ptt),
+      seconds: Number(msg.audioMessage.seconds || 0),
+      fileLength: toSafeByteLength(msg.audioMessage.fileLength),
+    };
+  }
+
+  return null;
+};
+
+/**
+ * Extract readable text from a Baileys incoming message object, unwrapping ephemeral/viewOnce wrappers.
+ */
+export const extractIncomingMessageText = (rawMessage) => {
+  const msg = unwrapMessageContent(rawMessage);
+  if (!msg) return '';
 
   const candidate =
     msg.conversation ??
