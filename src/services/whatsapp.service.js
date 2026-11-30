@@ -95,7 +95,7 @@ export class WhatsAppService {
     this.watchdogTimeoutMs = options.watchdogTimeoutMs ?? WATCHDOG_TIMEOUT_MS;
     this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS;
     this.versionTimeoutMs = options.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS;
-    this.presenceRefreshMs = options.presenceRefreshMs ?? Number(process.env.WA_PRESENCE_REFRESH_MS ?? 8000);
+    this.presenceRefreshMs = options.presenceRefreshMs ?? Number(process.env.WA_PRESENCE_REFRESH_MS ?? 5000);
     this.pacer = options.pacer ?? new MessagePacer(options.pacerOptions);
     this.nemotron =
       options.nemotron ??
@@ -111,6 +111,7 @@ export class WhatsAppService {
     this.incomingBatches = new Map();
     this.floodTracker = new Map();
     this.presenceControllers = new Set();
+    this.subscribedPresenceJids = new Set();
     this.tts = options.tts ?? ttsService;
     this.documentService = options.documentService ?? documentService;
     this.imageService = options.imageService ?? imageGenerationService;
@@ -711,6 +712,7 @@ export class WhatsAppService {
           });
           this.emitStatus(cleanTenantId);
           this.onStateMutated?.();
+          sock.sendPresenceUpdate?.('available')?.catch?.(() => {});
           this.reminders.processDueReminders().catch(() => {});
         }
 
@@ -990,6 +992,7 @@ export class WhatsAppService {
     if (!batch) return;
 
     clearTimeout(batch.timer);
+    batch.thinking?.stop(true);
     this.incomingBatches.delete(batchKey);
     for (const resolve of batch.waiters) {
       resolve({ skipped: true, reason, remoteJid: canonical });
@@ -1001,6 +1004,7 @@ export class WhatsAppService {
     for (const [batchKey, batch] of this.incomingBatches.entries()) {
       if (!batchKey.startsWith(prefix)) continue;
       clearTimeout(batch.timer);
+      batch.thinking?.stop(false);
       this.incomingBatches.delete(batchKey);
       for (const resolve of batch.waiters) {
         resolve({ skipped: true, reason, remoteJid: batch.primaryRemoteJid });
@@ -1336,11 +1340,20 @@ export class WhatsAppService {
     const batchKey = `${cleanTenantId}:${canonical}`;
     let batch = this.incomingBatches.get(batchKey);
     if (!batch) {
+      const initialVoiceLikely =
+        aiPublic.voiceReplyMode === 'always' ||
+        (aiPublic.voiceReplyMode === 'match_voice' && mediaPayload?.kind === 'audio');
       batch = {
         timer: null,
         primaryRemoteJid: remoteJid,
         entries: [],
         waiters: [],
+        thinking: this.startThinkingPresence(
+          cleanTenantId,
+          remoteJid,
+          initialVoiceLikely ? 'recording' : 'composing',
+          { enabled: aiPublic.typingWhileThinking !== false, altJid }
+        ),
       };
       this.incomingBatches.set(batchKey, batch);
     } else {
@@ -1358,7 +1371,7 @@ export class WhatsAppService {
         if (!current) return;
         clearTimeout(current.timer);
         this.incomingBatches.delete(batchKey);
-        const result = await this.processIncomingBatch(cleanTenantId, current.entries);
+        const result = await this.processIncomingBatch(cleanTenantId, current.entries, current.thinking);
         for (const waiter of current.waiters) {
           waiter(result);
         }
@@ -1373,7 +1386,7 @@ export class WhatsAppService {
     });
   }
 
-  async dispatchWhatsAppReply(cleanTenantId, { safeJid, targetKey, reactionEmoji, voiceAudio, imagePayload, replyText, skipQuietHours }) {
+  async dispatchWhatsAppReply(cleanTenantId, { safeJid, altJid = null, targetKey, reactionEmoji, voiceAudio, imagePayload, replyText, skipQuietHours }) {
     const canonical = stripDeviceFromJid(safeJid);
     await this.pacer.scheduleSend(
       cleanTenantId,
@@ -1412,7 +1425,10 @@ export class WhatsAppService {
           }
 
           this.trackBotSentId(sent?.key?.id);
-          await currentSession.sock.sendPresenceUpdate?.('paused', safeJid).catch(() => {});
+          const pauseTargets = [...new Set([safeJid, altJid].filter((j) => j && isDirectChatJid(j)))];
+          for (const target of pauseTargets) {
+            await currentSession.sock.sendPresenceUpdate?.('paused', target).catch(() => {});
+          }
         } finally {
           this.inflightBotTargets.delete(`${cleanTenantId}:${canonical}`);
         }
@@ -1423,10 +1439,18 @@ export class WhatsAppService {
 
   /**
    * Maintain a live WhatsApp "typing..." or "recording audio..." presence indicator while AI thinks,
-   * refreshing periodically so long generations (LLM / FLUX / TTS) do not time out on mobile clients.
+   * subscribing to target JIDs (both PN and LID if present) and refreshing periodically before timeout.
    */
-  startThinkingPresence(cleanTenantId, safeJid, initialMode = 'composing', enabled = true) {
-    if (!enabled) {
+  startThinkingPresence(cleanTenantId, safeJid, initialMode = 'composing', optionsOrEnabled = true) {
+    const opts = typeof optionsOrEnabled === 'object' && optionsOrEnabled !== null
+      ? optionsOrEnabled
+      : { enabled: Boolean(optionsOrEnabled) };
+    if (opts.enabled === false) {
+      return { setMode() {}, stop() {} };
+    }
+
+    const targets = [...new Set([safeJid, opts.altJid].filter((j) => j && isDirectChatJid(j)))];
+    if (targets.length === 0) {
       return { setMode() {}, stop() {} };
     }
 
@@ -1435,11 +1459,31 @@ export class WhatsAppService {
 
     const sendPresence = (state) => {
       const currentSession = this.sessions.get(cleanTenantId);
-      if (!currentSession || currentSession.status !== SESSION_STATUS.CONNECTED || !currentSession.sock) {
+      const sock = currentSession?.sock;
+      if (!currentSession || currentSession.status !== SESSION_STATUS.CONNECTED || !sock) {
         return;
       }
-      currentSession.sock.sendPresenceUpdate?.(state, safeJid).catch(() => {});
+      for (const target of targets) {
+        sock.sendPresenceUpdate?.(state, target)?.catch?.(() => {});
+      }
     };
+
+    // Subscribe presence once per target so WhatsApp delivers chatstate frames reliably on PN & LID chats
+    const initialSession = this.sessions.get(cleanTenantId);
+    const initialSock = initialSession?.sock;
+    if (initialSession?.status === SESSION_STATUS.CONNECTED && initialSock) {
+      for (const target of targets) {
+        const subKey = `${cleanTenantId}:${stripDeviceFromJid(target)}`;
+        if (!this.subscribedPresenceJids.has(subKey) && typeof initialSock.presenceSubscribe === 'function') {
+          this.subscribedPresenceJids.add(subKey);
+          Promise.resolve(initialSock.presenceSubscribe(target))
+            .then(() => {
+              if (!stopped) initialSock.sendPresenceUpdate?.(currentMode, target)?.catch?.(() => {});
+            })
+            .catch(() => {});
+        }
+      }
+    }
 
     sendPresence(currentMode);
 
@@ -1503,7 +1547,7 @@ export class WhatsAppService {
       cleanTenantId,
       safeJid,
       'composing',
-      aiPublic.typingWhileThinking !== false
+      { enabled: aiPublic.typingWhileThinking !== false, altJid: msg?.key?.remoteJidAlt }
     );
     let delivered = false;
 
@@ -1524,6 +1568,7 @@ export class WhatsAppService {
 
       await this.dispatchWhatsAppReply(cleanTenantId, {
         safeJid,
+        altJid: msg?.key?.remoteJidAlt || null,
         targetKey: msg?.key,
         reactionEmoji,
         imagePayload: {
@@ -1580,7 +1625,10 @@ export class WhatsAppService {
     const safeJid = assertDirectChatJid(remoteJid);
     const spokenInput = slashCmd.name === 'voice' ? slashCmd.arg || quotedText : '';
     const thinking = spokenInput
-      ? this.startThinkingPresence(cleanTenantId, safeJid, 'recording', aiPublic.typingWhileThinking !== false)
+      ? this.startThinkingPresence(cleanTenantId, safeJid, 'recording', {
+          enabled: aiPublic.typingWhileThinking !== false,
+          altJid: msg?.key?.remoteJidAlt,
+        })
       : { setMode() {}, stop() {} };
     let delivered = false;
 
@@ -1667,6 +1715,7 @@ export class WhatsAppService {
 
       await this.dispatchWhatsAppReply(cleanTenantId, {
         safeJid,
+        altJid: msg?.key?.remoteJidAlt || null,
         targetKey: msg?.key,
         reactionEmoji: null,
         voiceAudio,
@@ -1706,8 +1755,11 @@ export class WhatsAppService {
     }
   }
 
-  async processIncomingBatch(cleanTenantId, entries) {
-    if (!Array.isArray(entries) || entries.length === 0) return null;
+  async processIncomingBatch(cleanTenantId, entries, existingThinking = null) {
+    if (!Array.isArray(entries) || entries.length === 0) {
+      existingThinking?.stop(true);
+      return null;
+    }
 
     const latest = entries[entries.length - 1];
     const remoteJid = latest.remoteJid;
@@ -1722,6 +1774,7 @@ export class WhatsAppService {
 
     const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
     if ((!isSelfChat && !aiPublic.enabled) || !aiPublic.hasApiKey) {
+      existingThinking?.stop(true);
       return {
         skipped: true,
         reason: aiPublic.hasApiKey ? 'disabled' : 'missing_api_key',
@@ -1737,6 +1790,7 @@ export class WhatsAppService {
         combinedText
       );
       if (!policy.allowed) {
+        existingThinking?.stop(true);
         this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
           tenantId: cleanTenantId,
           remoteJid,
@@ -1752,12 +1806,15 @@ export class WhatsAppService {
     const initialVoiceLikely =
       aiPublic.voiceReplyMode === 'always' ||
       (aiPublic.voiceReplyMode === 'match_voice' && mediaPayload?.kind === 'audio');
-    const thinking = this.startThinkingPresence(
+    const thinking = existingThinking ?? this.startThinkingPresence(
       cleanTenantId,
       safeJid,
       initialVoiceLikely ? 'recording' : 'composing',
-      aiPublic.typingWhileThinking !== false
+      { enabled: aiPublic.typingWhileThinking !== false, altJid }
     );
+    if (existingThinking && initialVoiceLikely) {
+      thinking.setMode('recording');
+    }
     let delivered = false;
 
     try {
@@ -1892,6 +1949,7 @@ export class WhatsAppService {
 
       await this.dispatchWhatsAppReply(cleanTenantId, {
         safeJid,
+        altJid,
         targetKey: latest.msg?.key,
         reactionEmoji,
         voiceAudio,
@@ -1955,6 +2013,11 @@ export class WhatsAppService {
     for (const ctrl of Array.from(this.presenceControllers)) {
       if (ctrl.tenantId === cleanTenantId) {
         ctrl.stop(false);
+      }
+    }
+    for (const subKey of Array.from(this.subscribedPresenceJids)) {
+      if (subKey.startsWith(`${cleanTenantId}:`)) {
+        this.subscribedPresenceJids.delete(subKey);
       }
     }
     const sessionPath = getSessionPath(cleanTenantId, this.sessionsBaseDir, this.sessionsDirName);
@@ -2033,6 +2096,7 @@ export class WhatsAppService {
    */
   async shutdown() {
     this.reminders.stopScheduler();
+    this.subscribedPresenceJids.clear();
     for (const ctrl of Array.from(this.presenceControllers)) {
       ctrl.stop(false);
     }

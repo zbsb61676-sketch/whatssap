@@ -1579,6 +1579,7 @@ test('Typing and recording indicators activate immediately while AI thinks and c
     },
   });
 
+  const subscribed = [];
   let sock;
   const service = new WhatsAppService({
     sessionsBaseDir: baseDir,
@@ -1592,10 +1593,14 @@ test('Typing and recording indicators activate immediately while AI thinks and c
       const ev = new EventEmitter();
       sock = {
         ev,
-        user: { id: '911111111111:1@s.whatsapp.net' },
+        user: { id: '911111111111:1@s.whatsapp.net', lid: '999000111222:1@lid' },
         end() {},
-        async sendPresenceUpdate(state) {
-          timeline.push(`presence:${state}`);
+        async presenceSubscribe(target) {
+          subscribed.push(target);
+          timeline.push(`subscribe:${target}`);
+        },
+        async sendPresenceUpdate(state, target) {
+          timeline.push(`presence:${state}${target ? `:${target}` : ''}`);
         },
         async sendMessage() {
           timeline.push('msg:sent');
@@ -1618,16 +1623,21 @@ test('Typing and recording indicators activate immediately while AI thinks and c
   sock.ev.emit('connection.update', { connection: 'open' });
 
   const dmJid = '919876512345@s.whatsapp.net';
+  const dmLid = '555666777999@lid';
 
-  // 1. Standard DM: composing starts BEFORE llm:start and ends with paused after send
+  // 1. Standard DM with LID + alt PN: subscribes & composes immediately BEFORE llm:start
+  timeline.length = 0;
   await service.handleIncomingMessage('t_typing', {
-    key: { id: 'typ-1', fromMe: false, remoteJid: dmJid },
+    key: { id: 'typ-1', fromMe: false, remoteJid: dmLid, remoteJidAlt: dmJid },
     message: { conversation: 'Think carefully about this' },
   });
-  const composingIdx = timeline.indexOf('presence:composing');
+  const composingIdx = timeline.indexOf(`presence:composing:${dmLid}`);
+  const altComposingIdx = timeline.indexOf(`presence:composing:${dmJid}`);
   const llmStartIdx = timeline.indexOf('llm:start');
-  assert.ok(composingIdx !== -1 && llmStartIdx !== -1 && composingIdx < llmStartIdx);
-  assert.equal(timeline.at(-1), 'presence:paused');
+  assert.ok(subscribed.includes(dmLid));
+  assert.ok(subscribed.includes(dmJid));
+  assert.ok(composingIdx !== -1 && altComposingIdx !== -1 && composingIdx < llmStartIdx);
+  assert.equal(timeline.at(-1), `presence:paused:${dmJid}`);
 
   // 2. /imagine command: composing starts BEFORE flux:start
   timeline.length = 0;
@@ -1635,8 +1645,8 @@ test('Typing and recording indicators activate immediately while AI thinks and c
     key: { id: 'typ-2', fromMe: false, remoteJid: dmJid },
     message: { conversation: '/imagine coffee cup' },
   });
-  assert.ok(timeline.indexOf('presence:composing') < timeline.indexOf('flux:start'));
-  assert.equal(timeline.at(-1), 'presence:paused');
+  assert.ok(timeline.indexOf(`presence:composing:${dmJid}`) < timeline.indexOf('flux:start'));
+  assert.equal(timeline.at(-1), `presence:paused:${dmJid}`);
 
   // 3. LLM error still cleans up by emitting paused so typing never gets stuck
   timeline.length = 0;
@@ -1646,8 +1656,22 @@ test('Typing and recording indicators activate immediately while AI thinks and c
     message: { conversation: 'Fail cleanly' },
   });
   assert.equal(errRes.replied, false);
-  assert.equal(timeline[0], 'presence:composing');
-  assert.equal(timeline.at(-1), 'presence:paused');
+  assert.equal(timeline[0], `presence:composing:${dmJid}`);
+  assert.equal(timeline.at(-1), `presence:paused:${dmJid}`);
+
+  // 4. Debounce mode shows composing AT 0ms right when message 1 enters the buffer!
+  shouldFailLlm = false;
+  timeline.length = 0;
+  nemotron.updateConfig('t_typing', { debounceMs: 50 });
+  const debouncedPromise = service.handleIncomingMessage('t_typing', {
+    key: { id: 'typ-4', fromMe: false, remoteJid: dmJid },
+    message: { conversation: 'Wait and type immediately' },
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(timeline.includes(`presence:composing:${dmJid}`));
+  assert.equal(timeline.includes('llm:start'), false); // Still in debounce wait!
+  await debouncedPromise;
+  assert.equal(timeline.at(-1), `presence:paused:${dmJid}`);
 
   await service.shutdown();
 });
