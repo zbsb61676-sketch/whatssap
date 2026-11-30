@@ -773,3 +773,17 @@ select:focus {
   background: #f8fafc;
   font-size: 13px;
 }
+
+.img-preview-wrap {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.generated-preview-img {
+  max-width: 280px;
+  border-radius: 10px;
+  border: 1px solid #d1d5db;
+}

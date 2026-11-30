@@ -32,6 +32,7 @@ import {
   ValidationError,
 } from './whatsapp.helpers.js';
 import { documentService } from './document.service.js';
+import { imageGenerationService } from './image.service.js';
 import { linkService } from './link.service.js';
 import { MessagePacer } from './message.pacer.js';
 import {
@@ -109,6 +110,7 @@ export class WhatsAppService {
     this.floodTracker = new Map();
     this.tts = options.tts ?? ttsService;
     this.documentService = options.documentService ?? documentService;
+    this.imageService = options.imageService ?? imageGenerationService;
     this.linkService = options.linkService ?? linkService;
     this.reminders =
       options.reminders ??
@@ -321,6 +323,31 @@ export class WhatsAppService {
       mimetype: audio.mimetype,
       voice: audio.voice,
       format: audio.format,
+    };
+  }
+
+  async generateImagePreview(tenantId, { prompt, mode = 'imagine' } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const rawConfig = this.nemotron.getConfig(cleanTenantId);
+    const { apiKey } = this.nemotron.resolveApiKey(rawConfig);
+    const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
+
+    const generated = await this.imageService.generateImage(prompt, {
+      mode,
+      apiKey,
+      provider: aiPublic.provider,
+      baseUrl: aiPublic.baseUrl,
+      model: aiPublic.imageGenModel,
+      endpoint: aiPublic.imageGenEndpoint,
+    });
+
+    return {
+      imageBase64: generated.buffer.toString('base64'),
+      mimetype: generated.mimetype,
+      model: generated.model,
+      prompt: generated.prompt,
+      mode: generated.mode,
+      latencyMs: generated.latencyMs,
     };
   }
 
@@ -1201,6 +1228,18 @@ export class WhatsAppService {
       });
     }
 
+    if (slashCmd?.name === 'imagine' || slashCmd?.name === 'meme') {
+      return this.executeImageSlashCommand(cleanTenantId, {
+        msg,
+        remoteJid,
+        slashCmd,
+        quotedText,
+        previewText,
+        isSelfChat,
+        aiPublic,
+      });
+    }
+
     let mediaPayload = null;
     const wantsMediaDownload =
       mediaInfo &&
@@ -1331,7 +1370,7 @@ export class WhatsAppService {
     });
   }
 
-  async dispatchWhatsAppReply(cleanTenantId, { safeJid, targetKey, reactionEmoji, voiceAudio, replyText, skipQuietHours }) {
+  async dispatchWhatsAppReply(cleanTenantId, { safeJid, targetKey, reactionEmoji, voiceAudio, imagePayload, replyText, skipQuietHours }) {
     const canonical = stripDeviceFromJid(safeJid);
     await this.pacer.scheduleSend(
       cleanTenantId,
@@ -1359,6 +1398,12 @@ export class WhatsAppService {
               mimetype: voiceAudio.mimetype || 'audio/ogg; codecs=opus',
               ptt: voiceAudio.ptt !== false,
             });
+          } else if (imagePayload?.buffer) {
+            sent = await currentSession.sock.sendMessage(safeJid, {
+              image: imagePayload.buffer,
+              mimetype: imagePayload.mimetype || 'image/jpeg',
+              caption: imagePayload.caption || undefined,
+            });
           } else {
             sent = await currentSession.sock.sendMessage(safeJid, { text: replyText });
           }
@@ -1371,6 +1416,91 @@ export class WhatsAppService {
       },
       { skipQuietHours }
     );
+  }
+
+  async executeImageSlashCommand(cleanTenantId, { msg, remoteJid, slashCmd, quotedText, previewText, isSelfChat, aiPublic }) {
+    if (!aiPublic.imageGenEnabled) {
+      return { skipped: true, reason: 'image_gen_disabled', remoteJid };
+    }
+
+    try {
+      const safeJid = assertDirectChatJid(remoteJid);
+      const prompt = slashCmd.arg || quotedText;
+      if (!prompt) {
+        const hint = `Send */${slashCmd.name}* followed by an idea (or swipe-reply to a message). Example: \`/${slashCmd.name} astronaut drinking chai on Mars\``;
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid,
+          targetKey: msg?.key,
+          reactionEmoji: null,
+          replyText: hint,
+          skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
+        });
+        return { replied: true, replyText: hint, replyFormat: 'text', isSelfChat };
+      }
+
+      const rawConfig = this.nemotron.getConfig(cleanTenantId);
+      const { apiKey } = this.nemotron.resolveApiKey(rawConfig);
+      const generated = await this.imageService.generateImage(prompt, {
+        mode: slashCmd.name,
+        apiKey,
+        provider: aiPublic.provider,
+        baseUrl: aiPublic.baseUrl,
+        model: aiPublic.imageGenModel,
+        endpoint: aiPublic.imageGenEndpoint,
+      });
+
+      const reactionEmoji = aiPublic.reactionsEnabled && !isSelfChat ? '🎨' : null;
+      const caption = `🎨 *${slashCmd.name === 'meme' ? 'AI Meme' : 'AI Image'}:* ${prompt}`;
+
+      await this.dispatchWhatsAppReply(cleanTenantId, {
+        safeJid,
+        targetKey: msg?.key,
+        reactionEmoji,
+        imagePayload: {
+          buffer: generated.buffer,
+          mimetype: generated.mimetype,
+          caption,
+        },
+        replyText: caption,
+        skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
+      });
+
+      this.nemotron.recordGeneratedImageReply(cleanTenantId, safeJid, {
+        prompt,
+        model: generated.model,
+        mode: slashCmd.name,
+        pushName: msg.pushName || (isSelfChat ? 'Self Copilot' : null),
+        rawText: previewText,
+      });
+
+      const payload = {
+        tenantId: cleanTenantId,
+        to: safeJid,
+        incomingText: previewText,
+        replyText: caption,
+        model: generated.model,
+        toneMode: isSelfChat ? 'copilot' : 'normal',
+        modality: slashCmd.name === 'meme' ? 'command_meme' : 'command_imagine',
+        replyFormat: 'image',
+        reactionEmoji,
+        batchedCount: 1,
+        isSelfChat,
+        timestamp: this.formatTimestamp(),
+        pacing: this.pacer.getTenantStats(cleanTenantId),
+      };
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', payload);
+      this.emitStatus(cleanTenantId);
+      this.onStateMutated?.();
+      return { replied: true, ...payload };
+    } catch (error) {
+      this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_error', {
+        tenantId: cleanTenantId,
+        remoteJid,
+        error: error?.message || 'Image generation failed',
+        timestamp: this.formatTimestamp(),
+      });
+      return { replied: false, error: error?.message };
+    }
   }
 
   async executeDirectSlashCommand(cleanTenantId, { msg, remoteJid, slashCmd, quotedText, previewText, isSelfChat, aiPublic }) {

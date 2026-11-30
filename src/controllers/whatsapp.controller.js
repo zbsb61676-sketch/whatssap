@@ -236,6 +236,16 @@ export const createWhatsAppController = (service = defaultService) => ({
       return next(error);
     }
   },
+
+  generateImage: async (req, res, next) => {
+    try {
+      const { prompt, mode } = req.body ?? {};
+      const result = await service.generateImagePreview(req.tenantId, { prompt, mode });
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
 });
 
 export const whatsappController = createWhatsAppController();

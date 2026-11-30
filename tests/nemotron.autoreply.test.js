@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
 import { closeSocket, emitToTenant, initSocket } from '../src/core/socket.js';
+import { buildImagePrompt, detectImageMime, ImageGenerationService, resolveImageEndpoint } from '../src/services/image.service.js';
 import { assertSafePublicUrl, extractUrlsFromText, LinkService, parseYouTubeVideoId } from '../src/services/link.service.js';
 import { MessagePacer } from '../src/services/message.pacer.js';
 import { detectMessageVibe, NemotronService, parseSlashCommand, pickReactionEmoji, stripReasoningTags } from '../src/services/nemotron.service.js';
@@ -1367,4 +1368,161 @@ test('Link/YouTube summarizer, SSRF protection, bilingual TTS auto-switch, Busy 
   assert.equal(mutedMsg.reason, 'flood_shield_muted');
   assert.equal(service.getChatDashboard('t_all4').stats.floodBlocked, 1);
   assert.equal(service.getChatDashboard('t_all4').stats.linksRead, 1);
+});
+
+test('AI image generator & meme creator (/imagine, /meme, and REST preview) work end-to-end', async (t) => {
+  // 1. Unit checks for prompt formatting, endpoint resolution, magic-byte MIME, and slash commands
+  assert.equal(buildImagePrompt('sunset cat', 'imagine'), 'sunset cat');
+  assert.ok(buildImagePrompt('Me at 3AM | Fixing production', 'meme').includes('Top meme caption concept: "Me at 3AM"'));
+  assert.deepEqual(
+    resolveImageEndpoint({ provider: 'nvidia', model: 'black-forest-labs/flux.1-schnell' }),
+    {
+      url: 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell',
+      style: 'nvidia-genai',
+      model: 'black-forest-labs/flux.1-schnell',
+    }
+  );
+  assert.deepEqual(
+    resolveImageEndpoint({ provider: 'custom', baseUrl: 'https://api.example.com/v1', model: 'dall-e-3' }),
+    {
+      url: 'https://api.example.com/v1/images/generations',
+      style: 'openai-images',
+      model: 'dall-e-3',
+    }
+  );
+  assert.equal(detectImageMime(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d])), 'image/png');
+  assert.equal(detectImageMime(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg');
+  assert.deepEqual(parseSlashCommand('/imagine cyberpunk lion'), { name: 'imagine', arg: 'cyberpunk lion' });
+  assert.deepEqual(parseSlashCommand('/meme Mondays | Coffee'), { name: 'meme', arg: 'Mondays | Coffee' });
+
+  // 2. End-to-end WhatsAppService & REST endpoint check
+  const baseDir = createTempDir();
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+  const fakeJpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+  const imgCalls = [];
+  const imageSvc = new ImageGenerationService({
+    fetchFn: async (url, init) => {
+      const body = JSON.parse(init.body);
+      imgCalls.push({ url, headers: init.headers, body });
+      const chosen = body.prompt.includes('meme') ? fakeJpeg : fakePng;
+      return {
+        ok: true,
+        async json() {
+          return {
+            artifacts: [{ base64: chosen.toString('base64'), finishReason: 'SUCCESS' }],
+          };
+        },
+      };
+    },
+  });
+
+  const nemotron = new NemotronService({ sessionsBaseDir: baseDir });
+  nemotron.updateConfig('t_img', {
+    enabled: true,
+    apiKey: 'nvapi-img-key-1234',
+    debounceMs: 0,
+    reactionsEnabled: true,
+    skipQuietHours: true,
+  });
+
+  const sentPayloads = [];
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    imageService: imageSvc,
+    disableReminderScheduler: true,
+    emitToTenant,
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage(chatId, payload) {
+          sentPayloads.push({ chatId, payload });
+          return { key: { id: `img-out-${sentPayloads.length}` } };
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  const app = createApp({ service, authService: null, corsOrigin: true });
+  const server = http.createServer(app);
+  initSocket(server, true);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    await service.shutdown();
+    await closeSocket();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  await service.initializeSession('t_img');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  const selfJid = '911111111111@s.whatsapp.net';
+  const dmJid = '919876599999@s.whatsapp.net';
+
+  // Group /imagine is strictly blocked before any API call
+  const grpImg = await service.handleIncomingMessage('t_img', {
+    key: { id: 'grp-img-1', fromMe: false, remoteJid: '120363042123456@g.us', participant: dmJid },
+    message: { conversation: '/imagine dragon' },
+  });
+  assert.equal(grpImg.reason, 'group_blocked');
+  assert.equal(imgCalls.length, 0);
+
+  // /imagine in Self-Chat sends FLUX PNG image
+  const selfImg = await service.handleIncomingMessage('t_img', {
+    key: { id: 'self-img-1', fromMe: true, remoteJid: selfJid },
+    message: { conversation: '/imagine cyber cat sipping chai' },
+  });
+  assert.equal(selfImg.replied, true);
+  assert.equal(selfImg.replyFormat, 'image');
+  assert.equal(imgCalls[0].url, 'https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell');
+  assert.equal(imgCalls[0].body.steps, 4);
+  assert.equal(sentPayloads[0].payload.mimetype, 'image/png');
+  assert.ok(Buffer.isBuffer(sentPayloads[0].payload.image));
+
+  // /meme in DM reacts 🎨 + sends comedic JPEG meme
+  const dmMeme = await service.handleIncomingMessage('t_img', {
+    key: { id: 'dm-meme-1', fromMe: false, remoteJid: dmJid },
+    pushName: 'Kiran',
+    message: { conversation: '/meme Client asks for free redesign | Me smiling with pain' },
+  });
+  assert.equal(dmMeme.replied, true);
+  assert.equal(dmMeme.modality, 'command_meme');
+  assert.equal(dmMeme.reactionEmoji, '🎨');
+  assert.equal(sentPayloads[1].payload.react.text, '🎨');
+  assert.equal(sentPayloads[2].payload.mimetype, 'image/jpeg');
+
+  // REST POST /api/whatsapp/image-generate preview works
+  const restImg = await fetch(`${baseUrl}/api/whatsapp/image-generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-tenant-id': 't_img' },
+    body: JSON.stringify({ prompt: 'futuristic skyline', mode: 'imagine' }),
+  });
+  const restJson = await restImg.json();
+  assert.equal(restImg.status, 200);
+  assert.equal(restJson.data.mimetype, 'image/png');
+  assert.equal(restJson.data.imageBase64, fakePng.toString('base64'));
+
+  // Analytics & history persisted cleanly
+  const dash = service.getChatDashboard('t_img');
+  assert.equal(dash.stats.imagesGenerated, 2);
 });

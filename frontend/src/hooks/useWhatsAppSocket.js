@@ -235,6 +235,7 @@ export function useWhatsAppSocket(tenantId) {
         data.batchedCount > 1 ? `${data.batchedCount} msgs batched` : null,
         data.reactionEmoji ? `reacted ${data.reactionEmoji}` : null,
         data.replyFormat === 'voice_note' || data.replyFormat === 'audio' ? 'voice reply' : null,
+        data.replyFormat === 'image' ? 'image generated' : null,
       ].filter(Boolean);
       const tag = extras.length > 0 ? ` (${extras.join(', ')})` : '';
       appendLog('whatsapp:autoreply', `[${data.model}${tag}] Replied to ${data.to}: "${data.replyText}"`);
@@ -521,6 +522,17 @@ export function useWhatsAppSocket(tenantId) {
     [callApi, appendLog]
   );
 
+  const generateImagePreview = useCallback(
+    async ({ prompt, mode = 'imagine' }) => {
+      const data = await callApi('/image-generate', {
+        body: { prompt, mode },
+      });
+      appendLog('POST /image-generate', `Generated ${mode} via ${data.model} in ${data.latencyMs}ms`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
   return {
     auth,
     session,
@@ -546,6 +558,7 @@ export function useWhatsAppSocket(tenantId) {
     createReminder,
     deleteReminder,
     testVoice,
+    generateImagePreview,
     refreshStatus: fetchStatus,
     refreshTenants: fetchAllTenants,
   };

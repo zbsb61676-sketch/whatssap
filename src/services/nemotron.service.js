@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { sessionSyncStore } from './session.sync.js';
+import { NEMOTRON_DEFAULT_IMAGE_MODEL } from './image.service.js';
 import { DEFAULT_TTS_VOICE, resolveVoiceName } from './tts.service.js';
 import {
   contactMatchesList,
@@ -150,12 +151,20 @@ export const parseSlashCommand = (rawText) => {
   if (rawCmd === 'reminders') {
     return { name: 'reminders', arg };
   }
+  if (rawCmd === 'imagine' || rawCmd === 'img' || rawCmd === 'draw' || rawCmd === 'gen') {
+    return { name: 'imagine', arg };
+  }
+  if (rawCmd === 'meme') {
+    return { name: 'meme', arg };
+  }
 
   return null;
 };
 
 export const SLASH_HELP_TEXT = [
   '🤖 *Nemotron AI Slash Commands*',
+  '• */imagine* <prompt> — Generate custom AI artwork via NVIDIA FLUX',
+  '• */meme* <topic or top | bottom> — Create a funny AI meme image',
   '• */voice* <text> — Convert text into an AI voice note',
   '• */roast* <topic/msg> — Generate a savage 2-line comeback',
   '• */tldr* <text/URL or reply> — Crisp 3-bullet summary',
@@ -281,6 +290,9 @@ export class NemotronService {
       slashCommandsEnabled: process.env.NEMOTRON_SLASH_COMMANDS !== 'false',
       documentRepliesEnabled: process.env.NEMOTRON_DOCUMENT_REPLIES !== 'false',
       stickerRepliesEnabled: process.env.NEMOTRON_STICKER_REPLIES !== 'false',
+      imageGenEnabled: process.env.NEMOTRON_IMAGE_GEN_ENABLED !== 'false',
+      imageGenModel: (process.env.NEMOTRON_IMAGE_MODEL || NEMOTRON_DEFAULT_IMAGE_MODEL).trim(),
+      imageGenEndpoint: (process.env.NEMOTRON_IMAGE_ENDPOINT || '').trim(),
       linkReaderEnabled: process.env.NEMOTRON_LINK_READER !== 'false',
       autoLanguageVoice: process.env.NEMOTRON_AUTO_LANGUAGE_VOICE !== 'false',
       vipVoiceName: (process.env.NEMOTRON_VIP_VOICE_NAME || '').trim(),
@@ -370,6 +382,9 @@ export class NemotronService {
       slashCommandsEnabled: config.slashCommandsEnabled !== false,
       documentRepliesEnabled: config.documentRepliesEnabled !== false,
       stickerRepliesEnabled: config.stickerRepliesEnabled !== false,
+      imageGenEnabled: config.imageGenEnabled !== false,
+      imageGenModel: config.imageGenModel || NEMOTRON_DEFAULT_IMAGE_MODEL,
+      imageGenEndpoint: config.imageGenEndpoint || '',
       linkReaderEnabled: config.linkReaderEnabled !== false,
       autoLanguageVoice: config.autoLanguageVoice !== false,
       vipVoiceName: config.vipVoiceName ? resolveVoiceName(config.vipVoiceName) : '',
@@ -530,6 +545,29 @@ export class NemotronService {
         ? Math.min(120, Math.max(1, Math.round(Number(updates.floodCooldownMinutes))))
         : Number(current.floodCooldownMinutes ?? 5);
 
+    const imageGenModel =
+      typeof updates.imageGenModel === 'string' && updates.imageGenModel.trim()
+        ? updates.imageGenModel.trim()
+        : current.imageGenModel || NEMOTRON_DEFAULT_IMAGE_MODEL;
+
+    let imageGenEndpoint = current.imageGenEndpoint || '';
+    if (typeof updates.imageGenEndpoint === 'string') {
+      const trimmedImgEp = updates.imageGenEndpoint.trim();
+      if (!trimmedImgEp) {
+        imageGenEndpoint = '';
+      } else {
+        try {
+          const parsedImg = new URL(trimmedImgEp);
+          if (parsedImg.protocol !== 'http:' && parsedImg.protocol !== 'https:') {
+            throw new Error('Invalid protocol');
+          }
+          imageGenEndpoint = trimmedImgEp.replace(/\/+$/, '');
+        } catch {
+          throw new ValidationError('Invalid Image Generation Endpoint URL. Must start with http:// or https://');
+        }
+      }
+    }
+
     const temperature =
       updates.temperature !== undefined && !Number.isNaN(Number(updates.temperature))
         ? Math.min(2, Math.max(0, Number(updates.temperature)))
@@ -605,6 +643,12 @@ export class NemotronService {
         updates.stickerRepliesEnabled !== undefined
           ? Boolean(updates.stickerRepliesEnabled)
           : current.stickerRepliesEnabled !== false,
+      imageGenEnabled:
+        updates.imageGenEnabled !== undefined
+          ? Boolean(updates.imageGenEnabled)
+          : current.imageGenEnabled !== false,
+      imageGenModel,
+      imageGenEndpoint,
       linkReaderEnabled:
         updates.linkReaderEnabled !== undefined
           ? Boolean(updates.linkReaderEnabled)
@@ -643,6 +687,7 @@ export class NemotronService {
       totalReplies: 0,
       textReplies: 0,
       imageReplies: 0,
+      imagesGenerated: 0,
       audioReplies: 0,
       documentReplies: 0,
       stickerReplies: 0,
@@ -1421,6 +1466,45 @@ export class NemotronService {
       }
     }
 
+    this.persistTenantStorage(cleanTenantId);
+  }
+
+  /**
+   * Persist generated image reply stats and readable conversation trace inside chat history.
+   */
+  recordGeneratedImageReply(tenantId, senderJid, { prompt, model, mode = 'imagine', pushName = null, rawText = '' } = {}) {
+    const { cleanTenantId, historyMap, statsObj } = this.ensureTenantStorageLoaded(tenantId);
+    const canonicalSender = stripDeviceFromJid(senderJid);
+    const entry = historyMap.get(canonicalSender) ?? { messages: [], pushName: null, updatedAt: null };
+    const nowIso = new Date().toISOString();
+    const label = mode === 'meme' ? 'Meme' : 'Image';
+
+    const updatedMessages = [
+      ...entry.messages,
+      {
+        role: 'user',
+        content: rawText || `/${mode} ${prompt}`,
+        timestamp: nowIso,
+        modality: `command_${mode}`,
+      },
+      {
+        role: 'assistant',
+        content: `[Generated ${label}: "${prompt}"]`,
+        timestamp: nowIso,
+        model,
+        toneMode: 'normal',
+        replyFormat: 'image',
+      },
+    ].slice(-this.maxHistoryMessages);
+
+    historyMap.set(canonicalSender, {
+      messages: updatedMessages,
+      pushName: pushName || entry.pushName || null,
+      updatedAt: nowIso,
+    });
+
+    statsObj.totalReplies = (statsObj.totalReplies || 0) + 1;
+    statsObj.imagesGenerated = (statsObj.imagesGenerated || 0) + 1;
     this.persistTenantStorage(cleanTenantId);
   }
 

@@ -66,6 +66,9 @@ export default function App() {
   const [aiSlashCommandsEnabled, setAiSlashCommandsEnabled] = useState(true);
   const [aiDocumentRepliesEnabled, setAiDocumentRepliesEnabled] = useState(true);
   const [aiStickerRepliesEnabled, setAiStickerRepliesEnabled] = useState(true);
+  const [aiImageGenEnabled, setAiImageGenEnabled] = useState(true);
+  const [aiImageGenModel, setAiImageGenModel] = useState('black-forest-labs/flux.1-schnell');
+  const [aiImageGenEndpoint, setAiImageGenEndpoint] = useState('');
   const [aiLinkReaderEnabled, setAiLinkReaderEnabled] = useState(true);
   const [aiAutoLanguageVoice, setAiAutoLanguageVoice] = useState(true);
   const [aiVipVoiceName, setAiVipVoiceName] = useState('');
@@ -78,6 +81,8 @@ export default function App() {
   const [busyMessageInput, setBusyMessageInput] = useState('');
   const [voicePreviewText, setVoicePreviewText] = useState('Namaste bhai! Meeting shifted to 5 PM today.');
   const [voicePreviewAudio, setVoicePreviewAudio] = useState(null);
+  const [imageGenPrompt, setImageGenPrompt] = useState('Astronaut sipping masala chai on Mars, vibrant cinematic art');
+  const [imageGenPreview, setImageGenPreview] = useState(null);
   const [reminderWhen, setReminderWhen] = useState('15m');
   const [reminderTarget, setReminderTarget] = useState('self');
   const [reminderText, setReminderText] = useState('');
@@ -129,6 +134,7 @@ export default function App() {
     createReminder,
     deleteReminder,
     testVoice,
+    generateImagePreview,
     refreshStatus,
     refreshTenants,
   } = useWhatsAppSocket(tenantId);
@@ -159,6 +165,9 @@ export default function App() {
     setAiSlashCommandsEnabled(session.ai.slashCommandsEnabled !== false);
     setAiDocumentRepliesEnabled(session.ai.documentRepliesEnabled !== false);
     setAiStickerRepliesEnabled(session.ai.stickerRepliesEnabled !== false);
+    setAiImageGenEnabled(session.ai.imageGenEnabled !== false);
+    setAiImageGenModel(session.ai.imageGenModel || 'black-forest-labs/flux.1-schnell');
+    setAiImageGenEndpoint(session.ai.imageGenEndpoint || '');
     setAiLinkReaderEnabled(session.ai.linkReaderEnabled !== false);
     setAiAutoLanguageVoice(session.ai.autoLanguageVoice !== false);
     setAiVipVoiceName(session.ai.vipVoiceName || '');
@@ -287,6 +296,9 @@ export default function App() {
     slashCommandsEnabled: aiSlashCommandsEnabled,
     documentRepliesEnabled: aiDocumentRepliesEnabled,
     stickerRepliesEnabled: aiStickerRepliesEnabled,
+    imageGenEnabled: aiImageGenEnabled,
+    imageGenModel: aiImageGenModel,
+    imageGenEndpoint: aiImageGenEndpoint,
     linkReaderEnabled: aiLinkReaderEnabled,
     autoLanguageVoice: aiAutoLanguageVoice,
     vipVoiceName: aiVipVoiceName,
@@ -889,7 +901,16 @@ export default function App() {
                 checked={aiSlashCommandsEnabled}
                 onChange={(e) => setAiSlashCommandsEnabled(e.target.checked)}
               />
-              <span>Slash Commands (/help, /voice, /roast, /tldr, /translate, /busy, /remind)</span>
+              <span>Slash Commands (/help, /imagine, /meme, /voice, /roast, /tldr, /translate, /busy, /remind)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiImageGenEnabled}
+                onChange={(e) => setAiImageGenEnabled(e.target.checked)}
+              />
+              <span>AI Image &amp; Meme Generator (/imagine &amp; /meme via NVIDIA FLUX / GenAI)</span>
             </label>
 
             <label className="checkbox-row">
@@ -1119,6 +1140,26 @@ export default function App() {
             </div>
 
             <div>
+              <label className="label">Image Gen Model (/imagine, /meme)</label>
+              <input
+                type="text"
+                value={aiImageGenModel}
+                onChange={(e) => setAiImageGenModel(e.target.value)}
+                placeholder="black-forest-labs/flux.1-schnell"
+              />
+            </div>
+
+            <div>
+              <label className="label">Custom Image Endpoint (blank = auto NVIDIA FLUX)</label>
+              <input
+                type="url"
+                value={aiImageGenEndpoint}
+                onChange={(e) => setAiImageGenEndpoint(e.target.value)}
+                placeholder="https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell"
+              />
+            </div>
+
+            <div>
               <label className="label">Trigger Keywords (optional, comma-separated)</label>
               <input
                 type="text"
@@ -1223,6 +1264,71 @@ export default function App() {
               <div className="voice-player-wrap">
                 <audio controls src={voicePreviewAudio.src} />
                 <span className="muted">Voice: {voicePreviewAudio.voice} ({voicePreviewAudio.format})</span>
+              </div>
+            )}
+          </div>
+
+          <div className="voice-tester-box">
+            <label className="label">Interactive AI Image &amp; Meme Tester (/imagine &amp; /meme)</label>
+            <div className="voice-tester-row">
+              <input
+                type="text"
+                value={imageGenPrompt}
+                onChange={(e) => setImageGenPrompt(e.target.value)}
+                placeholder="Describe artwork OR meme (e.g. Me at 3AM | Debugging production)..."
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busyAction !== null}
+                onClick={() =>
+                  runAction('img-gen', async () => {
+                    const res = await generateImagePreview({ prompt: imageGenPrompt, mode: 'imagine' });
+                    setImageGenPreview({
+                      src: `data:${res.mimetype};base64,${res.imageBase64}`,
+                      model: res.model,
+                      mode: res.mode,
+                      latencyMs: res.latencyMs,
+                    });
+                    setFeedback({ type: 'success', text: `Generated image via ${res.model} in ${res.latencyMs}ms.` });
+                  })
+                }
+              >
+                {busyAction === 'img-gen' ? 'Drawing...' : 'Generate Image'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={busyAction !== null}
+                onClick={() =>
+                  runAction('meme-gen', async () => {
+                    const res = await generateImagePreview({ prompt: imageGenPrompt, mode: 'meme' });
+                    setImageGenPreview({
+                      src: `data:${res.mimetype};base64,${res.imageBase64}`,
+                      model: res.model,
+                      mode: res.mode,
+                      latencyMs: res.latencyMs,
+                    });
+                    setFeedback({ type: 'success', text: `Generated meme via ${res.model} in ${res.latencyMs}ms.` });
+                  })
+                }
+              >
+                {busyAction === 'meme-gen' ? 'Drawing...' : 'Create Meme'}
+              </button>
+            </div>
+            {imageGenPreview && (
+              <div className="img-preview-wrap">
+                <img src={imageGenPreview.src} alt="Generated preview" className="generated-preview-img" />
+                <div className="badge-group">
+                  <span className="muted">Model: {imageGenPreview.model} · {imageGenPreview.latencyMs}ms</span>
+                  <a
+                    href={imageGenPreview.src}
+                    download={`ai-${imageGenPreview.mode}.jpg`}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    Download Image
+                  </a>
+                </div>
               </div>
             )}
           </div>
@@ -1646,8 +1752,10 @@ export default function App() {
             <strong className="stat-value">{session.stats?.totalReplies ?? 0}</strong>
           </div>
           <div className="stat-tile">
-            <span className="stat-label">Images Analyzed</span>
-            <strong className="stat-value">{session.stats?.imageReplies ?? 0}</strong>
+            <span className="stat-label">Images (In / Gen)</span>
+            <strong className="stat-value">
+              {session.stats?.imageReplies ?? 0} / {session.stats?.imagesGenerated ?? 0}
+            </strong>
           </div>
           <div className="stat-tile">
             <span className="stat-label">Voice Notes (In / Out)</span>
@@ -1779,6 +1887,9 @@ export default function App() {
                           )}
                           {m.replyFormat === 'voice_note' && (
                             <span className="mini-pill mini-media">voice reply</span>
+                          )}
+                          {m.replyFormat === 'image' && (
+                            <span className="mini-pill mini-media">image reply</span>
                           )}
                           {m.reactionEmoji && (
                             <span className="mini-pill">{m.reactionEmoji}</span>
