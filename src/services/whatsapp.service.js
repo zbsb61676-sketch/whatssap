@@ -94,6 +94,7 @@ export class WhatsAppService {
     this.watchdogTimeoutMs = options.watchdogTimeoutMs ?? WATCHDOG_TIMEOUT_MS;
     this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS;
     this.versionTimeoutMs = options.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS;
+    this.presenceRefreshMs = options.presenceRefreshMs ?? Number(process.env.WA_PRESENCE_REFRESH_MS ?? 8000);
     this.pacer = options.pacer ?? new MessagePacer(options.pacerOptions);
     this.nemotron =
       options.nemotron ??
@@ -108,6 +109,7 @@ export class WhatsAppService {
     this.inflightBotTargets = new Map();
     this.incomingBatches = new Map();
     this.floodTracker = new Map();
+    this.presenceControllers = new Set();
     this.tts = options.tts ?? ttsService;
     this.documentService = options.documentService ?? documentService;
     this.imageService = options.imageService ?? imageGenerationService;
@@ -1418,15 +1420,70 @@ export class WhatsAppService {
     );
   }
 
+  /**
+   * Maintain a live WhatsApp "typing..." or "recording audio..." presence indicator while AI thinks,
+   * refreshing periodically so long generations (LLM / FLUX / TTS) do not time out on mobile clients.
+   */
+  startThinkingPresence(cleanTenantId, safeJid, initialMode = 'composing', enabled = true) {
+    if (!enabled) {
+      return { setMode() {}, stop() {} };
+    }
+
+    let currentMode = initialMode === 'recording' ? 'recording' : 'composing';
+    let stopped = false;
+
+    const sendPresence = (state) => {
+      const currentSession = this.sessions.get(cleanTenantId);
+      if (!currentSession || currentSession.status !== SESSION_STATUS.CONNECTED || !currentSession.sock) {
+        return;
+      }
+      currentSession.sock.sendPresenceUpdate?.(state, safeJid).catch(() => {});
+    };
+
+    sendPresence(currentMode);
+
+    const interval = setInterval(() => {
+      if (stopped) return;
+      sendPresence(currentMode);
+    }, Math.max(1000, this.presenceRefreshMs));
+    if (typeof interval.unref === 'function') {
+      interval.unref();
+    }
+
+    const controller = {
+      tenantId: cleanTenantId,
+      setMode: (nextMode) => {
+        if (stopped) return;
+        const normalized = nextMode === 'recording' ? 'recording' : 'composing';
+        if (normalized !== currentMode) {
+          currentMode = normalized;
+          sendPresence(currentMode);
+        }
+      },
+      stop: (sendPaused = true) => {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(interval);
+        this.presenceControllers.delete(controller);
+        if (sendPaused) {
+          sendPresence('paused');
+        }
+      },
+    };
+
+    this.presenceControllers.add(controller);
+    return controller;
+  }
+
   async executeImageSlashCommand(cleanTenantId, { msg, remoteJid, slashCmd, quotedText, previewText, isSelfChat, aiPublic }) {
     if (!aiPublic.imageGenEnabled) {
       return { skipped: true, reason: 'image_gen_disabled', remoteJid };
     }
 
-    try {
-      const safeJid = assertDirectChatJid(remoteJid);
-      const prompt = slashCmd.arg || quotedText;
-      if (!prompt) {
+    const safeJid = assertDirectChatJid(remoteJid);
+    const prompt = slashCmd.arg || quotedText;
+    if (!prompt) {
+      try {
         const hint = `Send */${slashCmd.name}* followed by an idea (or swipe-reply to a message). Example: \`/${slashCmd.name} astronaut drinking chai on Mars\``;
         await this.dispatchWhatsAppReply(cleanTenantId, {
           safeJid,
@@ -1436,8 +1493,20 @@ export class WhatsAppService {
           skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
         });
         return { replied: true, replyText: hint, replyFormat: 'text', isSelfChat };
+      } catch (error) {
+        return { replied: false, error: error?.message };
       }
+    }
 
+    const thinking = this.startThinkingPresence(
+      cleanTenantId,
+      safeJid,
+      'composing',
+      aiPublic.typingWhileThinking !== false
+    );
+    let delivered = false;
+
+    try {
       const rawConfig = this.nemotron.getConfig(cleanTenantId);
       const { apiKey } = this.nemotron.resolveApiKey(rawConfig);
       const generated = await this.imageService.generateImage(prompt, {
@@ -1464,6 +1533,7 @@ export class WhatsAppService {
         replyText: caption,
         skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
       });
+      delivered = true;
 
       this.nemotron.recordGeneratedImageReply(cleanTenantId, safeJid, {
         prompt,
@@ -1500,17 +1570,24 @@ export class WhatsAppService {
         timestamp: this.formatTimestamp(),
       });
       return { replied: false, error: error?.message };
+    } finally {
+      thinking.stop(!delivered);
     }
   }
 
   async executeDirectSlashCommand(cleanTenantId, { msg, remoteJid, slashCmd, quotedText, previewText, isSelfChat, aiPublic }) {
+    const safeJid = assertDirectChatJid(remoteJid);
+    const spokenInput = slashCmd.name === 'voice' ? slashCmd.arg || quotedText : '';
+    const thinking = spokenInput
+      ? this.startThinkingPresence(cleanTenantId, safeJid, 'recording', aiPublic.typingWhileThinking !== false)
+      : { setMode() {}, stop() {} };
+    let delivered = false;
+
     try {
-      const safeJid = assertDirectChatJid(remoteJid);
       let replyText = SLASH_HELP_TEXT;
       let voiceAudio = null;
 
       if (slashCmd.name === 'voice') {
-        const spokenInput = slashCmd.arg || quotedText;
         if (!spokenInput) {
           replyText = 'Send */voice* followed by the message to speak (or swipe-reply to a message with /voice).';
         } else {
@@ -1595,6 +1672,7 @@ export class WhatsAppService {
         replyText,
         skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
       });
+      delivered = true;
 
       const payload = {
         tenantId: cleanTenantId,
@@ -1622,6 +1700,8 @@ export class WhatsAppService {
         timestamp: this.formatTimestamp(),
       });
       return { replied: false, error: error?.message };
+    } finally {
+      thinking.stop(!delivered);
     }
   }
 
@@ -1667,6 +1747,18 @@ export class WhatsAppService {
       }
     }
 
+    const safeJid = assertDirectChatJid(remoteJid);
+    const initialVoiceLikely =
+      aiPublic.voiceReplyMode === 'always' ||
+      (aiPublic.voiceReplyMode === 'match_voice' && mediaPayload?.kind === 'audio');
+    const thinking = this.startThinkingPresence(
+      cleanTenantId,
+      safeJid,
+      initialVoiceLikely ? 'recording' : 'composing',
+      aiPublic.typingWhileThinking !== false
+    );
+    let delivered = false;
+
     try {
       let linkContext = null;
       if (!mediaPayload && aiPublic.linkReaderEnabled && this.linkService) {
@@ -1681,8 +1773,6 @@ export class WhatsAppService {
         command,
         isSelfChat,
       });
-
-      const safeJid = assertDirectChatJid(remoteJid);
 
       const reactionEmoji =
         aiPublic.reactionsEnabled && !isSelfChat && !command
@@ -1700,6 +1790,7 @@ export class WhatsAppService {
 
       let voiceAudio = null;
       if (wantsVoiceReply && this.tts) {
+        thinking.setMode('recording');
         try {
           voiceAudio = await this.tts.synthesizeVoiceNote(aiResult.replyText, {
             voice: aiPublic.voiceName,
@@ -1709,6 +1800,7 @@ export class WhatsAppService {
           });
         } catch {
           voiceAudio = null;
+          thinking.setMode('composing');
         }
       }
 
@@ -1726,6 +1818,7 @@ export class WhatsAppService {
         replyText: aiResult.replyText,
         skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
       });
+      delivered = true;
 
       if (aiPublic.busyModeEnabled && !isSelfChat) {
         this.nemotron.recordCatchupItem(cleanTenantId, {
@@ -1768,6 +1861,8 @@ export class WhatsAppService {
         timestamp: this.formatTimestamp(),
       });
       return { replied: false, error: error?.message };
+    } finally {
+      thinking.stop(!delivered);
     }
   }
 
@@ -1777,6 +1872,11 @@ export class WhatsAppService {
   async disconnect(tenantId, wipeAuth = false) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     this.clearTenantBatches(cleanTenantId, 'disconnected');
+    for (const ctrl of Array.from(this.presenceControllers)) {
+      if (ctrl.tenantId === cleanTenantId) {
+        ctrl.stop(false);
+      }
+    }
     const sessionPath = getSessionPath(cleanTenantId, this.sessionsBaseDir, this.sessionsDirName);
     const session = this.sessions.get(cleanTenantId);
 
@@ -1853,6 +1953,9 @@ export class WhatsAppService {
    */
   async shutdown() {
     this.reminders.stopScheduler();
+    for (const ctrl of Array.from(this.presenceControllers)) {
+      ctrl.stop(false);
+    }
     for (const batchKey of Array.from(this.incomingBatches.keys())) {
       const batch = this.incomingBatches.get(batchKey);
       if (batch) {

@@ -283,6 +283,7 @@ export class NemotronService {
       audioModel: (process.env.NEMOTRON_AUDIO_MODEL || NEMOTRON_DEFAULT_AUDIO_MODEL).trim(),
       maxMediaBytes: Number(process.env.NEMOTRON_MAX_MEDIA_BYTES ?? DEFAULT_MAX_MEDIA_BYTES),
       debounceMs: Number(process.env.NEMOTRON_DEBOUNCE_MS ?? 3500),
+      typingWhileThinking: process.env.NEMOTRON_TYPING_WHILE_THINKING !== 'false',
       reactionsEnabled: process.env.NEMOTRON_REACTIONS_ENABLED !== 'false',
       voiceReplyMode: 'match_voice', // 'off' | 'match_voice' | 'always'
       voiceName: (process.env.NEMOTRON_VOICE_NAME || DEFAULT_TTS_VOICE).trim(),
@@ -372,6 +373,7 @@ export class NemotronService {
       audioModel: config.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL,
       maxMediaBytes: Number(config.maxMediaBytes ?? DEFAULT_MAX_MEDIA_BYTES),
       debounceMs: Number(config.debounceMs ?? 3500),
+      typingWhileThinking: config.typingWhileThinking !== false,
       reactionsEnabled: config.reactionsEnabled !== false,
       voiceReplyMode:
         config.voiceReplyMode === 'always' || config.voiceReplyMode === 'off'
@@ -621,6 +623,10 @@ export class NemotronService {
           : current.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL,
       maxMediaBytes: Number(current.maxMediaBytes ?? DEFAULT_MAX_MEDIA_BYTES),
       debounceMs,
+      typingWhileThinking:
+        updates.typingWhileThinking !== undefined
+          ? Boolean(updates.typingWhileThinking)
+          : current.typingWhileThinking !== false,
       reactionsEnabled:
         updates.reactionsEnabled !== undefined
           ? Boolean(updates.reactionsEnabled)

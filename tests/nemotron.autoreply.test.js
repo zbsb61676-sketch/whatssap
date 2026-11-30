@@ -1526,3 +1526,128 @@ test('AI image generator & meme creator (/imagine, /meme, and REST preview) work
   const dash = service.getChatDashboard('t_img');
   assert.equal(dash.stats.imagesGenerated, 2);
 });
+
+test('Typing and recording indicators activate immediately while AI thinks and clean up on errors', async (t) => {
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const timeline = [];
+  let shouldFailLlm = false;
+
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async () => {
+      timeline.push('llm:start');
+      await new Promise((r) => setTimeout(r, 30));
+      if (shouldFailLlm) {
+        throw new Error('NIM timeout');
+      }
+      timeline.push('llm:done');
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: 'nvidia/nemotron-3-ultra-550b-a55b',
+            choices: [{ message: { content: 'Done thinking!' } }],
+          };
+        },
+      };
+    },
+  });
+
+  nemotron.updateConfig('t_typing', {
+    enabled: true,
+    apiKey: 'nvapi-typing-key-1234',
+    debounceMs: 0,
+    typingWhileThinking: true,
+    reactionsEnabled: false,
+    voiceReplyMode: 'off',
+    skipQuietHours: true,
+  });
+
+  const imageSvc = new ImageGenerationService({
+    fetchFn: async () => {
+      timeline.push('flux:start');
+      await new Promise((r) => setTimeout(r, 20));
+      timeline.push('flux:done');
+      return {
+        ok: true,
+        async json() {
+          return { artifacts: [{ base64: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]).toString('base64') }] };
+        },
+      };
+    },
+  });
+
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    imageService: imageSvc,
+    disableReminderScheduler: true,
+    presenceRefreshMs: 1000,
+    emitToTenant: () => {},
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net' },
+        end() {},
+        async sendPresenceUpdate(state) {
+          timeline.push(`presence:${state}`);
+        },
+        async sendMessage() {
+          timeline.push('msg:sent');
+          return { key: { id: `m-${timeline.length}` } };
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  await service.initializeSession('t_typing');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  const dmJid = '919876512345@s.whatsapp.net';
+
+  // 1. Standard DM: composing starts BEFORE llm:start and ends with paused after send
+  await service.handleIncomingMessage('t_typing', {
+    key: { id: 'typ-1', fromMe: false, remoteJid: dmJid },
+    message: { conversation: 'Think carefully about this' },
+  });
+  const composingIdx = timeline.indexOf('presence:composing');
+  const llmStartIdx = timeline.indexOf('llm:start');
+  assert.ok(composingIdx !== -1 && llmStartIdx !== -1 && composingIdx < llmStartIdx);
+  assert.equal(timeline.at(-1), 'presence:paused');
+
+  // 2. /imagine command: composing starts BEFORE flux:start
+  timeline.length = 0;
+  await service.handleIncomingMessage('t_typing', {
+    key: { id: 'typ-2', fromMe: false, remoteJid: dmJid },
+    message: { conversation: '/imagine coffee cup' },
+  });
+  assert.ok(timeline.indexOf('presence:composing') < timeline.indexOf('flux:start'));
+  assert.equal(timeline.at(-1), 'presence:paused');
+
+  // 3. LLM error still cleans up by emitting paused so typing never gets stuck
+  timeline.length = 0;
+  shouldFailLlm = true;
+  const errRes = await service.handleIncomingMessage('t_typing', {
+    key: { id: 'typ-3', fromMe: false, remoteJid: dmJid },
+    message: { conversation: 'Fail cleanly' },
+  });
+  assert.equal(errRes.replied, false);
+  assert.equal(timeline[0], 'presence:composing');
+  assert.equal(timeline.at(-1), 'presence:paused');
+
+  await service.shutdown();
+});

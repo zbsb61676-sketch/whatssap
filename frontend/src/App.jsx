@@ -59,6 +59,7 @@ export default function App() {
   const [aiVisionModel, setAiVisionModel] = useState('nvidia/nemotron-3.5-super-vl-120b-a12b');
   const [aiAudioModel, setAiAudioModel] = useState('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
   const [aiDebounceMs, setAiDebounceMs] = useState(3500);
+  const [aiTypingWhileThinking, setAiTypingWhileThinking] = useState(true);
   const [aiReactionsEnabled, setAiReactionsEnabled] = useState(true);
   const [aiVoiceReplyMode, setAiVoiceReplyMode] = useState('match_voice');
   const [aiVoiceName, setAiVoiceName] = useState('en-IN-PrabhatNeural');
@@ -158,6 +159,7 @@ export default function App() {
     setAiVisionModel(session.ai.visionModel || 'nvidia/nemotron-3.5-super-vl-120b-a12b');
     setAiAudioModel(session.ai.audioModel || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
     setAiDebounceMs(session.ai.debounceMs ?? 3500);
+    setAiTypingWhileThinking(session.ai.typingWhileThinking !== false);
     setAiReactionsEnabled(session.ai.reactionsEnabled !== false);
     setAiVoiceReplyMode(session.ai.voiceReplyMode || 'match_voice');
     setAiVoiceName(session.ai.voiceName || 'en-IN-PrabhatNeural');
@@ -289,6 +291,7 @@ export default function App() {
     visionModel: aiVisionModel,
     audioModel: aiAudioModel,
     debounceMs: Number(aiDebounceMs),
+    typingWhileThinking: aiTypingWhileThinking,
     reactionsEnabled: aiReactionsEnabled,
     voiceReplyMode: aiVoiceReplyMode,
     voiceName: aiVoiceName,
@@ -929,6 +932,15 @@ export default function App() {
                 onChange={(e) => setAiAutoLanguageVoice(e.target.checked)}
               />
               <span>Smart Bilingual Voice Auto-Switch (auto-switch Hindi &amp; English neural voices)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiTypingWhileThinking}
+                onChange={(e) => setAiTypingWhileThinking(e.target.checked)}
+              />
+              <span>Show Live Typing / Recording Status While AI Is Thinking</span>
             </label>
 
             <label className="checkbox-row">
