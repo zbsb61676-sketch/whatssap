@@ -10,7 +10,7 @@ import { closeSocket, emitToTenant, initSocket } from '../src/core/socket.js';
 import { buildImagePrompt, detectImageMime, ImageGenerationService, resolveImageEndpoint } from '../src/services/image.service.js';
 import { assertSafePublicUrl, extractUrlsFromText, LinkService, parseYouTubeVideoId } from '../src/services/link.service.js';
 import { MessagePacer } from '../src/services/message.pacer.js';
-import { detectMessageVibe, NemotronService, parseSlashCommand, pickReactionEmoji, stripReasoningTags } from '../src/services/nemotron.service.js';
+import { detectMessageVibe, extractGeneratedImageTag, NemotronService, parseSlashCommand, pickReactionEmoji, stripReasoningTags } from '../src/services/nemotron.service.js';
 import { DocumentService } from '../src/services/document.service.js';
 import { parseReminderInput } from '../src/services/reminder.service.js';
 import { autoSelectVoice, cleanTextForSpeech, detectSpeechLanguage, TtsService } from '../src/services/tts.service.js';
@@ -1648,6 +1648,126 @@ test('Typing and recording indicators activate immediately while AI thinks and c
   assert.equal(errRes.replied, false);
   assert.equal(timeline[0], 'presence:composing');
   assert.equal(timeline.at(-1), 'presence:paused');
+
+  await service.shutdown();
+});
+
+test('Natural-language image requests via [[GENERATE_IMAGE]] send real WhatsApp images', async (t) => {
+  assert.deepEqual(extractGeneratedImageTag('[[GENERATE_IMAGE: neon lotus at night]]'), {
+    mode: 'imagine',
+    prompt: 'neon lotus at night',
+    extraText: '',
+  });
+  assert.deepEqual(extractGeneratedImageTag('Here it is!\n[[GENERATE_MEME: cat debugging prod]]'), {
+    mode: 'meme',
+    prompt: 'cat debugging prod',
+    extraText: 'Here it is!',
+  });
+  assert.equal(extractGeneratedImageTag('Normal conversation reply'), null);
+
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const promptsSent = [];
+  const nemotron = new NemotronService({
+    sessionsBaseDir: baseDir,
+    fetchFn: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      promptsSent.push(body);
+      return {
+        ok: true,
+        async json() {
+          return {
+            model: body.model,
+            choices: [
+              {
+                message: {
+                  content: '[[GENERATE_IMAGE: Cyberpunk neon lotus glowing over Mumbai rain]]',
+                },
+              },
+            ],
+          };
+        },
+      };
+    },
+  });
+  nemotron.updateConfig('t_nl_img', {
+    enabled: true,
+    apiKey: 'nvapi-nl-key-1234',
+    debounceMs: 0,
+    skipQuietHours: true,
+  });
+
+  const fluxCalls = [];
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const imageSvc = new ImageGenerationService({
+    fetchFn: async (url, init) => {
+      fluxCalls.push(JSON.parse(init.body));
+      return {
+        ok: true,
+        async json() {
+          return { artifacts: [{ base64: fakePng.toString('base64') }] };
+        },
+      };
+    },
+  });
+
+  const sent = [];
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    imageService: imageSvc,
+    disableReminderScheduler: true,
+    emitToTenant: () => {},
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net', lid: '174814211883148:2@lid' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage(chatId, payload) {
+          sent.push({ chatId, payload });
+          return { key: { id: `nl-${sent.length}` } };
+        },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  await service.initializeSession('t_nl_img');
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  const selfLid = '174814211883148@lid';
+  const res = await service.handleIncomingMessage('t_nl_img', {
+    key: { id: 'nl-req-1', fromMe: true, remoteJid: selfLid },
+    message: { conversation: 'generate me a neon lotus wallpaper' },
+  });
+
+  assert.equal(res.replied, true);
+  assert.equal(res.replyFormat, 'image');
+  assert.equal(res.modality, 'command_imagine');
+  assert.ok(promptsSent[0].messages[0].content.includes('Gateway Image & Meme Tool'));
+  assert.equal(fluxCalls[0].prompt, 'Cyberpunk neon lotus glowing over Mumbai rain');
+  assert.equal(sent[0].chatId, selfLid);
+  assert.ok(Buffer.isBuffer(sent[0].payload.image));
+  assert.equal(sent[0].payload.mimetype, 'image/png');
+  assert.equal(sent[0].payload.caption.includes('[[GENERATE_IMAGE'), false);
+
+  const hist = service.getChatHistory('t_nl_img', selfLid);
+  assert.equal(hist.messages.at(-1).replyFormat, 'image');
+  assert.equal(hist.messages.at(-1).content.includes('[[GENERATE_IMAGE'), false);
+  assert.equal(service.getChatDashboard('t_nl_img').stats.imagesGenerated, 1);
 
   await service.shutdown();
 });

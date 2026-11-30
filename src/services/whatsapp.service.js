@@ -37,6 +37,7 @@ import { linkService } from './link.service.js';
 import { MessagePacer } from './message.pacer.js';
 import {
   BUSY_PRESETS,
+  extractGeneratedImageTag,
   NemotronService,
   nemotronService,
   parseSlashCommand,
@@ -1773,6 +1774,85 @@ export class WhatsAppService {
         command,
         isSelfChat,
       });
+
+      const inlineImageCmd = aiPublic.imageGenEnabled
+        ? extractGeneratedImageTag(aiResult.replyText)
+        : null;
+
+      if (inlineImageCmd?.prompt) {
+        thinking.setMode('composing');
+        const reactionEmoji = aiPublic.reactionsEnabled && !isSelfChat ? '🎨' : null;
+        try {
+          const rawConfig = this.nemotron.getConfig(cleanTenantId);
+          const { apiKey } = this.nemotron.resolveApiKey(rawConfig);
+          const generated = await this.imageService.generateImage(inlineImageCmd.prompt, {
+            mode: inlineImageCmd.mode,
+            apiKey,
+            provider: aiPublic.provider,
+            baseUrl: aiPublic.baseUrl,
+            model: aiPublic.imageGenModel,
+            endpoint: aiPublic.imageGenEndpoint,
+          });
+          const caption =
+            inlineImageCmd.extraText ||
+            `🎨 *AI ${inlineImageCmd.mode === 'meme' ? 'Meme' : 'Image'}:* ${inlineImageCmd.prompt}`;
+
+          await this.dispatchWhatsAppReply(cleanTenantId, {
+            safeJid,
+            targetKey: latest.msg?.key,
+            reactionEmoji,
+            imagePayload: {
+              buffer: generated.buffer,
+              mimetype: generated.mimetype,
+              caption,
+            },
+            replyText: caption,
+            skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
+          });
+          delivered = true;
+
+          this.nemotron.recordReplyDelivery(cleanTenantId, safeJid, {
+            reactionEmoji,
+            imageGenerated: true,
+            replacementContent: caption,
+            generatedModel: generated.model,
+          });
+
+          const imgPayload = {
+            tenantId: cleanTenantId,
+            to: safeJid,
+            incomingText: previewText,
+            replyText: caption,
+            model: generated.model,
+            toneMode: aiResult.toneMode,
+            modality: inlineImageCmd.mode === 'meme' ? 'command_meme' : 'command_imagine',
+            replyFormat: 'image',
+            reactionEmoji,
+            batchedCount: entries.length,
+            isSelfChat,
+            timestamp: this.formatTimestamp(),
+            pacing: this.pacer.getTenantStats(cleanTenantId),
+          };
+          this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', imgPayload);
+          this.emitStatus(cleanTenantId);
+          this.onStateMutated?.();
+          return { replied: true, ...imgPayload };
+        } catch (imgErr) {
+          const fallbackMsg =
+            inlineImageCmd.extraText ||
+            `Couldn't generate that image right now (${imgErr?.message || 'image service error'}). Try \`/imagine ${inlineImageCmd.prompt}\` shortly!`;
+          await this.dispatchWhatsAppReply(cleanTenantId, {
+            safeJid,
+            targetKey: latest.msg?.key,
+            reactionEmoji: null,
+            replyText: fallbackMsg,
+            skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
+          });
+          delivered = true;
+          this.nemotron.recordReplyDelivery(cleanTenantId, safeJid, { replacementContent: fallbackMsg });
+          return { replied: true, replyText: fallbackMsg, replyFormat: 'text', isSelfChat };
+        }
+      }
 
       const reactionEmoji =
         aiPublic.reactionsEnabled && !isSelfChat && !command

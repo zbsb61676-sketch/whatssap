@@ -187,6 +187,20 @@ export const stripReasoningTags = (text) => {
     .trim();
 };
 
+/**
+ * Parse internal [[GENERATE_IMAGE: ...]] or [[GENERATE_MEME: ...]] tool tags emitted by Nemotron.
+ */
+export const extractGeneratedImageTag = (rawText) => {
+  const value = String(rawText ?? '');
+  const match = value.match(/\[\[GENERATE_(IMAGE|MEME):\s*([\s\S]+?)\]\]/i);
+  if (!match) return null;
+  return {
+    mode: match[1].toLowerCase() === 'meme' ? 'meme' : 'imagine',
+    prompt: match[2].trim(),
+    extraText: value.replace(match[0], '').trim(),
+  };
+};
+
 export const maskApiKey = (key) => {
   const value = String(key ?? '').trim();
   if (!value) return '';
@@ -1169,6 +1183,18 @@ export class NemotronService {
         ].join('\n')
       );
     }
+    if (config.imageGenEnabled !== false) {
+      parts.push(
+        [
+          'Gateway Image & Meme Tool (NVIDIA FLUX):',
+          '- You CAN create and send real images and memes directly in WhatsApp!',
+          '- NEVER say "I can\'t send images" or "I am a text-based AI".',
+          '- When the user asks you to generate, draw, create, or send an AI image/photo/artwork/wallpaper with a clear visual subject, respond with ONLY: [[GENERATE_IMAGE: <detailed vivid English visual prompt>]]',
+          '- When they ask to create/make/send a meme about a topic, respond with ONLY: [[GENERATE_MEME: <comedic meme visual scene>]]',
+          '- Note: Do NOT trigger [[GENERATE_IMAGE]] when someone is asking for a real personal photo (like a receipt, screenshot, or homework). Only generate creative images/memes when asked to create/draw/generate one.',
+        ].join('\n')
+      );
+    }
     if (config.knowledgeBase) {
       parts.push(`Reference Knowledge Base & Rules:\n${config.knowledgeBase}`);
     }
@@ -1454,8 +1480,12 @@ export class NemotronService {
   /**
    * Update persisted delivery metadata (voice-note reply count / reaction emoji) once WhatsApp send succeeds.
    */
-  recordReplyDelivery(tenantId, senderJid, { voiceOut = false, reactionEmoji = null } = {}) {
-    if (!voiceOut && !reactionEmoji) return;
+  recordReplyDelivery(
+    tenantId,
+    senderJid,
+    { voiceOut = false, reactionEmoji = null, imageGenerated = false, replacementContent = null, generatedModel = null } = {}
+  ) {
+    if (!voiceOut && !reactionEmoji && !imageGenerated && !replacementContent) return;
     const { cleanTenantId, historyMap, statsObj } = this.ensureTenantStorageLoaded(tenantId);
     const canonicalSender = stripDeviceFromJid(senderJid);
     const entry = historyMap.get(canonicalSender);
@@ -1463,11 +1493,17 @@ export class NemotronService {
     if (voiceOut) {
       statsObj.voiceOutReplies = (statsObj.voiceOutReplies || 0) + 1;
     }
+    if (imageGenerated) {
+      statsObj.imagesGenerated = (statsObj.imagesGenerated || 0) + 1;
+    }
 
     if (entry && Array.isArray(entry.messages) && entry.messages.length > 0) {
       const lastMsg = entry.messages[entry.messages.length - 1];
       if (lastMsg.role === 'assistant') {
         if (voiceOut) lastMsg.replyFormat = 'voice_note';
+        if (imageGenerated) lastMsg.replyFormat = 'image';
+        if (replacementContent) lastMsg.content = replacementContent;
+        if (generatedModel) lastMsg.model = generatedModel;
         if (reactionEmoji) lastMsg.reactionEmoji = reactionEmoji;
       }
     }
