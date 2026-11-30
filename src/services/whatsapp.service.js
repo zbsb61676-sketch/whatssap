@@ -1609,13 +1609,28 @@ export class WhatsAppService {
       this.onStateMutated?.();
       return { replied: true, ...payload };
     } catch (error) {
+      const errorMsg = error?.message || 'Image generation failed';
       this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_error', {
         tenantId: cleanTenantId,
         remoteJid,
-        error: error?.message || 'Image generation failed',
+        error: errorMsg,
         timestamp: this.formatTimestamp(),
       });
-      return { replied: false, error: error?.message };
+      try {
+        const notice = `⚠️ Couldn't generate image for "${prompt}" right now (${errorMsg}). Please try again in a moment!`;
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid,
+          altJid: msg?.key?.remoteJidAlt || null,
+          targetKey: msg?.key,
+          reactionEmoji: null,
+          replyText: notice,
+          skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
+        });
+        delivered = true;
+      } catch {
+        // Ignore secondary notice delivery error when socket is disconnected
+      }
+      return { replied: false, error: errorMsg };
     } finally {
       thinking.stop(!delivered);
     }
@@ -1856,6 +1871,7 @@ export class WhatsAppService {
 
           await this.dispatchWhatsAppReply(cleanTenantId, {
             safeJid,
+            altJid,
             targetKey: latest.msg?.key,
             reactionEmoji,
             imagePayload: {
@@ -1900,6 +1916,7 @@ export class WhatsAppService {
             `Couldn't generate that image right now (${imgErr?.message || 'image service error'}). Try \`/imagine ${inlineImageCmd.prompt}\` shortly!`;
           await this.dispatchWhatsAppReply(cleanTenantId, {
             safeJid,
+            altJid,
             targetKey: latest.msg?.key,
             reactionEmoji: null,
             replyText: fallbackMsg,

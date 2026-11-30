@@ -1162,7 +1162,7 @@ export default function App() {
             </div>
 
             <div>
-              <label className="label">Custom Image Endpoint (blank = auto NVIDIA FLUX)</label>
+              <label className="label">Custom Image Endpoint (blank = NVIDIA FLUX → free fallback)</label>
               <input
                 type="url"
                 value={aiImageGenEndpoint}

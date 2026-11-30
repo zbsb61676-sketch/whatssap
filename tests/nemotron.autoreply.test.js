@@ -1795,3 +1795,220 @@ test('Natural-language image requests via [[GENERATE_IMAGE]] send real WhatsApp 
 
   await service.shutdown();
 });
+
+test('ImageGenerationService handles NVCF 202 polling, 504 -> Pollinations -> AI Horde fallbacks, and /imagine error notices', async (t) => {
+  const fakeJpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, 1)]);
+  const fakeWebp = Buffer.concat([Buffer.from('RIFF\x00\x00\x00\x00WEBP'), Buffer.alloc(64, 2)]);
+  const fakePng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 3)]);
+
+  // 1. NVCF 202 async polling resolves via /v2/nvcf/pexec/status/:reqId
+  const pollUrls = [];
+  let nvPollAttempt = 0;
+  const asyncImgSvc = new ImageGenerationService({
+    pollIntervalMs: 0,
+    fetchFn: async (url, init) => {
+      pollUrls.push({ url, method: init?.method, headers: init?.headers });
+      if (url.includes('ai.api.nvidia.com/v1/genai/')) {
+        return {
+          ok: true,
+          status: 202,
+          headers: new Headers({ 'nvcf-reqid': 'req-abc-123' }),
+          async json() {
+            return { id: 'req-abc-123' };
+          },
+        };
+      }
+      if (url.endsWith('/req-abc-123')) {
+        nvPollAttempt += 1;
+        if (nvPollAttempt === 1) {
+          return { ok: true, status: 202, headers: new Headers(), async json() { return {}; } };
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          async json() {
+            return { artifacts: [{ base64: fakePng.toString('base64') }] };
+          },
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+
+  const polledImg = await asyncImgSvc.generateImage('neon peacock', { apiKey: 'nvapi-test' });
+  assert.equal(pollUrls[0].headers['NVCF-POLL-SECONDS'], '5');
+  assert.equal(pollUrls[1].url, 'https://api.nvcf.nvidia.com/v2/nvcf/pexec/status/req-abc-123');
+  assert.equal(polledImg.mimetype, 'image/png');
+
+  // 2. NVIDIA 504 -> HF FLUX.1-schnell Space SSE + WebP->PNG conversion, and cooldown skips broken NVIDIA next call
+  const fallbackCalls = [];
+  const hfFallbackSvc = new ImageGenerationService({
+    pollIntervalMs: 0,
+    cooldownMs: 60000,
+    webpToPngFn: async (buf) => (buf[0] === 0x52 ? fakePng : null),
+    fetchFn: async (url) => {
+      fallbackCalls.push(url);
+      if (url.includes('ai.api.nvidia.com')) {
+        return {
+          ok: false,
+          status: 504,
+          headers: new Headers({ 'nvcf-status': 'errored' }),
+          async json() {
+            return {};
+          },
+        };
+      }
+      if (url === 'https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer') {
+        return { ok: true, status: 200, async json() { return { event_id: 'ev-hf-1' }; } };
+      }
+      if (url === 'https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer/ev-hf-1') {
+        return {
+          ok: true,
+          status: 200,
+          async text() {
+            return 'event: complete\ndata: [{"url":"https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/file=/tmp/out.webp"}]\n\n';
+          },
+        };
+      }
+      if (url.endsWith('/tmp/out.webp')) {
+        return { ok: true, status: 200, async arrayBuffer() { return fakeWebp; } };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+
+  const fb1 = await hfFallbackSvc.generateImage('cyber car Mumbai', { apiKey: 'nvapi-test' });
+  assert.equal(fb1.model, 'hf/black-forest-labs/FLUX.1-schnell');
+  assert.equal(fb1.mimetype, 'image/png');
+  assert.equal(fallbackCalls.length, 4);
+
+  // Second request within cooldown skips straight to HF FLUX Space without hitting dead NVIDIA URL
+  const fb2 = await hfFallbackSvc.generateImage('cyber bike Pune', { apiKey: 'nvapi-test' });
+  assert.equal(fb2.model, 'hf/black-forest-labs/FLUX.1-schnell');
+  assert.equal(fallbackCalls.length, 7);
+  assert.equal(fallbackCalls[4], 'https://black-forest-labs-flux-1-schnell.hf.space/gradio_api/call/infer');
+
+  // 3a. HF Space error -> Pollinations fallback
+  const polSvc = new ImageGenerationService({
+    pollIntervalMs: 0,
+    fetchFn: async (url) => {
+      if (url.includes('ai.api.nvidia.com') || url.includes('hf.space')) {
+        return { ok: false, status: 503, headers: new Headers(), async json() { return {}; } };
+      }
+      if (url.startsWith('https://pollinations.ai/prompt/')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'image/jpeg', 'x-model-used': 'flux' }),
+          async arrayBuffer() { return fakeJpeg; },
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+  const polRes = await polSvc.generateImage('cyber boat Mumbai', { apiKey: 'nvapi-test' });
+  assert.equal(polRes.model, 'pollinations/flux');
+  assert.equal(polRes.mimetype, 'image/jpeg');
+
+  // 3b. HF Space + Pollinations 402 rate-limit -> falls back to AI Horde /check -> /status + WebP->PNG
+  const hordeSvc = new ImageGenerationService({
+    pollIntervalMs: 0,
+    webpToPngFn: async (buf) => (buf[0] === 0x52 ? fakePng : null),
+    fetchFn: async (url) => {
+      if (url.includes('ai.api.nvidia.com') || url.includes('hf.space')) {
+        return { ok: false, status: 504, headers: new Headers(), async json() { return {}; } };
+      }
+      if (url.startsWith('https://pollinations.ai/prompt/')) {
+        return {
+          ok: false,
+          status: 402,
+          headers: new Headers({ 'content-type': 'application/json' }),
+          async arrayBuffer() {
+            return Buffer.from(JSON.stringify({ error: { message: 'Free limit reached' } }));
+          },
+        };
+      }
+      if (url === 'https://stablehorde.net/api/v2/generate/async') {
+        return { ok: true, status: 202, async json() { return { id: 'horde-job-1', kudos: 5 }; } };
+      }
+      if (url === 'https://stablehorde.net/api/v2/generate/check/horde-job-1') {
+        return { ok: true, status: 200, async json() { return { done: true, faulted: false }; } };
+      }
+      if (url === 'https://stablehorde.net/api/v2/generate/status/horde-job-1') {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return { done: true, generations: [{ model: 'Deliberate', img: 'https://cdn.example/out.webp' }] };
+          },
+        };
+      }
+      if (url === 'https://cdn.example/out.webp') {
+        return { ok: true, status: 200, async arrayBuffer() { return fakeWebp; } };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+
+  const hordeRes = await hordeSvc.generateImage('retro tram in Kolkata', { apiKey: 'nvapi-test' });
+  assert.equal(hordeRes.model, 'horde/Deliberate');
+  assert.equal(hordeRes.mimetype, 'image/png');
+  assert.deepEqual(hordeRes.buffer, fakePng);
+
+  // 4. /imagine slash command total failure notifies WhatsApp user instead of silently hanging
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+  const nemotron = new NemotronService({ sessionsBaseDir: baseDir });
+  nemotron.updateConfig('t_img_err', {
+    enabled: true,
+    apiKey: 'nvapi-err-1234',
+    debounceMs: 0,
+    skipQuietHours: true,
+  });
+  const deadImgSvc = new ImageGenerationService({
+    pollIntervalMs: 0,
+    fetchFn: async () => ({ ok: false, status: 504, headers: new Headers(), async json() { return {}; }, async arrayBuffer() { return Buffer.alloc(0); } }),
+  });
+
+  const sent = [];
+  const errors = [];
+  let sock;
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    nemotron,
+    imageService: deadImgSvc,
+    disableReminderScheduler: true,
+    emitToTenant: (_tId, ev, p) => { if (ev === 'whatsapp:autoreply_error') errors.push(p); },
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    makeWASocket: () => {
+      const ev = new EventEmitter();
+      sock = {
+        ev,
+        user: { id: '911111111111:1@s.whatsapp.net' },
+        end() {},
+        async sendPresenceUpdate() {},
+        async sendMessage(chatId, payload) { sent.push({ chatId, payload }); return { key: { id: 'err-notice-1' } }; },
+      };
+      return sock;
+    },
+    useMultiFileAuthState: async (dir) => { fs.mkdirSync(dir, { recursive: true }); return { state: { creds: {}, keys: {} }, saveCreds: async () => {} }; },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  await service.initializeSession('t_img_err');
+  sock.ev.emit('connection.update', { connection: 'open' });
+  const failRes = await service.handleIncomingMessage('t_img_err', {
+    key: { id: 'fail-img-1', fromMe: false, remoteJid: '919876543210@s.whatsapp.net' },
+    message: { conversation: '/imagine failing prompt' },
+  });
+  assert.equal(failRes.replied, false);
+  assert.equal(errors.length, 1);
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].payload.text.includes("Couldn't generate image"));
+
+  await service.shutdown();
+});
