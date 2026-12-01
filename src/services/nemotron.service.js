@@ -232,7 +232,7 @@ export class NemotronService {
     this.sessionsBaseDir = options.sessionsBaseDir ?? process.cwd();
     this.sessionsDirName = options.sessionsDirName ?? (process.env.WA_SESSIONS_DIR || '.wa_sessions');
     this.fetchFn = options.fetchFn ?? fetch;
-    this.timeoutMs = options.timeoutMs ?? Number(process.env.NEMOTRON_TIMEOUT_MS ?? 45000);
+    this.timeoutMs = options.timeoutMs ?? Number(process.env.NEMOTRON_TIMEOUT_MS ?? 25000);
     this.maxHistoryMessages = options.maxHistoryMessages ?? 10;
     this.maxPersistedContacts = options.maxPersistedContacts ?? 200;
     this.onStateMutated =
@@ -1494,8 +1494,7 @@ export class NemotronService {
     return parts.join('\n\n');
   }
 
-  async callChatCompletions(config, apiKey, messages, modelOverride = null) {
-    const targetModel = modelOverride || config.model;
+  async executeChatRequest(config, apiKey, messages, targetModel, timeoutMs) {
     const url = `${config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     const headers = {
       'Content-Type': 'application/json',
@@ -1507,17 +1506,25 @@ export class NemotronService {
       headers['X-Title'] = 'WhatsApp Multi-Tenant Gateway';
     }
 
-    const response = await this.fetchFn(url, {
-      method: 'POST',
-      headers,
-      signal: AbortSignal.timeout(this.timeoutMs),
-      body: JSON.stringify({
-        model: targetModel,
-        messages,
-        temperature: config.temperature,
-        max_tokens: config.maxTokens,
-      }),
-    });
+    let response;
+    try {
+      response = await this.fetchFn(url, {
+        method: 'POST',
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          model: targetModel,
+          messages,
+          temperature: config.temperature,
+          max_tokens: config.maxTokens,
+        }),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new ValidationError(`AI model (${targetModel}) timed out after ${Math.round(timeoutMs / 1000)}s.`, 504);
+      }
+      throw new ValidationError(`AI network error: ${err?.message || 'request failed'}`, 502);
+    }
 
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -1543,6 +1550,30 @@ export class NemotronService {
       model: data?.model || targetModel,
       usage: data?.usage || null,
     };
+  }
+
+  getFallbackModel(config, primaryModel) {
+    const isOpenRouter = String(config?.baseUrl || '').includes('openrouter.ai');
+    const candidates = isOpenRouter
+      ? ['nvidia/llama-3.1-nemotron-70b-instruct', 'meta-llama/llama-3.1-8b-instruct:free']
+      : ['nvidia/llama-3.1-nemotron-70b-instruct', 'meta/llama-3.1-8b-instruct'];
+    return candidates.find((m) => m !== primaryModel) || null;
+  }
+
+  async callChatCompletions(config, apiKey, messages, modelOverride = null) {
+    const targetModel = modelOverride || config.model;
+    try {
+      return await this.executeChatRequest(config, apiKey, messages, targetModel, this.timeoutMs);
+    } catch (err) {
+      const status = err?.statusCode || 500;
+      const isRetryable = status === 504 || status === 502 || status === 503 || status === 429;
+      const fallbackModel = isRetryable ? this.getFallbackModel(config, targetModel) : null;
+      if (!fallbackModel) {
+        throw err;
+      }
+      const fallbackTimeout = Math.min(this.timeoutMs, 25000);
+      return await this.executeChatRequest(config, apiKey, messages, fallbackModel, fallbackTimeout);
+    }
   }
 
   /**
