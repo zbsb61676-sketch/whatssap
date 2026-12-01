@@ -924,6 +924,37 @@ export function useWhatsAppSocket(tenantId) {
     [callApi]
   );
 
+  const listCatalog = useCallback(async () => {
+    return callApi('/catalog', { method: 'GET' });
+  }, [callApi]);
+
+  const createCatalogProduct = useCallback(
+    async (payload) => {
+      const data = await callApi('/catalog', { body: payload });
+      appendLog('POST /catalog', `Added product "${data.name}"`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const deleteCatalogProduct = useCallback(
+    async (id) => {
+      const data = await callApi(`/catalog/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      appendLog('DELETE /catalog', `Removed product #${id}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const sendMorningDigest = useCallback(
+    async (phone) => {
+      const data = await callApi('/digest/send', { body: { phone } });
+      appendLog('POST /digest/send', `Sent Morning Digest to ${data.phone}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
   const listTenantSeats = useCallback(
     async (tid = tenantId) => {
       return callRootApi(`/api/tenants/${encodeURIComponent(tid)}/seats`, { method: 'GET' });
@@ -1046,6 +1077,10 @@ export function useWhatsAppSocket(tenantId) {
     updateBookingConfig,
     cancelBooking,
     testOrderLookup,
+    listCatalog,
+    createCatalogProduct,
+    deleteCatalogProduct,
+    sendMorningDigest,
     listTenantSeats,
     addTenantSeat,
     removeTenantSeat,

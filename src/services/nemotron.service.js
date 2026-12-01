@@ -302,6 +302,13 @@ export class NemotronService {
       orderLookupEnabled: false,
       orderLookupUrl: '',
       orderLookupHeader: '',
+      businessHoursEnabled: false,
+      businessStartHour: 9,
+      businessEndHour: 19,
+      afterHoursMessage: 'Thanks for reaching out! Our team is currently offline and will reply during business hours (9 AM - 7 PM).',
+      digestEnabled: false,
+      digestHour: 9,
+      digestPhone: '',
       mediaRepliesEnabled: process.env.NEMOTRON_MEDIA_ENABLED !== 'false',
       visionModel: (process.env.NEMOTRON_VISION_MODEL || NEMOTRON_DEFAULT_VISION_MODEL).trim(),
       audioModel: (process.env.NEMOTRON_AUDIO_MODEL || NEMOTRON_DEFAULT_AUDIO_MODEL).trim(),
@@ -409,6 +416,13 @@ export class NemotronService {
       orderLookupEnabled: Boolean(config.orderLookupEnabled),
       orderLookupUrl: config.orderLookupUrl || '',
       hasOrderLookupHeader: Boolean(config.orderLookupHeader),
+      businessHoursEnabled: Boolean(config.businessHoursEnabled),
+      businessStartHour: Number(config.businessStartHour ?? 9),
+      businessEndHour: Number(config.businessEndHour ?? 19),
+      afterHoursMessage: config.afterHoursMessage || '',
+      digestEnabled: Boolean(config.digestEnabled),
+      digestHour: Number(config.digestHour ?? 9),
+      digestPhone: config.digestPhone || '',
       mediaRepliesEnabled: config.mediaRepliesEnabled !== false,
       visionModel: config.visionModel || NEMOTRON_DEFAULT_VISION_MODEL,
       audioModel: config.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL,
@@ -667,6 +681,25 @@ export class NemotronService {
         typeof updates.orderLookupHeader === 'string' && updates.orderLookupHeader.trim()
           ? updates.orderLookupHeader.trim()
           : current.orderLookupHeader || '',
+      businessHoursEnabled:
+        updates.businessHoursEnabled !== undefined
+          ? Boolean(updates.businessHoursEnabled)
+          : Boolean(current.businessHoursEnabled),
+      businessStartHour: Math.min(23, Math.max(0, Number(updates.businessStartHour ?? current.businessStartHour ?? 9))),
+      businessEndHour: Math.min(23, Math.max(0, Number(updates.businessEndHour ?? current.businessEndHour ?? 19))),
+      afterHoursMessage:
+        typeof updates.afterHoursMessage === 'string'
+          ? updates.afterHoursMessage.trim()
+          : current.afterHoursMessage || '',
+      digestEnabled:
+        updates.digestEnabled !== undefined
+          ? Boolean(updates.digestEnabled)
+          : Boolean(current.digestEnabled),
+      digestHour: Math.min(23, Math.max(0, Number(updates.digestHour ?? current.digestHour ?? 9))),
+      digestPhone:
+        typeof updates.digestPhone === 'string'
+          ? updates.digestPhone.trim()
+          : current.digestPhone || '',
       mediaRepliesEnabled:
         updates.mediaRepliesEnabled !== undefined
           ? Boolean(updates.mediaRepliesEnabled)

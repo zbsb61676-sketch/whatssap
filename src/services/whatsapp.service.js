@@ -34,6 +34,7 @@ import {
 import { AlertService, alertService } from './alert.service.js';
 import { BookingService, bookingService, extractBookingTag } from './booking.service.js';
 import { CampaignService, campaignService } from './campaign.service.js';
+import { CatalogService, catalogService } from './catalog.service.js';
 import { OrderLookupService, orderLookupService, extractOrderQueryId } from './order.service.js';
 import { documentService } from './document.service.js';
 import { imageGenerationService } from './image.service.js';
@@ -237,6 +238,16 @@ export class WhatsAppService {
           })
         : bookingService);
     this.orders = options.orders ?? orderLookupService;
+    this.catalog =
+      options.catalog ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new CatalogService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+            onStateMutated: this.onStateMutated,
+          })
+        : catalogService);
+    this.digestSentDates = new Map(); // tenantId -> YYYY-MM-DD
     this.logger = options.logger ?? pino({ level: 'silent' });
     this.qrcodeLib = options.qrcodeLib ?? qrcode;
 
@@ -315,6 +326,7 @@ export class WhatsAppService {
     this.templates.deleteTenant(cleanTenantId);
     this.sequences.deleteTenant(cleanTenantId);
     this.bookings.deleteTenant(cleanTenantId);
+    this.catalog.deleteTenant(cleanTenantId);
     this.pacer.clearTenant(cleanTenantId);
     this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
       tenantId: cleanTenantId,
@@ -539,6 +551,76 @@ export class WhatsAppService {
       orderId,
       customerPhone: phone,
     });
+  }
+
+  listCatalogProducts(tenantId) {
+    return this.catalog.listProducts(sanitizeTenantId(tenantId));
+  }
+
+  createCatalogProduct(tenantId, payload) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const created = this.catalog.createProduct(cleanId, payload);
+    this.emitStatus(cleanId);
+    return created;
+  }
+
+  deleteCatalogProduct(tenantId, productId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const res = this.catalog.deleteProduct(cleanId, productId);
+    this.emitStatus(cleanId);
+    return res;
+  }
+
+  isWithinBusinessHours(cfg, nowMs = Date.now()) {
+    if (!cfg?.businessHoursEnabled) return true;
+    const tzOffsetMin = Number(process.env.WA_TZ_OFFSET_MINUTES ?? 330);
+    const shifted = new Date(nowMs + tzOffsetMin * 60000);
+    const hour = shifted.getUTCHours();
+    const start = Number(cfg.businessStartHour ?? 9);
+    const end = Number(cfg.businessEndHour ?? 19);
+    if (start <= end) {
+      return hour >= start && hour < end;
+    }
+    return hour >= start || hour < end;
+  }
+
+  buildMorningDigest(tenantId, nowMs = Date.now()) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const dashboard = this.nemotron.getChatDashboard(cleanId);
+    const funnel = dashboard.leadFunnel || {};
+    const today = new Date(nowMs + Number(process.env.WA_TZ_OFFSET_MINUTES ?? 330) * 60000)
+      .toISOString()
+      .slice(0, 10);
+    const bookingsToday = this.bookings
+      .listBookings(cleanId)
+      .filter((b) => b.status === 'confirmed' && b.date === today);
+    const campaigns = this.campaigns.listCampaigns(cleanId);
+
+    const lines = [
+      `☀️ *Daily Business Digest (${today})*`,
+      `Workspace: *${cleanId}*`,
+      `• Total AI Replies: ${dashboard.stats?.totalReplies ?? 0}`,
+      `• Leads: ${funnel.total ?? 0} total (${funnel.interested ?? 0} Interested, ${funnel.follow_up ?? 0} Follow-Up, ${funnel.converted ?? 0} Converted)`,
+      `• Today's Bookings: ${bookingsToday.length}${bookingsToday.length ? ` (${bookingsToday.map((b) => `${b.time} ${b.contactName || ''}`.trim()).join(', ')})` : ''}`,
+      `• Campaigns: ${campaigns.filter((c) => c.status === 'running').length} running, ${campaigns.filter((c) => c.status === 'completed').length} completed`,
+    ];
+    return lines.join('\n');
+  }
+
+  async sendMorningDigest(tenantId, targetPhone = '') {
+    const cleanId = sanitizeTenantId(tenantId);
+    const session = this.sessions.get(cleanId);
+    if (!session || session.status !== SESSION_STATUS.CONNECTED || !session.sock) {
+      throw new ValidationError('Connect WhatsApp before sending the Morning Digest.', 400);
+    }
+    const cfg = this.nemotron.getConfig(cleanId);
+    const phone = String(targetPhone || cfg.digestPhone || session.phoneNumber || '').trim();
+    if (!phone) {
+      throw new ValidationError('Provide a target phone number or connect WhatsApp first.', 400);
+    }
+    const text = this.buildMorningDigest(cleanId);
+    const res = await this.sendMessage(cleanId, { phone, message: text, skipQuietHours: true });
+    return { sent: true, phone, text, messageId: res?.messageId || null };
   }
 
   async importKnowledgeBase(tenantId, { mode = 'url', url = '', fileName = 'notes.txt', contentBase64 = '', append = true } = {}) {
@@ -2481,6 +2563,17 @@ export class WhatsAppService {
         const slots = this.bookings.getAvailableSlots(cleanTenantId, today).slice(0, 8);
         contextParts.push(
           `[APPOINTMENT_BOOKING_ENABLED: "${bookingCfg.bookingTitle}", today=${today}, available_today=${slots.join(', ') || 'none'}. If the user confirms a date & time, include [[BOOK_SLOT: YYYY-MM-DD | HH:MM | ${pushName || 'Customer'}]] in your reply.]`
+        );
+      }
+
+      const catalogCtx = !isSelfChat ? this.catalog.buildCatalogContext(cleanTenantId) : '';
+      if (catalogCtx) {
+        contextParts.push(catalogCtx);
+      }
+
+      if (!isSelfChat && fullAiConfig.businessHoursEnabled && !this.isWithinBusinessHours(fullAiConfig)) {
+        contextParts.push(
+          `[AFTER_HOURS_NOTICE: Business is currently closed (${fullAiConfig.businessStartHour}:00-${fullAiConfig.businessEndHour}:00). Politely mention: "${fullAiConfig.afterHoursMessage || 'We are currently offline and will respond during business hours.'}"]`
         );
       }
 

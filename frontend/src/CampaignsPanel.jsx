@@ -4,6 +4,7 @@ export default function CampaignsPanel({
   tenantId,
   campaigns = [],
   templates = [],
+  prefillRecipients = '',
   isConnected,
   maxRecipients = 25,
   createCampaign,
@@ -32,6 +33,12 @@ export default function CampaignsPanel({
     if (!tenantId || !listSequences) return;
     listSequences().then((list) => setSequences(Array.isArray(list) ? list : [])).catch(() => {});
   }, [tenantId, listSequences]);
+
+  useEffect(() => {
+    if (prefillRecipients) {
+      setRecipientsText(prefillRecipients);
+    }
+  }, [prefillRecipients]);
 
   const handleCreate = async (e) => {
     e.preventDefault();

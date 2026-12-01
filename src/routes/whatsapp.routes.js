@@ -54,6 +54,12 @@ export const createWhatsAppRouter = (service) => {
 
   router.post('/order-lookup/test', ctrl.testOrderLookup);
 
+  router.get('/catalog', ctrl.listCatalog);
+  router.post('/catalog', ctrl.createCatalogProduct);
+  router.delete('/catalog/:id', ctrl.deleteCatalogProduct);
+
+  router.post('/digest/send', ctrl.sendMorningDigest);
+
   router.post('/voice-test', ctrl.testVoice);
   router.post('/image-generate', ctrl.generateImage);
 

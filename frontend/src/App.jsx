@@ -39,6 +39,37 @@ const PROVIDER_URLS = {
   custom: '',
 };
 
+const INDUSTRY_PRESETS = [
+  {
+    id: 'ecommerce',
+    label: 'E-Commerce Store',
+    personaName: 'Store Assistant',
+    systemPrompt: 'You are a helpful e-commerce store assistant. Recommend matching products from our catalog, share prices and checkout links, and check live order status when asked.',
+    autoQualifyLeads: true,
+  },
+  {
+    id: 'realestate',
+    label: 'Real Estate Agent',
+    personaName: 'Property Advisor',
+    systemPrompt: 'You are a polite real estate advisor. Qualify buyer budget, preferred location, and timeline, and offer to book a site visit or consultation call.',
+    autoQualifyLeads: true,
+  },
+  {
+    id: 'clinic',
+    label: 'Clinic / Salon',
+    personaName: 'Front Desk',
+    systemPrompt: 'You are a warm clinic/salon receptionist. Answer service & pricing questions clearly and help customers book an available appointment slot.',
+    autoQualifyLeads: true,
+  },
+  {
+    id: 'saas',
+    label: 'SaaS Support',
+    personaName: 'Product Specialist',
+    systemPrompt: 'You are a concise SaaS product specialist. Answer onboarding questions using our Knowledge Base, troubleshoot issues, and book product demos for interested teams.',
+    autoQualifyLeads: true,
+  },
+];
+
 function normalizeFallbackPhone(raw) {
   let digits = String(raw || '').replace(/\D/g, '');
   if (digits.startsWith('00')) digits = digits.substring(2);
@@ -99,7 +130,19 @@ export default function App() {
   const [aiOrderLookupEnabled, setAiOrderLookupEnabled] = useState(false);
   const [aiOrderLookupUrl, setAiOrderLookupUrl] = useState('');
   const [aiOrderLookupHeader, setAiOrderLookupHeader] = useState('');
+  const [aiBusinessHoursEnabled, setAiBusinessHoursEnabled] = useState(false);
+  const [aiBusinessStart, setAiBusinessStart] = useState(9);
+  const [aiBusinessEnd, setAiBusinessEnd] = useState(19);
+  const [aiAfterHoursMsg, setAiAfterHoursMsg] = useState('');
+  const [aiDigestEnabled, setAiDigestEnabled] = useState(false);
+  const [aiDigestPhone, setAiDigestPhone] = useState('');
   const [bookingOverview, setBookingOverview] = useState(null);
+  const [catalogProducts, setCatalogProducts] = useState([]);
+  const [prodName, setProdName] = useState('');
+  const [prodPrice, setProdPrice] = useState('');
+  const [prodDesc, setProdDesc] = useState('');
+  const [prodBuyUrl, setProdBuyUrl] = useState('');
+  const [campaignPrefill, setCampaignPrefill] = useState('');
   const [aiMediaRepliesEnabled, setAiMediaRepliesEnabled] = useState(true);
   const [aiVisionModel, setAiVisionModel] = useState('nvidia/nemotron-3.5-super-vl-120b-a12b');
   const [aiAudioModel, setAiAudioModel] = useState('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
@@ -233,6 +276,10 @@ export default function App() {
     updateBookingConfig,
     cancelBooking,
     testOrderLookup,
+    listCatalog,
+    createCatalogProduct,
+    deleteCatalogProduct,
+    sendMorningDigest,
     listTenantSeats,
     addTenantSeat,
     removeTenantSeat,
@@ -260,6 +307,12 @@ export default function App() {
     setAiAutoQualify(Boolean(session.ai.autoQualifyLeads));
     setAiOrderLookupEnabled(Boolean(session.ai.orderLookupEnabled));
     setAiOrderLookupUrl(session.ai.orderLookupUrl || '');
+    setAiBusinessHoursEnabled(Boolean(session.ai.businessHoursEnabled));
+    setAiBusinessStart(Number(session.ai.businessStartHour ?? 9));
+    setAiBusinessEnd(Number(session.ai.businessEndHour ?? 19));
+    setAiAfterHoursMsg(session.ai.afterHoursMessage || '');
+    setAiDigestEnabled(Boolean(session.ai.digestEnabled));
+    setAiDigestPhone(session.ai.digestPhone || '');
     setAiMediaRepliesEnabled(session.ai.mediaRepliesEnabled !== false);
     setAiVisionModel(session.ai.visionModel || 'nvidia/nemotron-3.5-super-vl-120b-a12b');
     setAiAudioModel(session.ai.audioModel || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
@@ -451,6 +504,12 @@ export default function App() {
     orderLookupEnabled: aiOrderLookupEnabled,
     orderLookupUrl: aiOrderLookupUrl,
     ...(aiOrderLookupHeader.trim() ? { orderLookupHeader: aiOrderLookupHeader.trim() } : {}),
+    businessHoursEnabled: aiBusinessHoursEnabled,
+    businessStartHour: Number(aiBusinessStart),
+    businessEndHour: Number(aiBusinessEnd),
+    afterHoursMessage: aiAfterHoursMsg,
+    digestEnabled: aiDigestEnabled,
+    digestPhone: aiDigestPhone,
     mediaRepliesEnabled: aiMediaRepliesEnabled,
     visionModel: aiVisionModel,
     audioModel: aiAudioModel,
@@ -485,7 +544,8 @@ export default function App() {
     if (!auth.authenticated || !tenantId) return;
     listTemplates().then((list) => setTemplates(Array.isArray(list) ? list : [])).catch(() => {});
     getBookings().then((data) => setBookingOverview(data)).catch(() => {});
-  }, [auth.authenticated, tenantId, listTemplates, getBookings]);
+    listCatalog().then((list) => setCatalogProducts(Array.isArray(list) ? list : [])).catch(() => {});
+  }, [auth.authenticated, tenantId, listTemplates, getBookings, listCatalog]);
 
   const handleSaveAiConfig = async (e) => {
     e.preventDefault();
@@ -1294,6 +1354,7 @@ export default function App() {
             tenantId={tenantId}
             campaigns={session.campaigns || []}
             templates={templates}
+            prefillRecipients={campaignPrefill}
             isConnected={isConnected}
             maxRecipients={auth.user?.campaignMaxRecipients ?? 25}
             createCampaign={createCampaign}
@@ -1350,6 +1411,27 @@ export default function App() {
         </div>
 
         <form className="ai-form" onSubmit={handleSaveAiConfig}>
+          <div className="template-row" style={{ marginBottom: 8 }}>
+            <span className="label" style={{ margin: 0 }}>1-Click Industry Presets:</span>
+            <div className="btn-row">
+              {INDUSTRY_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="chip chip-sm"
+                  onClick={() => {
+                    setAiPersonaName(preset.personaName);
+                    setAiSystemPrompt(preset.systemPrompt);
+                    setAiAutoQualify(preset.autoQualifyLeads);
+                    setFeedback({ type: 'success', text: `Loaded "${preset.label}" preset — click Save Auto-Reply Settings to apply.` });
+                  }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="ai-toggles">
             <label className="checkbox-row">
               <input
@@ -1424,6 +1506,77 @@ export default function App() {
                   }
                 >
                   Test Order Lookup (#1001)
+                </button>
+              </div>
+            )}
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiBusinessHoursEnabled}
+                onChange={(e) => setAiBusinessHoursEnabled(e.target.checked)}
+              />
+              <span>Business Hours Auto-Schedule (include after-hours notice outside open hours)</span>
+            </label>
+
+            {aiBusinessHoursEnabled && (
+              <div className="security-box" style={{ marginTop: 6 }}>
+                <div className="split-inputs">
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={aiBusinessStart}
+                    onChange={(e) => setAiBusinessStart(e.target.value)}
+                    title="Open Hour (0-23)"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={aiBusinessEnd}
+                    onChange={(e) => setAiBusinessEnd(e.target.value)}
+                    title="Close Hour (0-23)"
+                  />
+                </div>
+                <input
+                  type="text"
+                  placeholder="After-hours message..."
+                  value={aiAfterHoursMsg}
+                  onChange={(e) => setAiAfterHoursMsg(e.target.value)}
+                />
+              </div>
+            )}
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiDigestEnabled}
+                onChange={(e) => setAiDigestEnabled(e.target.checked)}
+              />
+              <span>Daily Owner Morning Digest (WhatsApp summary of leads, bookings &amp; replies)</span>
+            </label>
+
+            {aiDigestEnabled && (
+              <div className="row" style={{ marginTop: 6 }}>
+                <input
+                  type="text"
+                  placeholder="Owner WhatsApp phone (blank = self)"
+                  value={aiDigestPhone}
+                  onChange={(e) => setAiDigestPhone(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!isConnected || busyAction === 'send-digest'}
+                  onClick={() =>
+                    runAction('send-digest', async () => {
+                      const res = await sendMorningDigest(aiDigestPhone);
+                      setFeedback({ type: 'success', text: `Morning Digest sent to ${res.phone}.` });
+                    })
+                  }
+                >
+                  Send Digest Now
                 </button>
               </div>
             )}
@@ -2480,6 +2633,72 @@ export default function App() {
           )}
         </section>
       )}
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>Product Catalog &amp; Smart Recommendations</h2>
+            <p className="muted">
+              Add products or services so Nemotron automatically recommends matching items, prices, and checkout links in DMs.
+            </p>
+          </div>
+        </div>
+        <form
+          className="send-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            runAction('cat-add', async () => {
+              const created = await createCatalogProduct({
+                name: prodName,
+                price: prodPrice,
+                description: prodDesc,
+                buyUrl: prodBuyUrl,
+              });
+              setCatalogProducts((prev) => [...prev, created]);
+              setProdName('');
+              setProdPrice('');
+              setProdDesc('');
+              setProdBuyUrl('');
+              setFeedback({ type: 'success', text: `Added "${created.name}" to catalog.` });
+            });
+          }}
+        >
+          <div className="split-inputs">
+            <input type="text" placeholder="Product name" value={prodName} onChange={(e) => setProdName(e.target.value)} required />
+            <input type="text" placeholder="Price (e.g. ₹499)" value={prodPrice} onChange={(e) => setProdPrice(e.target.value)} required />
+          </div>
+          <div className="split-inputs">
+            <input type="text" placeholder="Short description" value={prodDesc} onChange={(e) => setProdDesc(e.target.value)} />
+            <input type="url" placeholder="Buy / Checkout URL (optional)" value={prodBuyUrl} onChange={(e) => setProdBuyUrl(e.target.value)} />
+          </div>
+          <button type="submit" className="btn btn-secondary btn-sm" disabled={busyAction === 'cat-add'}>
+            Add Product
+          </button>
+        </form>
+        {catalogProducts.length > 0 && (
+          <div className="followup-list" style={{ marginTop: 10 }}>
+            {catalogProducts.map((p) => (
+              <div key={p.id} className="followup-item">
+                <span>
+                  <strong>{p.name}</strong> ({p.price}) {p.description ? `· ${p.description}` : ''}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  onClick={() =>
+                    runAction(`cat-del-${p.id}`, async () => {
+                      await deleteCatalogProduct(p.id);
+                      setCatalogProducts((prev) => prev.filter((item) => item.id !== p.id));
+                    })
+                  }
+                >
+                  Delete
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
         </>
       )}
 
@@ -2495,6 +2714,33 @@ export default function App() {
             </p>
           </div>
           <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => {
+                const filtered = contacts.filter((c) => {
+                  if (leadFilter !== 'all' && (c.leadStage || '') !== leadFilter) return false;
+                  const q = chatSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return c.jid.toLowerCase().includes(q) || String(c.pushName || '').toLowerCase().includes(q);
+                });
+                const lines = filtered
+                  .map((c) => {
+                    const phone = c.jid.replace(/@.*/, '');
+                    return c.pushName ? `${phone}, ${c.pushName}` : phone;
+                  })
+                  .filter(Boolean);
+                if (lines.length === 0) {
+                  setFeedback({ type: 'error', text: 'No contacts in the current filter to send to Campaigns.' });
+                  return;
+                }
+                setCampaignPrefill(lines.join('\n'));
+                setActiveTab('campaigns');
+                setFeedback({ type: 'success', text: `Loaded ${lines.length} filtered leads into Campaigns.` });
+              }}
+            >
+              Campaign Filtered Leads
+            </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
