@@ -4,6 +4,7 @@ export default function PlansPanel({
   user,
   zapUpiEnabled = false,
   fetchPlans,
+  fetchBillingOrders,
   requestPlanUpgrade,
   createZapUpiOrder,
   checkZapUpiOrder,
@@ -11,6 +12,7 @@ export default function PlansPanel({
   onClose,
 }) {
   const [plans, setPlans] = useState([]);
+  const [orders, setOrders] = useState([]);
   const [mobile, setMobile] = useState('');
   const [note, setNote] = useState('');
   const [activeOrder, setActiveOrder] = useState(null);
@@ -24,7 +26,12 @@ export default function PlansPanel({
     fetchPlans()
       .then((list) => setPlans(Array.isArray(list) ? list : []))
       .catch((err) => setError(err.message));
-  }, [fetchPlans]);
+    if (fetchBillingOrders) {
+      fetchBillingOrders()
+        .then((list) => setOrders(Array.isArray(list) ? list : []))
+        .catch(() => {});
+    }
+  }, [fetchPlans, fetchBillingOrders]);
 
   // Auto-check order status if user returned from ZapUPI checkout (?order_id=...)
   useEffect(() => {
@@ -227,6 +234,26 @@ export default function PlansPanel({
           );
         })}
       </div>
+
+      {orders.length > 0 && (
+        <div className="security-box">
+          <h3>Billing History &amp; Receipts</h3>
+          <div className="followup-list">
+            {orders.slice(0, 8).map((o) => (
+              <div key={o.orderId} className="followup-item">
+                <span>
+                  <strong>{o.planName || o.planId}</strong> · ₹{o.paidAmount ?? o.expectedAmountInr} ·{' '}
+                  <code>{o.orderId}</code>
+                  {o.utr ? ` · UTR ${o.utr}` : ''}
+                </span>
+                <span className={`mini-pill ${o.status === 'paid' ? 'mini-polite' : ''}`}>
+                  {o.status}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {changePassword && (
         <form

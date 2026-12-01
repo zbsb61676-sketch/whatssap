@@ -251,9 +251,53 @@ export const createWhatsAppController = (service = defaultService) => ({
     }
   },
 
+  updateTemplate: (req, res, next) => {
+    try {
+      const entry = service.updateTemplate(req.tenantId, req.params.id, req.body ?? {});
+      return res.json({ status: true, data: entry });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   deleteTemplate: (req, res) => {
     const result = service.deleteTemplate(req.tenantId, req.params.id);
     return res.json({ status: true, data: result });
+  },
+
+  importKnowledgeBase: async (req, res, next) => {
+    try {
+      const result = await service.importKnowledgeBase(req.tenantId, req.body ?? {});
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  listSequences: (req, res) => {
+    return res.json({ status: true, data: service.listSequences(req.tenantId) });
+  },
+
+  createSequence: (req, res, next) => {
+    try {
+      const entry = service.createSequence(req.tenantId, req.body ?? {});
+      return res.status(201).json({ status: true, data: entry });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  deleteSequence: (req, res) => {
+    return res.json({ status: true, data: service.deleteSequence(req.tenantId, req.params.id) });
+  },
+
+  enrollSequence: (req, res, next) => {
+    try {
+      const entry = service.enrollSequence(req.tenantId, req.params.id, req.body ?? {});
+      return res.status(201).json({ status: true, data: entry });
+    } catch (error) {
+      return next(error);
+    }
   },
 
   testVoice: async (req, res, next) => {

@@ -162,6 +162,21 @@ export const createApp = (options = {}) => {
   const requireAdmin = createAdminMiddleware();
   const tenantGuard = createTenantMiddleware(authService);
 
+  const sendPaymentReceiptWhatsApp = (order) => {
+    if (!order || !service?.sessions) return;
+    const text = `Payment Confirmed!\nPlan: ${order.planName}\nAmount: ₹${order.paidAmount ?? order.expectedAmountInr}\nOrder ID: ${order.orderId}${order.utr ? `\nUTR: ${order.utr}` : ''}\nThank you for upgrading WhatsApp AI Studio!`;
+    const owned = authService ? authService.listOwnedTenantIds({ id: order.userId }) : [];
+    const targetTid = owned.find((tid) => service.sessions.get(tid)?.status === 'CONNECTED');
+    if (targetTid && order.mobile) {
+      service.sendMessage(targetTid, { phone: order.mobile, message: text, skipQuietHours: true }).catch(() => {});
+    }
+  };
+
+  app.get('/api/billing/orders', requireAuth, (req, res) => {
+    const orders = authService ? authService.listBillingOrdersForUser(req.user) : [];
+    res.json({ status: true, data: orders });
+  });
+
   app.post('/api/auth/change-password', authRateLimit, requireAuth, (req, res, next) => {
     try {
       if (!authService) {
@@ -286,6 +301,7 @@ export const createApp = (options = {}) => {
               userId: order.userId,
               message: `@${order.username} paid ₹${order.expectedAmountInr} for ${order.planName} (Order ${order.orderId}${check.utr ? `, UTR ${check.utr}` : ''}).`,
             });
+            sendPaymentReceiptWhatsApp(paid.order);
             return res.json({ status: true, data: { order: paid.order, user: paid.user } });
           }
         }
@@ -372,6 +388,7 @@ export const createApp = (options = {}) => {
         userId: order.userId,
         message: `@${order.username} paid ₹${order.expectedAmountInr} via ZapUPI (${isTestOrder ? 'test' : 'live'}) for ${order.planName}${utr ? ` · UTR ${utr}` : ''}.`,
       });
+      sendPaymentReceiptWhatsApp(paid.order);
     }
 
     return res.status(200).json({ status: 'ok', activated: true });

@@ -58,10 +58,14 @@ export class TemplateService {
     return [...items].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   }
 
-  createTemplate(tenantId, { name = '', category = 'general', body = '' } = {}) {
+  createTemplate(tenantId, { name = '', category = 'general', body = '', attachments = [] } = {}) {
     const cleanName = String(name ?? '').trim().slice(0, 60);
     const cleanBody = String(body ?? '').trim();
     const cleanCategory = String(category ?? 'general').trim().toLowerCase() || 'general';
+    const cleanAttachments = (Array.isArray(attachments) ? attachments : [])
+      .filter((a) => a && typeof a.url === 'string' && a.url.trim())
+      .map((a) => ({ url: a.url.trim(), name: String(a.name || 'attachment').trim() }))
+      .slice(0, 5);
 
     if (!cleanName) {
       throw new ValidationError('Template name is required.');
@@ -76,11 +80,32 @@ export class TemplateService {
       name: cleanName,
       category: cleanCategory,
       body: cleanBody,
+      attachments: cleanAttachments,
       createdAt: new Date().toISOString(),
     };
     items.push(entry);
     this.persist(cleanTenantId);
     return entry;
+  }
+
+  updateTemplate(tenantId, templateId, { name, category, body, attachments } = {}) {
+    const { cleanTenantId, items } = this.ensureLoaded(tenantId);
+    const target = items.find((t) => t.id === templateId);
+    if (!target) {
+      throw new ValidationError('Template not found.', 404);
+    }
+    if (typeof name === 'string' && name.trim()) target.name = name.trim().slice(0, 60);
+    if (typeof category === 'string' && category.trim()) target.category = category.trim().toLowerCase();
+    if (typeof body === 'string' && body.trim()) target.body = body.trim();
+    if (Array.isArray(attachments)) {
+      target.attachments = attachments
+        .filter((a) => a && typeof a.url === 'string' && a.url.trim())
+        .map((a) => ({ url: a.url.trim(), name: String(a.name || 'attachment').trim() }))
+        .slice(0, 5);
+    }
+    target.updatedAt = new Date().toISOString();
+    this.persist(cleanTenantId);
+    return target;
   }
 
   deleteTemplate(tenantId, templateId) {

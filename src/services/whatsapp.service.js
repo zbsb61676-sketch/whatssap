@@ -52,6 +52,7 @@ import {
   usePostgresAuthState,
 } from './postgres.auth.js';
 import { parseReminderInput, ReminderService, reminderService } from './reminder.service.js';
+import { SequenceService, sequenceService } from './sequence.service.js';
 import { sessionSyncStore } from './session.sync.js';
 import { TemplateService, templateService } from './template.service.js';
 import { ttsService } from './tts.service.js';
@@ -211,6 +212,19 @@ export class WhatsAppService {
             onStateMutated: this.onStateMutated,
           })
         : templateService);
+    this.sequences =
+      options.sequences ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new SequenceService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+            onStateMutated: this.onStateMutated,
+          })
+        : sequenceService);
+    this.sequences.onStepDueHandler = (due) => this.handleDueSequenceStep(due);
+    if (!options.disableReminderScheduler && !options.disableSequenceScheduler) {
+      this.sequences.startScheduler((due) => this.handleDueSequenceStep(due));
+    }
     this.logger = options.logger ?? pino({ level: 'silent' });
     this.qrcodeLib = options.qrcodeLib ?? qrcode;
 
@@ -287,6 +301,7 @@ export class WhatsAppService {
     this.campaigns.deleteTenant(cleanTenantId);
     this.webhooks.deleteTenant(cleanTenantId);
     this.templates.deleteTenant(cleanTenantId);
+    this.sequences.deleteTenant(cleanTenantId);
     this.pacer.clearTenant(cleanTenantId);
     this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
       tenantId: cleanTenantId,
@@ -424,8 +439,98 @@ export class WhatsAppService {
     return this.templates.createTemplate(sanitizeTenantId(tenantId), payload);
   }
 
+  updateTemplate(tenantId, templateId, payload = {}) {
+    return this.templates.updateTemplate(sanitizeTenantId(tenantId), templateId, payload);
+  }
+
   deleteTemplate(tenantId, templateId) {
     return this.templates.deleteTemplate(sanitizeTenantId(tenantId), templateId);
+  }
+
+  listSequences(tenantId) {
+    return this.sequences.listSequences(sanitizeTenantId(tenantId));
+  }
+
+  createSequence(tenantId, payload = {}) {
+    return this.sequences.createSequence(sanitizeTenantId(tenantId), payload);
+  }
+
+  deleteSequence(tenantId, sequenceId) {
+    return this.sequences.deleteSequence(sanitizeTenantId(tenantId), sequenceId);
+  }
+
+  enrollSequence(tenantId, sequenceId, { target, contactName = '' } = {}) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const rawTarget = String(target ?? '').trim();
+    const targetJid = rawTarget.includes('@')
+      ? assertDirectChatJid(stripDeviceFromJid(rawTarget))
+      : toWhatsAppChatId(rawTarget);
+    return this.sequences.enrollContact(cleanId, sequenceId, { targetJid, contactName });
+  }
+
+  async handleDueSequenceStep({ tenantId, enrollment, message }) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const session = this.sessions.get(cleanTenantId);
+    if (!session || session.status !== SESSION_STATUS.CONNECTED || !session.sock) {
+      return false;
+    }
+    const safeJid = assertDirectChatJid(enrollment.targetJid);
+    await this.dispatchWhatsAppReply(cleanTenantId, {
+      safeJid,
+      targetKey: null,
+      reactionEmoji: null,
+      voiceAudio: null,
+      replyText: message,
+      skipQuietHours: false,
+    });
+    this.emitStatus(cleanTenantId);
+    return true;
+  }
+
+  async importKnowledgeBase(tenantId, { mode = 'url', url = '', fileName = 'notes.txt', contentBase64 = '', append = true } = {}) {
+    const cleanId = sanitizeTenantId(tenantId);
+    let extractedText = '';
+    let sourceLabel = '';
+
+    if (mode === 'url') {
+      const cleanUrl = String(url ?? '').trim();
+      if (!cleanUrl) throw new ValidationError('Website URL is required.', 400);
+      const summary = await this.linkService.fetchUrlSummary(cleanUrl);
+      if (!summary) {
+        throw new ValidationError('Could not extract readable text from that URL.', 400);
+      }
+      extractedText = [summary.title, summary.excerpt].filter(Boolean).join('\n');
+      sourceLabel = cleanUrl;
+    } else {
+      const rawB64 = String(contentBase64 ?? '').replace(/^data:[^;]+;base64,/i, '').trim();
+      if (!rawB64) throw new ValidationError('File content is required.', 400);
+      const buffer = Buffer.from(rawB64, 'base64');
+      if (buffer.length > 4 * 1024 * 1024) {
+        throw new ValidationError('Knowledge base file must be 4 MB or smaller.', 400);
+      }
+      const res = await this.documentService.extractDocumentText(buffer, { fileName });
+      extractedText = res?.text || '';
+      sourceLabel = fileName;
+    }
+
+    if (!extractedText.trim()) {
+      throw new ValidationError('No readable text found in the provided source.', 400);
+    }
+
+    const current = this.nemotron.getConfig(cleanId);
+    const header = `[Imported from ${sourceLabel}]`;
+    const nextKb =
+      append && current.knowledgeBase
+        ? `${current.knowledgeBase.trim()}\n\n${header}\n${extractedText.trim()}`.slice(0, 12000)
+        : `${header}\n${extractedText.trim()}`.slice(0, 12000);
+
+    const updated = this.nemotron.updateConfig(cleanId, { knowledgeBase: nextKb });
+    this.emitStatus(cleanId);
+    return {
+      knowledgeBase: updated.knowledgeBase,
+      importedChars: extractedText.trim().length,
+      source: sourceLabel,
+    };
   }
 
   async captureInboundLead(tenantId, { phone, name = '', source = 'webhook', stage = 'new', welcomeMessage = '' } = {}) {
@@ -433,6 +538,10 @@ export class WhatsAppService {
     const jid = toWhatsAppChatId(phone);
     const cleanName = String(name ?? '').trim();
     const tagRes = this.nemotron.setContactTag(cleanId, jid, stage || 'new');
+    this.sequences.autoEnrollByStage(cleanId, tagRes.leadStage, {
+      targetJid: jid,
+      contactName: cleanName,
+    });
 
     let welcomeResult = null;
     const rawWelcome = String(welcomeMessage ?? '').trim();
@@ -1526,6 +1635,7 @@ export class WhatsAppService {
     }
 
     const incomingText = extractIncomingMessageText(msg.message);
+    this.sequences.pauseOnReply(cleanTenantId, stripDeviceFromJid(remoteJid));
     const quotedText = extractQuotedMessageText(msg.message);
     const mediaInfo = extractIncomingMediaInfo(msg.message);
     if (!incomingText && !mediaInfo) return null;
@@ -2464,6 +2574,9 @@ export class WhatsAppService {
       if (!isSelfChat) {
         const qual = this.nemotron.autoQualifyContact(cleanTenantId, safeJid, combinedText, aiResult.replyText);
         if (qual?.updated) {
+          this.sequences.autoEnrollByStage(cleanTenantId, qual.leadStage, {
+            targetJid: qual.jid,
+          });
           this.webhooks.dispatchEvent(cleanTenantId, 'lead_qualified', {
             jid: qual.jid,
             leadStage: qual.leadStage,

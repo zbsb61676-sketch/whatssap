@@ -1121,6 +1121,15 @@ export class OwnerAuthService {
     };
   }
 
+  listBillingOrdersForUser(user, limit = 20) {
+    if (!user?.id) return [];
+    const state = this.ensureStateShape();
+    return Object.values(state.billingOrders || {})
+      .filter((o) => o && (user.role === 'admin' || o.userId === user.id))
+      .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+      .slice(0, limit);
+  }
+
   getPublicStatus(req) {
     const user = this.resolveRequestUser(req);
     const zap = this.getZapUpiConfig();

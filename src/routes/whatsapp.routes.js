@@ -37,7 +37,15 @@ export const createWhatsAppRouter = (service) => {
 
   router.get('/templates', ctrl.listTemplates);
   router.post('/templates', ctrl.createTemplate);
+  router.patch('/templates/:id', ctrl.updateTemplate);
   router.delete('/templates/:id', ctrl.deleteTemplate);
+
+  router.post('/ai-knowledge/import', ctrl.importKnowledgeBase);
+
+  router.get('/sequences', ctrl.listSequences);
+  router.post('/sequences', ctrl.createSequence);
+  router.delete('/sequences/:id', ctrl.deleteSequence);
+  router.post('/sequences/:id/enroll', ctrl.enrollSequence);
 
   router.post('/voice-test', ctrl.testVoice);
   router.post('/image-generate', ctrl.generateImage);

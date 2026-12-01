@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 const AdminPanel = lazy(() => import('./AdminPanel.jsx'));
 const CampaignsPanel = lazy(() => import('./CampaignsPanel.jsx'));
 const DeveloperPanel = lazy(() => import('./DeveloperPanel.jsx'));
+const LegalModal = lazy(() => import('./LegalModal.jsx'));
 const PlansPanel = lazy(() => import('./PlansPanel.jsx'));
 import {
   BotIcon,
@@ -146,6 +147,9 @@ export default function App() {
   const [followUpMessage, setFollowUpMessage] = useState('');
   const [templates, setTemplates] = useState([]);
   const [newTemplateName, setNewTemplateName] = useState('');
+  const [showTplManager, setShowTplManager] = useState(false);
+  const [kbImportUrl, setKbImportUrl] = useState('');
+  const [legalDoc, setLegalDoc] = useState(null);
 
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [authUsername, setAuthUsername] = useState('');
@@ -213,7 +217,13 @@ export default function App() {
     deleteReminder,
     listTemplates,
     createTemplate,
+    updateTemplate,
     deleteTemplate,
+    importKnowledgeBase,
+    listSequences,
+    createSequence,
+    deleteSequence,
+    fetchBillingOrders,
     listTenantSeats,
     addTenantSeat,
     removeTenantSeat,
@@ -769,7 +779,16 @@ export default function App() {
                 : 'Sign In'}
             </button>
           </form>
+
+          <div className="legal-links">
+            <button type="button" className="link-btn" onClick={() => setLegalDoc('terms')}>Terms</button>
+            <button type="button" className="link-btn" onClick={() => setLegalDoc('privacy')}>Privacy</button>
+            <button type="button" className="link-btn" onClick={() => setLegalDoc('refund')}>Refunds</button>
+          </div>
         </div>
+        <Suspense fallback={null}>
+          <LegalModal docKey={legalDoc} onClose={() => setLegalDoc(null)} />
+        </Suspense>
       </div>
     );
   }
@@ -905,6 +924,11 @@ export default function App() {
               <span>Sign Out</span>
             </button>
           </div>
+          <div className="legal-links" style={{ justifyContent: 'center', marginTop: 4 }}>
+            <button type="button" className="link-btn" onClick={() => setLegalDoc('terms')}>Terms</button>
+            <button type="button" className="link-btn" onClick={() => setLegalDoc('privacy')}>Privacy</button>
+            <button type="button" className="link-btn" onClick={() => setLegalDoc('refund')}>Refunds</button>
+          </div>
         </div>
       </aside>
 
@@ -975,6 +999,7 @@ export default function App() {
             user={auth.user}
             zapUpiEnabled={Boolean(auth.zapUpiEnabled)}
             fetchPlans={fetchPlans}
+            fetchBillingOrders={fetchBillingOrders}
             requestPlanUpgrade={requestPlanUpgrade}
             createZapUpiOrder={createZapUpiOrder}
             checkZapUpiOrder={checkZapUpiOrder}
@@ -1247,7 +1272,12 @@ export default function App() {
                     defaultValue=""
                     onChange={(e) => {
                       const tpl = templates.find((t) => t.id === e.target.value);
-                      if (tpl) setMessageText(tpl.body);
+                      if (tpl) {
+                        setMessageText(tpl.body);
+                        if (Array.isArray(tpl.attachments) && tpl.attachments.length > 0) {
+                          setAttachments(tpl.attachments);
+                        }
+                      }
                       e.target.value = '';
                     }}
                   >
@@ -1256,6 +1286,15 @@ export default function App() {
                       <option key={t.id} value={t.id}>{t.name}</option>
                     ))}
                   </select>
+                )}
+                {templates.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowTplManager((p) => !p)}
+                  >
+                    {showTplManager ? 'Hide Templates' : `Manage (${templates.length})`}
+                  </button>
                 )}
               </div>
             </div>
@@ -1269,7 +1308,7 @@ export default function App() {
               <div className="template-row">
                 <input
                   type="text"
-                  placeholder="Save as template name..."
+                  placeholder="Save message + attachments as template..."
                   value={newTemplateName}
                   onChange={(e) => setNewTemplateName(e.target.value)}
                   style={{ flex: 1, minWidth: 160 }}
@@ -1280,7 +1319,11 @@ export default function App() {
                   disabled={!newTemplateName.trim() || busyAction === 'save-tpl'}
                   onClick={() =>
                     runAction('save-tpl', async () => {
-                      const saved = await createTemplate({ name: newTemplateName.trim(), body: messageText });
+                      const saved = await createTemplate({
+                        name: newTemplateName.trim(),
+                        body: messageText,
+                        attachments,
+                      });
                       setTemplates((prev) => [saved, ...prev]);
                       setNewTemplateName('');
                       setFeedback({ type: 'success', text: `Saved template "${saved.name}".` });
@@ -1289,6 +1332,42 @@ export default function App() {
                 >
                   Save Template
                 </button>
+              </div>
+            )}
+            {showTplManager && templates.length > 0 && (
+              <div className="tpl-manager">
+                {templates.map((t) => (
+                  <div key={t.id} className="followup-item">
+                    <span>
+                      <strong>{t.name}</strong>
+                      {t.attachments?.length ? ` · ${t.attachments.length} attachment(s)` : ''}
+                    </span>
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setMessageText(t.body);
+                          if (Array.isArray(t.attachments)) setAttachments(t.attachments);
+                        }}
+                      >
+                        Load
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() =>
+                          runAction(`del-tpl-${t.id}`, async () => {
+                            await deleteTemplate(t.id);
+                            setTemplates((prev) => prev.filter((item) => item.id !== t.id));
+                          })
+                        }
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
 
@@ -1373,6 +1452,7 @@ export default function App() {
       {activeTab === 'campaigns' && (
         <Suspense fallback={<div className="card">Loading campaigns...</div>}>
           <CampaignsPanel
+            tenantId={tenantId}
             campaigns={session.campaigns || []}
             templates={templates}
             isConnected={isConnected}
@@ -1381,6 +1461,9 @@ export default function App() {
             pauseCampaign={pauseCampaign}
             resumeCampaign={resumeCampaign}
             deleteCampaign={deleteCampaign}
+            listSequences={listSequences}
+            createSequence={createSequence}
+            deleteSequence={deleteSequence}
             runAction={runAction}
             busyAction={busyAction}
             setFeedback={setFeedback}
@@ -1815,7 +1898,55 @@ export default function App() {
             onChange={(e) => setAiSystemPrompt(e.target.value)}
           />
 
-          <label className="label">Knowledge Base / FAQs / Business Info (injected into context)</label>
+          <div className="template-row">
+            <label className="label" style={{ margin: 0 }}>Knowledge Base / FAQs / Business Info (injected into context)</label>
+            <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+              Import PDF / TXT
+              <input
+                type="file"
+                accept=".pdf,.txt,.md,.csv"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const buf = await file.arrayBuffer();
+                  const bytes = new Uint8Array(buf);
+                  let bin = '';
+                  for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+                  const contentBase64 = btoa(bin);
+                  e.target.value = '';
+                  await runAction('kb-file', async () => {
+                    const res = await importKnowledgeBase({ mode: 'file', fileName: file.name, contentBase64, append: true });
+                    setAiKnowledgeBase(res.knowledgeBase);
+                    setFeedback({ type: 'success', text: `Imported ${res.importedChars} chars from ${res.source}.` });
+                  });
+                }}
+              />
+            </label>
+          </div>
+          <div className="kb-importer">
+            <input
+              type="url"
+              placeholder="Import FAQ / product page URL (https://...)"
+              value={kbImportUrl}
+              onChange={(e) => setKbImportUrl(e.target.value)}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              disabled={!kbImportUrl.trim() || busyAction === 'kb-url'}
+              onClick={() =>
+                runAction('kb-url', async () => {
+                  const res = await importKnowledgeBase({ mode: 'url', url: kbImportUrl.trim(), append: true });
+                  setAiKnowledgeBase(res.knowledgeBase);
+                  setKbImportUrl('');
+                  setFeedback({ type: 'success', text: `Imported ${res.importedChars} chars from ${res.source}.` });
+                })
+              }
+            >
+              Import URL
+            </button>
+          </div>
           <textarea
             rows={3}
             value={aiKnowledgeBase}
@@ -2695,6 +2826,9 @@ export default function App() {
       )}
         </div>
       </div>
+      <Suspense fallback={null}>
+        <LegalModal docKey={legalDoc} onClose={() => setLegalDoc(null)} />
+      </Suspense>
     </div>
   );
 }

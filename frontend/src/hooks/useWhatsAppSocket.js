@@ -827,9 +827,21 @@ export function useWhatsAppSocket(tenantId) {
   }, [callApi]);
 
   const createTemplate = useCallback(
-    async ({ name, category, body }) => {
-      const data = await callApi('/templates', { body: { name, category, body } });
+    async ({ name, category, body, attachments }) => {
+      const data = await callApi('/templates', { body: { name, category, body, attachments } });
       appendLog('POST /templates', `Saved template "${data.name}"`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const updateTemplate = useCallback(
+    async (id, updates) => {
+      const data = await callApi(`/templates/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: updates,
+      });
+      appendLog('PATCH /templates', `Updated template "${data.name}"`);
       return data;
     },
     [callApi, appendLog]
@@ -843,6 +855,41 @@ export function useWhatsAppSocket(tenantId) {
     },
     [callApi, appendLog]
   );
+
+  const importKnowledgeBase = useCallback(
+    async (payload) => {
+      const data = await callApi('/ai-knowledge/import', { body: payload });
+      appendLog('POST /ai-knowledge/import', `Imported ${data.importedChars} chars from ${data.source}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const listSequences = useCallback(async () => {
+    return callApi('/sequences', { method: 'GET' });
+  }, [callApi]);
+
+  const createSequence = useCallback(
+    async (payload) => {
+      const data = await callApi('/sequences', { body: payload });
+      appendLog('POST /sequences', `Created drip sequence "${data.name}"`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const deleteSequence = useCallback(
+    async (id) => {
+      const data = await callApi(`/sequences/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      appendLog('DELETE /sequences', `Deleted sequence #${id}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const fetchBillingOrders = useCallback(async () => {
+    return callRootApi('/api/billing/orders', { method: 'GET' });
+  }, [callRootApi]);
 
   const listTenantSeats = useCallback(
     async (tid = tenantId) => {
@@ -955,7 +1002,13 @@ export function useWhatsAppSocket(tenantId) {
     deleteReminder,
     listTemplates,
     createTemplate,
+    updateTemplate,
     deleteTemplate,
+    importKnowledgeBase,
+    listSequences,
+    createSequence,
+    deleteSequence,
+    fetchBillingOrders,
     listTenantSeats,
     addTenantSeat,
     removeTenantSeat,
