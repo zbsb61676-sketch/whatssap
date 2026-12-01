@@ -1,5 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import dayjs from 'dayjs';
-import { ValidationError } from './whatsapp.helpers.js';
+import { getSessionsRoot, ValidationError } from './whatsapp.helpers.js';
 
 const DEFAULT_MIN_DELAY_MS = Number(process.env.WA_SEND_MIN_DELAY_MS ?? 3000);
 const DEFAULT_MAX_DELAY_MS = Number(process.env.WA_SEND_MAX_DELAY_MS ?? 8000);
@@ -15,7 +17,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * Production safety pacer for WhatsApp sends:
  * - Random delay between consecutive sends per tenant
  * - Quiet hours guard (default 22:00 to 07:00) using dayjs
- * - Per-tenant / per-user daily message and image burst caps
+ * - Per-tenant / per-user persistent daily message and image burst caps
  */
 export class MessagePacer {
   constructor(options = {}) {
@@ -29,11 +31,71 @@ export class MessagePacer {
     this.nowProvider = options.nowProvider ?? (() => dayjs());
     this.randomProvider = options.randomProvider ?? Math.random;
     this.sleepFn = options.sleepFn ?? sleep;
+    this.persistUsage = Boolean(options.persistUsage);
+    this.sessionsBaseDir = options.sessionsBaseDir ?? process.cwd();
+    this.sessionsDirName = options.sessionsDirName ?? (process.env.WA_SESSIONS_DIR || '.wa_sessions');
+    this.onStateMutated = options.onStateMutated ?? null;
 
     this.tenantQueues = new Map();
     this.lastSentAt = new Map();
     this.dailyCounts = new Map();
     this.dailyImageCounts = new Map();
+
+    if (this.persistUsage) {
+      this.loadPersistedUsage();
+    }
+  }
+
+  getUsageFilePath() {
+    const root = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
+    return { root, filePath: path.resolve(root, 'usage_counters.json') };
+  }
+
+  loadPersistedUsage() {
+    const { filePath } = this.getUsageFilePath();
+    if (!fs.existsSync(filePath)) return;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      if (parsed?.dailyCounts && typeof parsed.dailyCounts === 'object') {
+        for (const [k, v] of Object.entries(parsed.dailyCounts)) {
+          if (v && typeof v.date === 'string' && typeof v.count === 'number') {
+            this.dailyCounts.set(k, v);
+          }
+        }
+      }
+      if (parsed?.dailyImageCounts && typeof parsed.dailyImageCounts === 'object') {
+        for (const [k, v] of Object.entries(parsed.dailyImageCounts)) {
+          if (v && typeof v.date === 'string' && typeof v.count === 'number') {
+            this.dailyImageCounts.set(k, v);
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt usage counters file
+    }
+  }
+
+  savePersistedUsage() {
+    if (!this.persistUsage) return;
+    try {
+      const { root, filePath } = this.getUsageFilePath();
+      fs.mkdirSync(root, { recursive: true });
+      fs.writeFileSync(
+        filePath,
+        JSON.stringify(
+          {
+            dailyCounts: Object.fromEntries(this.dailyCounts),
+            dailyImageCounts: Object.fromEntries(this.dailyImageCounts),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+      this.onStateMutated?.();
+    } catch {
+      // Ignore disk write issues
+    }
   }
 
   getNow() {
@@ -62,6 +124,7 @@ export class MessagePacer {
     const usage = this.getDailyUsage(tenantId, now);
     const updated = { date: usage.date, count: usage.count + 1 };
     this.dailyCounts.set(tenantId, updated);
+    this.savePersistedUsage();
     return updated;
   }
 
@@ -83,12 +146,13 @@ export class MessagePacer {
     const usage = this.getDailyImageUsage(tenantId, now);
     if (usage.count >= effectiveCap) {
       throw new ValidationError(
-        `Daily AI image limit reached (${usage.count}/${effectiveCap}). Please try again tomorrow or contact admin.`,
+        `Daily AI image limit reached (${usage.count}/${effectiveCap}). Please try again tomorrow or upgrade your plan.`,
         429
       );
     }
     const updated = { date: usage.date, count: usage.count + 1 };
     this.dailyImageCounts.set(tenantId, updated);
+    this.savePersistedUsage();
     return updated;
   }
 
@@ -133,6 +197,7 @@ export class MessagePacer {
     this.lastSentAt.delete(tenantId);
     this.dailyCounts.delete(tenantId);
     this.dailyImageCounts.delete(tenantId);
+    this.savePersistedUsage();
   }
 
   /**

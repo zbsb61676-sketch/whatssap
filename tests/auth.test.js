@@ -403,3 +403,96 @@ test('Multi-user signup, strict workspace/socket isolation, quotas, BYO key & ad
   assert.equal((await delBob.json()).data.deleted, true);
   assert.equal(fs.existsSync(path.join(baseDir, '.wa_sessions', `session_${bobWs1}`)), false);
 });
+
+test('Weekly & Monthly public plans, upgrade requests, admin alerts, and auto-expiry work end-to-end', async (t) => {
+  const baseDir = createTempDir();
+  const authService = new OwnerAuthService({
+    sessionsBaseDir: baseDir,
+    envPassword: '',
+    envSecret: '',
+  });
+  const service = makeStubService(baseDir);
+  const app = createApp({ service, authService, corsOrigin: true, disableAuthRateLimit: true });
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    await service.shutdown();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  // 1. Public /api/plans lists Free, Weekly Pro, Monthly Pro, and Monthly Business
+  const plansJson = await (await fetch(`${baseUrl}/api/plans`)).json();
+  assert.deepEqual(
+    plansJson.data.map((p) => p.id),
+    ['free', 'weekly_pro', 'monthly_pro', 'monthly_business']
+  );
+
+  // 2. Setup admin & register public user
+  const adminToken = (
+    await (
+      await fetch(`${baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'admin-password-123' }),
+      })
+    ).json()
+  ).data.token;
+
+  const regJson = (
+    await (
+      await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'rohit', password: 'rohit-password-123' }),
+      })
+    ).json()
+  ).data;
+  const userToken = regJson.token;
+  assert.equal(regJson.user.planId, 'free');
+
+  // 3. Public user requests Weekly Pro -> records planRequest and creates an Admin alert
+  const reqPlanRes = await fetch(`${baseUrl}/api/billing/request-plan`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${userToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ planId: 'weekly_pro', note: 'UPI Ref 987654' }),
+  });
+  assert.equal(reqPlanRes.status, 200);
+  const reqPlanData = (await reqPlanRes.json()).data;
+  assert.equal(reqPlanData.planRequest.planId, 'weekly_pro');
+
+  const alertsJson = await (
+    await fetch(`${baseUrl}/api/admin/alerts`, { headers: { Authorization: `Bearer ${adminToken}` } })
+  ).json();
+  assert.ok(alertsJson.data.alerts.some((a) => a.type === 'plan_request' && a.message.includes('Weekly Pro')));
+
+  // 4. Admin activates Monthly Pro (30 days) -> applies limits and clears planRequest
+  const upgradeRes = await fetch(`${baseUrl}/api/admin/users/rohit`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ planId: 'monthly_pro' }),
+  });
+  assert.equal(upgradeRes.status, 200);
+  const upgraded = (await upgradeRes.json()).data;
+  assert.equal(upgraded.planId, 'monthly_pro');
+  assert.equal(upgraded.maxTenants, 3);
+  assert.equal(upgraded.dailyMessageCap, 500);
+  assert.equal(upgraded.campaignMaxRecipients, 500);
+  assert.equal(upgraded.planRequest, null);
+  assert.ok(Date.parse(upgraded.planExpiresAt) > Date.now() + 25 * 86400 * 1000);
+
+  // 5. Expired plan automatically reverts user quotas back to Free Starter
+  const state = authService.ensureStateShape();
+  state.users.rohit.planExpiresAt = new Date(Date.now() - 60000).toISOString();
+  authService.persistStoredAuth(state);
+
+  const expiredMe = await (
+    await fetch(`${baseUrl}/api/auth/status`, { headers: { Authorization: `Bearer ${userToken}` } })
+  ).json();
+  assert.equal(expiredMe.data.user.planId, 'free');
+  assert.equal(expiredMe.data.user.planStatus, 'expired');
+  assert.equal(expiredMe.data.user.dailyMessageCap, 50);
+});

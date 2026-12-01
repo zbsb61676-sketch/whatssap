@@ -12,7 +12,7 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
-import { emitToTenant as defaultEmitToTenant } from '../core/socket.js';
+import { emitToAdmin as defaultEmitToAdmin, emitToTenant as defaultEmitToTenant } from '../core/socket.js';
 import {
   assertDirectChatJid,
   cleanPhoneNumber,
@@ -31,6 +31,8 @@ import {
   toWhatsAppChatId,
   ValidationError,
 } from './whatsapp.helpers.js';
+import { AlertService, alertService } from './alert.service.js';
+import { CampaignService, campaignService } from './campaign.service.js';
 import { documentService } from './document.service.js';
 import { imageGenerationService } from './image.service.js';
 import { linkService } from './link.service.js';
@@ -44,6 +46,11 @@ import {
   pickReactionEmoji,
   SLASH_HELP_TEXT,
 } from './nemotron.service.js';
+import {
+  deletePostgresAuthState,
+  listPostgresLinkedTenants,
+  usePostgresAuthState,
+} from './postgres.auth.js';
 import { parseReminderInput, ReminderService, reminderService } from './reminder.service.js';
 import { sessionSyncStore } from './session.sync.js';
 import { ttsService } from './tts.service.js';
@@ -92,6 +99,7 @@ export class WhatsAppService {
     this.sessionsBaseDir = options.sessionsBaseDir ?? process.cwd();
     this.sessionsDirName = options.sessionsDirName ?? (process.env.WA_SESSIONS_DIR || '.wa_sessions');
     this.emitToTenant = options.emitToTenant ?? defaultEmitToTenant;
+    this.emitToAdmin = options.emitToAdmin ?? defaultEmitToAdmin;
     this.watchdogTimeoutMs = options.watchdogTimeoutMs ?? WATCHDOG_TIMEOUT_MS;
     this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS;
     this.versionTimeoutMs = options.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS;
@@ -100,7 +108,25 @@ export class WhatsAppService {
     this.reconnectConcurrency = options.reconnectConcurrency ?? Number(process.env.WA_RECONNECT_CONCURRENCY ?? 3);
     this.reconnectStaggerMs = options.reconnectStaggerMs ?? Number(process.env.WA_RECONNECT_STAGGER_MS ?? 200);
     this.quotaResolver = options.quotaResolver ?? null;
-    this.pacer = options.pacer ?? new MessagePacer(options.pacerOptions);
+    this.hasCustomMultiFileAuth = Boolean(options.useMultiFileAuthState);
+    this.pgAuthPool =
+      options.pgAuthPool !== undefined
+        ? options.pgAuthPool
+        : !(options.sessionsBaseDir || options.sessionsDirName) && sessionSyncStore.isEnabled()
+        ? sessionSyncStore.getPool()
+        : null;
+    this.onStateMutated =
+      options.onStateMutated ??
+      (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
+    this.pacer =
+      options.pacer ??
+      new MessagePacer({
+        ...(options.pacerOptions || {}),
+        persistUsage: options.persistUsage ?? !(options.sessionsBaseDir || options.sessionsDirName),
+        sessionsBaseDir: this.sessionsBaseDir,
+        sessionsDirName: this.sessionsDirName,
+        onStateMutated: this.onStateMutated,
+      });
     this.nemotron =
       options.nemotron ??
       (options.sessionsBaseDir || options.sessionsDirName
@@ -135,9 +161,36 @@ export class WhatsAppService {
     if (!options.disableReminderScheduler) {
       this.reminders.startScheduler((reminder) => this.handleDueReminder(reminder));
     }
-    this.onStateMutated =
-      options.onStateMutated ??
-      (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
+    this.campaigns =
+      options.campaigns ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new CampaignService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+            onStateMutated: this.onStateMutated,
+          })
+        : campaignService);
+    if (!options.disableCampaignScheduler && !options.disableReminderScheduler) {
+      this.campaigns.startScheduler({
+        onSendRecipient: (tid, payload) => this.sendMessage(tid, payload),
+        onCampaignUpdate: (tid, camp) => this.emitToTenant(tid, 'whatsapp:campaign_update', camp),
+      });
+    }
+    this.alerts =
+      options.alerts ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new AlertService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+            onStateMutated: this.onStateMutated,
+            emitAdminEvent: (ev, payload) => this.emitToAdmin(ev, payload),
+            notifyAdminWhatsApp: (entry) => this.notifyAdminWhatsApp(entry),
+          })
+        : alertService);
+    if (!options.alerts && !(options.sessionsBaseDir || options.sessionsDirName)) {
+      this.alerts.emitAdminEvent = (ev, payload) => this.emitToAdmin(ev, payload);
+      this.alerts.notifyAdminWhatsApp = (entry) => this.notifyAdminWhatsApp(entry);
+    }
     this.logger = options.logger ?? pino({ level: 'silent' });
     this.qrcodeLib = options.qrcodeLib ?? qrcode;
 
@@ -211,6 +264,7 @@ export class WhatsAppService {
     this.cleanupTenantRuntime(cleanTenantId);
     this.nemotron.deleteTenant(cleanTenantId);
     this.reminders.deleteTenant(cleanTenantId);
+    this.campaigns.deleteTenant(cleanTenantId);
     this.pacer.clearTenant(cleanTenantId);
     this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
       tenantId: cleanTenantId,
@@ -254,7 +308,64 @@ export class WhatsAppService {
       busyMode: dashboard.busyMode,
       catchupDigest: dashboard.catchupDigest,
       reminders: this.reminders.listReminders(cleanTenantId),
+      campaigns: this.campaigns.listCampaigns(cleanTenantId),
     };
+  }
+
+  async notifyAdminWhatsApp(entry) {
+    if (!entry) return false;
+    for (const [tid, session] of this.sessions.entries()) {
+      if (session?.status !== SESSION_STATUS.CONNECTED || !session?.sock?.user?.id) continue;
+      const quota = this.getQuota(tid);
+      if (quota && quota.id && quota.id !== 'owner') continue;
+      const selfJid = stripDeviceFromJid(session.sock.user.id);
+      if (!isDirectChatJid(selfJid)) continue;
+      const icon = entry.severity === 'error' ? '🚨' : entry.severity === 'warn' ? '⚠️' : 'ℹ️';
+      await session.sock
+        .sendMessage(selfJid, { text: `${icon} *Gateway Alert [${entry.type}]:* ${entry.message}` })
+        .catch(() => {});
+      return true;
+    }
+    return false;
+  }
+
+  listCampaigns(tenantId) {
+    return this.campaigns.listCampaigns(sanitizeTenantId(tenantId));
+  }
+
+  createCampaign(tenantId, payload = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const quota = this.assertNotSuspended(cleanTenantId);
+    const created = this.campaigns.createCampaign(cleanTenantId, {
+      ...payload,
+      maxRecipients: quota?.campaignMaxRecipients ?? 500,
+    });
+    this.emitStatus(cleanTenantId);
+    if (created.status === 'running') {
+      this.campaigns.processDueCampaigns().catch(() => {});
+    }
+    return created;
+  }
+
+  pauseCampaign(tenantId, campaignId) {
+    const res = this.campaigns.pauseCampaign(sanitizeTenantId(tenantId), campaignId);
+    this.emitStatus(tenantId);
+    return res;
+  }
+
+  resumeCampaign(tenantId, campaignId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    this.assertNotSuspended(cleanTenantId);
+    const res = this.campaigns.resumeCampaign(cleanTenantId, campaignId);
+    this.emitStatus(cleanTenantId);
+    this.campaigns.processDueCampaigns().catch(() => {});
+    return res;
+  }
+
+  deleteCampaign(tenantId, campaignId) {
+    const res = this.campaigns.deleteCampaign(sanitizeTenantId(tenantId), campaignId);
+    this.emitStatus(tenantId);
+    return res;
   }
 
   getAiConfig(tenantId) {
@@ -591,6 +702,14 @@ export class WhatsAppService {
       current.error = 'Connection initialization timed out after 45 seconds. Click Retry to try again.';
       current.updatedAt = this.formatTimestamp();
       this.clearSessionTimers(current);
+      this.alerts.recordAlert({
+        type: 'session_timeout',
+        severity: 'error',
+        tenantId: cleanTenantId,
+        userId: this.getQuota(cleanTenantId)?.id || null,
+        message: `Workspace ${cleanTenantId} timed out during initialization (45s).`,
+        dedupeKey: `timeout:${cleanTenantId}`,
+      });
       this.emitStatus(cleanTenantId);
     }, this.watchdogTimeoutMs);
 
@@ -608,7 +727,7 @@ export class WhatsAppService {
 
     // 1. Clean tenant ID and verify account quota & capacity
     const cleanTenantId = sanitizeTenantId(tenantId);
-    this.assertNotSuspended(cleanTenantId);
+    const quota = this.assertNotSuspended(cleanTenantId);
     const sessionPath = getSessionPath(cleanTenantId, this.sessionsBaseDir, this.sessionsDirName);
     const existing = this.sessions.get(cleanTenantId);
 
@@ -620,6 +739,14 @@ export class WhatsAppService {
         }
       }
       if (activeCount >= this.maxActiveSessions) {
+        this.alerts.recordAlert({
+          type: 'capacity_reached',
+          severity: 'warn',
+          tenantId: cleanTenantId,
+          userId: quota?.id || null,
+          message: `Gateway hit active session cap (${activeCount}/${this.maxActiveSessions}) when connecting ${cleanTenantId}.`,
+          dedupeKey: `cap:${this.maxActiveSessions}`,
+        });
         throw new ValidationError(
           `Gateway concurrent session capacity reached (${activeCount}/${this.maxActiveSessions}). Please try again later.`,
           503
@@ -684,8 +811,11 @@ export class WhatsAppService {
     this.startWatchdog(cleanTenantId, session);
 
     try {
-      // 5. Load saved credentials from disk
-      const { state, saveCreds } = await this.baileys.useMultiFileAuthState(sessionPath);
+      // 5. Load saved credentials from Postgres (when enabled) or local `.wa_sessions/` disk
+      const { state, saveCreds } =
+        this.pgAuthPool && !this.hasCustomMultiFileAuth
+          ? await usePostgresAuthState(this.pgAuthPool, cleanTenantId, { sessionPath })
+          : await this.baileys.useMultiFileAuthState(sessionPath);
 
       // Guard if another initializeSession or disconnect replaced this attempt while awaiting disk/network
       if (this.sessions.get(cleanTenantId)?.generation !== activeGeneration) {
@@ -833,7 +963,19 @@ export class WhatsAppService {
             session.sock = null;
             this.sessions.delete(cleanTenantId);
             fs.rmSync(sessionPath, { recursive: true, force: true });
+            if (this.pgAuthPool) {
+              deletePostgresAuthState(this.pgAuthPool, cleanTenantId).catch(() => {});
+            }
             this.onStateMutated?.();
+
+            this.alerts.recordAlert({
+              type: 'session_logged_out',
+              severity: 'error',
+              tenantId: cleanTenantId,
+              userId: this.getQuota(cleanTenantId)?.id || null,
+              message: `Workspace ${cleanTenantId} was logged out (401) from WhatsApp on phone.`,
+              dedupeKey: `loggedout:${cleanTenantId}`,
+            });
 
             this.emitToTenant(cleanTenantId, 'whatsapp:disconnected', {
               tenantId: cleanTenantId,
@@ -878,6 +1020,16 @@ export class WhatsAppService {
 
           if (!isReplaced && isLinked && session.reconnectAttempts < 10) {
             session.reconnectAttempts += 1;
+            if (session.reconnectAttempts >= 3) {
+              this.alerts.recordAlert({
+                type: 'session_flapping',
+                severity: 'warn',
+                tenantId: cleanTenantId,
+                userId: this.getQuota(cleanTenantId)?.id || null,
+                message: `Workspace ${cleanTenantId} dropped ${session.reconnectAttempts} times (${errorMessage}).`,
+                dedupeKey: `flap:${cleanTenantId}`,
+              });
+            }
             const backoffDelay = Math.min(
               this.reconnectDelayMs * Math.pow(2, session.reconnectAttempts - 1),
               60000
@@ -2175,9 +2327,14 @@ export class WhatsAppService {
       }
     }
 
-    if (wipeAuth && fs.existsSync(sessionPath)) {
-      fs.rmSync(sessionPath, { recursive: true, force: true });
-      this.onStateMutated?.();
+    if (wipeAuth) {
+      if (fs.existsSync(sessionPath)) {
+        fs.rmSync(sessionPath, { recursive: true, force: true });
+        this.onStateMutated?.();
+      }
+      if (this.pgAuthPool) {
+        await deletePostgresAuthState(this.pgAuthPool, cleanTenantId).catch(() => {});
+      }
     }
 
     this.emitToTenant(cleanTenantId, 'whatsapp:disconnected', {
@@ -2195,33 +2352,45 @@ export class WhatsAppService {
    */
   async reconnectSavedSessions() {
     const sessionsRoot = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
-    if (!fs.existsSync(sessionsRoot)) {
-      return [];
+    const candidates = new Set();
+
+    if (fs.existsSync(sessionsRoot)) {
+      for (const entry of fs.readdirSync(sessionsRoot, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !entry.name.startsWith('session_')) continue;
+        const rawTenantId = entry.name.slice('session_'.length);
+        if (!rawTenantId) continue;
+        try {
+          const cleanTenantId = sanitizeTenantId(rawTenantId);
+          if (cleanTenantId !== rawTenantId) continue;
+          const sessionPath = path.join(sessionsRoot, entry.name);
+          if (hasValidSavedCreds(sessionPath)) {
+            candidates.add(cleanTenantId);
+          }
+        } catch {
+          // Ignore invalid folder
+        }
+      }
     }
 
-    const entries = fs.readdirSync(sessionsRoot, { withFileTypes: true });
-    const reconnected = [];
-
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !entry.name.startsWith('session_')) continue;
-      const rawTenantId = entry.name.slice('session_'.length);
-      if (!rawTenantId) continue;
-
-      let cleanTenantId;
+    if (this.pgAuthPool && !this.hasCustomMultiFileAuth) {
       try {
-        cleanTenantId = sanitizeTenantId(rawTenantId);
+        const pgLinked = await listPostgresLinkedTenants(this.pgAuthPool);
+        for (const rawId of pgLinked) {
+          try {
+            candidates.add(sanitizeTenantId(rawId));
+          } catch {
+            // Ignore invalid ID
+          }
+        }
       } catch {
-        continue;
+        // Ignore transient Postgres read errors
       }
+    }
 
-      if (cleanTenantId !== rawTenantId) continue;
-
-      const sessionPath = path.join(sessionsRoot, entry.name);
-      if (!hasValidSavedCreds(sessionPath)) continue;
-
+    const reconnected = [];
+    for (const cleanTenantId of candidates) {
       const quota = this.getQuota(cleanTenantId);
       if (quota?.suspended) continue;
-
       reconnected.push(cleanTenantId);
     }
 
@@ -2257,6 +2426,7 @@ export class WhatsAppService {
    */
   async shutdown() {
     this.reminders.stopScheduler();
+    this.campaigns.stopScheduler();
     this.subscribedPresenceJids.clear();
     for (const ctrl of Array.from(this.presenceControllers)) {
       ctrl.stop(false);

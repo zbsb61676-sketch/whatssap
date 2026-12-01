@@ -325,3 +325,80 @@ test('WhatsAppService enforces maxActiveSessions cap, per-user daily caps, and c
 
   await service.shutdown();
 });
+
+test('Paced 1-on-1 campaigns block groups, respect plan limits, personalize {name}, and emit admin alerts on logout', async (t) => {
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const adminAlerts = [];
+  const fake = createFakeBaileys();
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    emitToTenant: () => {},
+    emitToAdmin: (_ev, payload) => adminAlerts.push(payload),
+    watchdogTimeoutMs: 5000,
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    quotaResolver: () => ({
+      id: 'owner',
+      suspended: false,
+      dailyMessageCap: 100,
+      dailyImageCap: 10,
+      campaignMaxRecipients: 2,
+      allowSharedAiKey: true,
+    }),
+    ...fake,
+  });
+
+  await service.initializeSession('camp_t');
+  const sock = fake.sockets[0];
+  sock.user = { id: '911111111111:1@s.whatsapp.net' };
+  sock.ev.emit('connection.update', { connection: 'open' });
+
+  // Group JID in campaign recipients is strictly blocked
+  assert.throws(
+    () =>
+      service.createCampaign('camp_t', {
+        name: 'Bad Group',
+        message: 'Hi',
+        recipients: '12036300000@g.us',
+      }),
+    (err) => err.statusCode === 403
+  );
+
+  // Exceeding plan campaignMaxRecipients=2 is rejected
+  assert.throws(
+    () =>
+      service.createCampaign('camp_t', {
+        name: 'Too Big',
+        message: 'Hi',
+        recipients: '9876543210\n9876543211\n9876543212',
+      }),
+    (err) => err.statusCode === 403
+  );
+
+  // Valid paced campaign sends personalized 1-on-1 messages
+  const camp = service.createCampaign('camp_t', {
+    name: 'Launch',
+    message: 'Hello {name}!',
+    recipients: '9876543210, Asha\n9876543211, Kabir',
+  });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const list = service.listCampaigns('camp_t');
+  assert.equal(list[0].id, camp.id);
+  assert.equal(list[0].status, 'completed');
+  assert.equal(list[0].sentCount, 2);
+  assert.deepEqual(
+    sock.sentMessages.map((m) => m.payload.text),
+    ['Hello Asha!', 'Hello Kabir!']
+  );
+
+  // 401 loggedOut fires Admin Health Alert
+  sock.ev.emit('connection.update', {
+    connection: 'close',
+    lastDisconnect: { error: { output: { statusCode: 401 }, message: 'Logged Out' } },
+  });
+  assert.ok(adminAlerts.some((a) => a.type === 'session_logged_out' && a.tenantId === 'camp_t'));
+
+  await service.shutdown();
+});

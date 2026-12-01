@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import AdminPanel from './AdminPanel.jsx';
+import CampaignsPanel from './CampaignsPanel.jsx';
+import PlansPanel from './PlansPanel.jsx';
 import { useWhatsAppSocket } from './hooks/useWhatsAppSocket.js';
 
 const STATUS_META = {
@@ -30,6 +32,7 @@ export default function App() {
   const [newWorkspaceLabel, setNewWorkspaceLabel] = useState('');
   const [renameWorkspaceInput, setRenameWorkspaceInput] = useState('');
   const [showAdminPanel, setShowAdminPanel] = useState(false);
+  const [showPlansPanel, setShowPlansPanel] = useState(false);
   const [linkMethod, setLinkMethod] = useState('qr');
   const [pairingPhone, setPairingPhone] = useState('');
 
@@ -133,6 +136,14 @@ export default function App() {
     adminUpdateUser,
     adminDeleteUser,
     adminUpdateSettings,
+    fetchPlans,
+    requestPlanUpgrade,
+    fetchAdminAlerts,
+    clearAdminAlerts,
+    createCampaign,
+    pauseCampaign,
+    resumeCampaign,
+    deleteCampaign,
     connect,
     requestPairingCode,
     sendMessage,
@@ -639,9 +650,17 @@ export default function App() {
           )}
           <button
             type="button"
+            className={`btn ${showPlansPanel ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setShowPlansPanel((prev) => !prev)}
+          >
+            {showPlansPanel ? 'Hide Plans' : `Plan: ${auth.user?.planName || 'Free'}`}
+          </button>
+          <button
+            type="button"
             className="btn btn-secondary"
             onClick={() => {
               setShowAdminPanel(false);
+              setShowPlansPanel(false);
               setTenantId('');
               logoutOwner();
             }}
@@ -651,6 +670,15 @@ export default function App() {
         </div>
       </header>
 
+      {showPlansPanel && (
+        <PlansPanel
+          user={auth.user}
+          fetchPlans={fetchPlans}
+          requestPlanUpgrade={requestPlanUpgrade}
+          onClose={() => setShowPlansPanel(false)}
+        />
+      )}
+
       {isAdmin && showAdminPanel && (
         <AdminPanel
           fetchAdminUsers={fetchAdminUsers}
@@ -658,6 +686,8 @@ export default function App() {
           adminUpdateUser={adminUpdateUser}
           adminDeleteUser={adminDeleteUser}
           adminUpdateSettings={adminUpdateSettings}
+          fetchAdminAlerts={fetchAdminAlerts}
+          clearAdminAlerts={clearAdminAlerts}
           onSelectTenant={(tid) => {
             handleSwitchTenant(tid);
             setShowAdminPanel(false);
@@ -1014,6 +1044,19 @@ export default function App() {
           </form>
         </section>
       </main>
+
+      <CampaignsPanel
+        campaigns={session.campaigns || []}
+        isConnected={isConnected}
+        maxRecipients={auth.user?.campaignMaxRecipients ?? 25}
+        createCampaign={createCampaign}
+        pauseCampaign={pauseCampaign}
+        resumeCampaign={resumeCampaign}
+        deleteCampaign={deleteCampaign}
+        runAction={runAction}
+        busyAction={busyAction}
+        setFeedback={setFeedback}
+      />
 
       {/* Nemotron 3 Ultra Auto-Reply & Persona Card */}
       <section className="card">

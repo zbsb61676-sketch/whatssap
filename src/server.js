@@ -32,6 +32,15 @@ httpServer.listen(PORT, HOST, async () => {
   if (reconnected.length > 0) {
     console.log(`[WhatsApp Gateway] Auto-reconnecting saved sessions: ${reconnected.join(', ')}`);
   }
+
+  const keepAliveUrl = String(process.env.KEEP_ALIVE_URL || '').trim();
+  if (keepAliveUrl) {
+    const pingTimer = setInterval(() => {
+      fetch(keepAliveUrl).catch(() => {});
+    }, 14 * 60 * 1000);
+    if (typeof pingTimer.unref === 'function') pingTimer.unref();
+    console.log(`[KeepAlive] Self-ping scheduled every 14m -> ${keepAliveUrl}`);
+  }
 });
 
 const handleShutdown = async () => {

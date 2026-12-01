@@ -13,6 +13,92 @@ const DEFAULT_USER_DAILY_IMAGE_CAP = Number(process.env.WA_DAILY_IMAGE_CAP ?? 20
 const DEFAULT_ALLOW_SHARED_AI_KEY = process.env.ALLOW_SHARED_AI_KEY !== 'false';
 const RESERVED_USERNAMES = new Set(['owner', 'admin', 'root', 'system', 'all', 'default', 'public']);
 
+export const SUBSCRIPTION_PLANS = Object.freeze({
+  free: {
+    id: 'free',
+    name: 'Free Starter',
+    billingCycle: 'free',
+    durationDays: null,
+    priceInr: 0,
+    priceUsd: 0,
+    badge: 'Free',
+    maxTenants: 1,
+    dailyMessageCap: 50,
+    dailyImageCap: 5,
+    campaignMaxRecipients: 25,
+    allowSharedAiKey: true,
+    features: [
+      '1 WhatsApp workspace',
+      '50 AI messages / day',
+      '5 AI images / day',
+      'Up to 25 campaign contacts',
+    ],
+  },
+  weekly_pro: {
+    id: 'weekly_pro',
+    name: 'Weekly Pro',
+    billingCycle: 'weekly',
+    durationDays: 7,
+    priceInr: 149,
+    priceUsd: 2,
+    badge: '7 Days',
+    maxTenants: 2,
+    dailyMessageCap: 250,
+    dailyImageCap: 25,
+    campaignMaxRecipients: 150,
+    allowSharedAiKey: true,
+    features: [
+      '2 WhatsApp workspaces',
+      '250 AI messages / day',
+      '25 AI images / day',
+      'Up to 150 campaign contacts',
+      'Shared AI key included',
+    ],
+  },
+  monthly_pro: {
+    id: 'monthly_pro',
+    name: 'Monthly Pro',
+    billingCycle: 'monthly',
+    durationDays: 30,
+    priceInr: 499,
+    priceUsd: 6,
+    badge: 'Popular · 30 Days',
+    maxTenants: 3,
+    dailyMessageCap: 500,
+    dailyImageCap: 60,
+    campaignMaxRecipients: 500,
+    allowSharedAiKey: true,
+    features: [
+      '3 WhatsApp workspaces',
+      '500 AI messages / day',
+      '60 AI images / day',
+      'Up to 500 campaign contacts',
+      'Shared AI key included',
+    ],
+  },
+  monthly_business: {
+    id: 'monthly_business',
+    name: 'Monthly Business',
+    billingCycle: 'monthly',
+    durationDays: 30,
+    priceInr: 1299,
+    priceUsd: 15,
+    badge: 'Scale · 30 Days',
+    maxTenants: 10,
+    dailyMessageCap: 2000,
+    dailyImageCap: 250,
+    campaignMaxRecipients: 2000,
+    allowSharedAiKey: true,
+    features: [
+      '10 WhatsApp workspaces',
+      '2,000 AI messages / day',
+      '250 AI images / day',
+      'Up to 2,000 campaign contacts',
+      'Priority scale headroom',
+    ],
+  },
+});
+
 function base64UrlEncode(input) {
   return Buffer.from(input).toString('base64url');
 }
@@ -248,13 +334,25 @@ export class OwnerAuthService {
         displayName: adminPrefs.displayName || 'Owner Admin',
         role: 'admin',
         suspended: false,
+        planId: 'monthly_business',
+        planName: 'Administrator (Unlimited)',
+        billingCycle: 'admin',
+        planExpiresAt: null,
+        planStatus: 'active',
+        planRequest: null,
         maxTenants: clampInt(adminPrefs.maxTenants, 1, 100, 25),
         dailyMessageCap: clampInt(adminPrefs.dailyMessageCap, 1, 50000, 2000),
         dailyImageCap: clampInt(adminPrefs.dailyImageCap, 0, 5000, 200),
+        campaignMaxRecipients: 5000,
         allowSharedAiKey: true,
         createdAt: state.createdAt || null,
       };
     }
+
+    const rawPlan = SUBSCRIPTION_PLANS[record.planId] || SUBSCRIPTION_PLANS.free;
+    const expiresMs = record.planExpiresAt ? Date.parse(record.planExpiresAt) : null;
+    const isExpired = Boolean(rawPlan.id !== 'free' && expiresMs && Number.isFinite(expiresMs) && Date.now() > expiresMs);
+    const activePlan = isExpired ? SUBSCRIPTION_PLANS.free : rawPlan;
 
     return {
       id: record.id,
@@ -262,9 +360,26 @@ export class OwnerAuthService {
       displayName: record.displayName || record.username,
       role: 'user',
       suspended: Boolean(record.suspended),
-      maxTenants: clampInt(record.maxTenants, 1, 50, this.defaultMaxTenantsPerUser),
-      dailyMessageCap: clampInt(record.dailyMessageCap, 0, 50000, this.defaultUserDailyMsgCap),
-      dailyImageCap: clampInt(record.dailyImageCap, 0, 5000, this.defaultUserDailyImageCap),
+      planId: activePlan.id,
+      planName: activePlan.name,
+      billingCycle: activePlan.billingCycle,
+      planStartedAt: record.planStartedAt || null,
+      planExpiresAt: isExpired ? null : record.planExpiresAt || null,
+      planStatus: isExpired ? 'expired' : activePlan.id === 'free' ? 'free' : 'active',
+      expiredFromPlanId: isExpired ? rawPlan.id : null,
+      planRequest: record.planRequest || null,
+      maxTenants: isExpired
+        ? SUBSCRIPTION_PLANS.free.maxTenants
+        : clampInt(record.maxTenants, 1, 50, this.defaultMaxTenantsPerUser),
+      dailyMessageCap: isExpired
+        ? SUBSCRIPTION_PLANS.free.dailyMessageCap
+        : clampInt(record.dailyMessageCap, 0, 50000, this.defaultUserDailyMsgCap),
+      dailyImageCap: isExpired
+        ? SUBSCRIPTION_PLANS.free.dailyImageCap
+        : clampInt(record.dailyImageCap, 0, 5000, this.defaultUserDailyImageCap),
+      campaignMaxRecipients: isExpired
+        ? SUBSCRIPTION_PLANS.free.campaignMaxRecipients
+        : clampInt(record.campaignMaxRecipients, 1, 5000, activePlan.campaignMaxRecipients),
       allowSharedAiKey: record.allowSharedAiKey !== false,
       createdAt: record.createdAt || null,
     };
@@ -377,6 +492,12 @@ export class OwnerAuthService {
 
     const cleanDisplayName = String(displayName ?? '').trim().slice(0, 48) || cleanUsername;
     const now = new Date().toISOString();
+    const chosenPlan = SUBSCRIPTION_PLANS[quotas.planId] || SUBSCRIPTION_PLANS.free;
+    const planExpiresAt =
+      chosenPlan.durationDays && chosenPlan.id !== 'free'
+        ? new Date(Date.now() + chosenPlan.durationDays * 86400 * 1000).toISOString()
+        : null;
+
     const record = {
       id: cleanUsername,
       username: cleanUsername,
@@ -384,9 +505,14 @@ export class OwnerAuthService {
       role: 'user',
       passwordHash: hashPasswordWithSalt(rawPassword),
       suspended: false,
-      maxTenants: clampInt(quotas.maxTenants, 1, 50, this.defaultMaxTenantsPerUser),
-      dailyMessageCap: clampInt(quotas.dailyMessageCap, 0, 50000, this.defaultUserDailyMsgCap),
-      dailyImageCap: clampInt(quotas.dailyImageCap, 0, 5000, this.defaultUserDailyImageCap),
+      planId: chosenPlan.id,
+      planStartedAt: now,
+      planExpiresAt,
+      planRequest: null,
+      maxTenants: clampInt(quotas.maxTenants, 1, 50, chosenPlan.id !== 'free' ? chosenPlan.maxTenants : this.defaultMaxTenantsPerUser),
+      dailyMessageCap: clampInt(quotas.dailyMessageCap, 0, 50000, chosenPlan.id !== 'free' ? chosenPlan.dailyMessageCap : this.defaultUserDailyMsgCap),
+      dailyImageCap: clampInt(quotas.dailyImageCap, 0, 5000, chosenPlan.id !== 'free' ? chosenPlan.dailyImageCap : this.defaultUserDailyImageCap),
+      campaignMaxRecipients: clampInt(quotas.campaignMaxRecipients, 1, 5000, chosenPlan.campaignMaxRecipients),
       allowSharedAiKey:
         quotas.allowSharedAiKey === undefined ? this.defaultAllowSharedAiKey : Boolean(quotas.allowSharedAiKey),
       createdAt: now,
@@ -638,6 +764,23 @@ export class OwnerAuthService {
     if (updates.dailyImageCap !== undefined) {
       record.dailyImageCap = clampInt(updates.dailyImageCap, 0, 5000, record.dailyImageCap);
     }
+    if (updates.campaignMaxRecipients !== undefined) {
+      record.campaignMaxRecipients = clampInt(updates.campaignMaxRecipients, 1, 5000, record.campaignMaxRecipients || 25);
+    }
+    if (typeof updates.planId === 'string' && SUBSCRIPTION_PLANS[updates.planId]) {
+      const plan = SUBSCRIPTION_PLANS[updates.planId];
+      record.planId = plan.id;
+      record.planStartedAt = new Date().toISOString();
+      record.planExpiresAt = plan.durationDays
+        ? new Date(Date.now() + plan.durationDays * 86400 * 1000).toISOString()
+        : null;
+      record.maxTenants = plan.maxTenants;
+      record.dailyMessageCap = plan.dailyMessageCap;
+      record.dailyImageCap = plan.dailyImageCap;
+      record.campaignMaxRecipients = plan.campaignMaxRecipients;
+      record.allowSharedAiKey = plan.allowSharedAiKey;
+      record.planRequest = null;
+    }
     if (typeof updates.allowSharedAiKey === 'boolean') {
       record.allowSharedAiKey = updates.allowSharedAiKey;
     }
@@ -681,6 +824,43 @@ export class OwnerAuthService {
       deleted: true,
       userId: cleanUserId,
       removedTenantIds: ownedTenantIds,
+    };
+  }
+
+  listPlans() {
+    return Object.values(SUBSCRIPTION_PLANS);
+  }
+
+  requestPlanUpgrade(user, { planId, note = '' } = {}) {
+    if (!user || user.role === 'admin') {
+      throw new ValidationError('Standard user account required.', 400);
+    }
+    const plan = SUBSCRIPTION_PLANS[planId];
+    if (!plan || plan.id === 'free') {
+      throw new ValidationError('Please select a valid Weekly or Monthly plan.', 400);
+    }
+    const state = this.ensureStateShape();
+    const record = state.users?.[user.id];
+    if (!record) {
+      throw new ValidationError('User account not found.', 404);
+    }
+
+    const request = {
+      planId: plan.id,
+      planName: plan.name,
+      billingCycle: plan.billingCycle,
+      priceInr: plan.priceInr,
+      note: String(note ?? '').trim().slice(0, 160),
+      requestedAt: new Date().toISOString(),
+    };
+    record.planRequest = request;
+    record.updatedAt = request.requestedAt;
+    state.users[user.id] = record;
+    this.persistStoredAuth(state);
+
+    return {
+      user: this.toPublicUser(record),
+      planRequest: request,
     };
   }
 

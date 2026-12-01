@@ -19,6 +19,7 @@ const DEFAULT_SESSION = {
   busyMode: null,
   catchupDigest: [],
   reminders: [],
+  campaigns: [],
 };
 
 const DEFAULT_AUTH = {
@@ -297,6 +298,22 @@ export function useWhatsAppSocket(tenantId) {
       appendLog('whatsapp:reminder_sent', `Reminder sent to ${data.reminder?.targetJid}: "${data.reminder?.message}"`);
     });
 
+    socket.on('whatsapp:campaign_update', (camp) => {
+      if (camp?.tenantId && camp.tenantId !== tenantRef.current) return;
+      setSession((prev) => {
+        const existing = Array.isArray(prev.campaigns) ? prev.campaigns : [];
+        const idx = existing.findIndex((c) => c.id === camp.id);
+        const next = idx >= 0 ? existing.map((c, i) => (i === idx ? camp : c)) : [camp, ...existing];
+        return { ...prev, campaigns: next };
+      });
+    });
+
+    socket.on('admin:alert', (entry) => {
+      if (entry?.message) {
+        appendLog(`admin:${entry.type || 'alert'}`, entry.message);
+      }
+    });
+
     return () => {
       socket.disconnect();
       socketRef.current = null;
@@ -497,6 +514,69 @@ export function useWhatsAppSocket(tenantId) {
     [callRootApi]
   );
 
+  const fetchPlans = useCallback(() => callRootApi('/api/plans'), [callRootApi]);
+
+  const requestPlanUpgrade = useCallback(
+    async ({ planId, note }) => {
+      const res = await callRootApi('/api/billing/request-plan', {
+        method: 'POST',
+        body: { planId, note },
+      });
+      if (res?.user) {
+        setAuth((prev) => ({ ...prev, user: res.user }));
+      }
+      appendLog('billing:request-plan', `Requested ${res?.planRequest?.planName || planId}`);
+      return res;
+    },
+    [callRootApi, appendLog]
+  );
+
+  const fetchAdminAlerts = useCallback(() => callRootApi('/api/admin/alerts'), [callRootApi]);
+
+  const clearAdminAlerts = useCallback(
+    () => callRootApi('/api/admin/alerts', { method: 'DELETE' }),
+    [callRootApi]
+  );
+
+  const createCampaign = useCallback(
+    async ({ name, message, recipients, scheduledAt }) => {
+      const data = await callApi('/campaigns', {
+        body: { name, message, recipients, scheduledAt },
+      });
+      appendLog('POST /campaigns', `Created "${data.name}" (${data.totalRecipients} contacts)`);
+      fetchStatus();
+      return data;
+    },
+    [callApi, appendLog, fetchStatus]
+  );
+
+  const pauseCampaign = useCallback(
+    async (id) => {
+      const data = await callApi(`/campaigns/${encodeURIComponent(id)}/pause`, { body: {} });
+      fetchStatus();
+      return data;
+    },
+    [callApi, fetchStatus]
+  );
+
+  const resumeCampaign = useCallback(
+    async (id) => {
+      const data = await callApi(`/campaigns/${encodeURIComponent(id)}/resume`, { body: {} });
+      fetchStatus();
+      return data;
+    },
+    [callApi, fetchStatus]
+  );
+
+  const deleteCampaign = useCallback(
+    async (id) => {
+      const data = await callApi(`/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      fetchStatus();
+      return data;
+    },
+    [callApi, fetchStatus]
+  );
+
   const connect = useCallback(
     async (force = false) => {
       const data = await callApi('/connect', { body: { force } });
@@ -694,6 +774,14 @@ export function useWhatsAppSocket(tenantId) {
     adminUpdateUser,
     adminDeleteUser,
     adminUpdateSettings,
+    fetchPlans,
+    requestPlanUpgrade,
+    fetchAdminAlerts,
+    clearAdminAlerts,
+    createCampaign,
+    pauseCampaign,
+    resumeCampaign,
+    deleteCampaign,
     connect,
     requestPairingCode,
     sendMessage,

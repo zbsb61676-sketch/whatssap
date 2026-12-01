@@ -6,36 +6,45 @@ export default function AdminPanel({
   adminUpdateUser,
   adminDeleteUser,
   adminUpdateSettings,
+  fetchAdminAlerts,
+  clearAdminAlerts,
   onSelectTenant,
   onClose,
 }) {
   const [data, setData] = useState(null);
+  const [alertsData, setAlertsData] = useState({ alerts: [], runtime: null });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busyId, setBusyId] = useState(null);
 
-  // Create user form state
   const [newUsername, setNewUsername] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [newPlanId, setNewPlanId] = useState('free');
   const [newMaxTenants, setNewMaxTenants] = useState(3);
   const [newDailyMsgCap, setNewDailyMsgCap] = useState(200);
   const [newDailyImgCap, setNewDailyImgCap] = useState(20);
   const [newAllowSharedKey, setNewAllowSharedKey] = useState(true);
 
-  // Per-user draft edits keyed by userId
   const [drafts, setDrafts] = useState({});
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchAdminUsers();
+      const [res, alertsRes] = await Promise.all([
+        fetchAdminUsers(),
+        fetchAdminAlerts
+          ? fetchAdminAlerts().catch(() => ({ alerts: [], runtime: null }))
+          : Promise.resolve({ alerts: [], runtime: null }),
+      ]);
       setData(res);
+      setAlertsData(alertsRes || { alerts: [], runtime: null });
       const nextDrafts = {};
       for (const u of res.users || []) {
         nextDrafts[u.id] = {
+          planId: u.planId || 'free',
           maxTenants: u.maxTenants,
           dailyMessageCap: u.dailyMessageCap,
           dailyImageCap: u.dailyImageCap,
@@ -49,7 +58,7 @@ export default function AdminPanel({
     } finally {
       setLoading(false);
     }
-  }, [fetchAdminUsers]);
+  }, [fetchAdminUsers, fetchAdminAlerts]);
 
   useEffect(() => {
     load();
@@ -79,6 +88,7 @@ export default function AdminPanel({
           username: newUsername,
           displayName: newDisplayName,
           password: newPassword,
+          planId: newPlanId,
           maxTenants: Number(newMaxTenants),
           dailyMessageCap: Number(newDailyMsgCap),
           dailyImageCap: Number(newDailyImgCap),
@@ -97,7 +107,7 @@ export default function AdminPanel({
       <div className="card-header">
         <div>
           <span className="eyebrow">Administrator Console</span>
-          <h2>Multi-User Fleet, Quotas &amp; Access Control</h2>
+          <h2>Multi-User Fleet, Plans, Quotas &amp; Health Alerts</h2>
         </div>
         <div className="btn-row">
           <button type="button" className="btn btn-secondary btn-sm" onClick={load} disabled={loading}>
@@ -126,8 +136,10 @@ export default function AdminPanel({
               </strong>
             </div>
             <div className="stat-tile">
-              <span className="stat-label">Total Workspaces</span>
-              <strong className="stat-value">{data.totalWorkspaces ?? 0}</strong>
+              <span className="stat-label">Gateway Health &amp; Postgres Auth</span>
+              <strong className="stat-value" style={{ fontSize: 15 }}>
+                {alertsData.runtime?.postgresAuth ? 'PG Auth ON' : 'Disk Auth'} · {alertsData.runtime?.memoryRssMb ?? '?'} MB
+              </strong>
             </div>
             <div className="stat-tile">
               <span className="stat-label">Public Registration</span>
@@ -147,6 +159,39 @@ export default function AdminPanel({
                   {data.signupEnabled ? 'Signup Open' : 'Invite Only'}
                 </button>
               </div>
+            </div>
+          </div>
+
+          <div className="admin-create-form">
+            <div className="admin-user-top">
+              <h4>Health, Disconnect Alerts &amp; Plan Upgrade Requests ({alertsData.alerts?.length ?? 0})</h4>
+              {clearAdminAlerts && (alertsData.alerts?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => runAdminAction('clear-alerts', clearAdminAlerts, 'Cleared gateway alerts.')}
+                >
+                  Clear Alerts
+                </button>
+              )}
+            </div>
+            <div className="digest-list" style={{ maxHeight: 150 }}>
+              {(alertsData.alerts || []).map((al) => (
+                <div key={al.id} className="digest-item">
+                  <span
+                    className={`mini-pill ${
+                      al.severity === 'error' ? 'mini-savage' : al.severity === 'warn' ? 'mini-paused' : 'mini-polite'
+                    }`}
+                  >
+                    {al.type}
+                  </span>{' '}
+                  <span>{al.message}</span>{' '}
+                  <span className="muted">({new Date(al.timestamp).toLocaleTimeString()})</span>
+                </div>
+              ))}
+              {(!alertsData.alerts || alertsData.alerts.length === 0) && (
+                <span className="muted">No health warnings or pending upgrade requests.</span>
+              )}
             </div>
           </div>
 
@@ -181,6 +226,15 @@ export default function AdminPanel({
                   placeholder="Strong password"
                   required
                 />
+              </div>
+              <div>
+                <label className="label">Initial Plan</label>
+                <select value={newPlanId} onChange={(e) => setNewPlanId(e.target.value)}>
+                  <option value="free">Free Starter</option>
+                  <option value="weekly_pro">Weekly Pro (7d)</option>
+                  <option value="monthly_pro">Monthly Pro (30d)</option>
+                  <option value="monthly_business">Monthly Business (30d)</option>
+                </select>
               </div>
               <div>
                 <label className="label">Max Workspaces</label>
@@ -239,6 +293,15 @@ export default function AdminPanel({
                       <strong>{u.displayName}</strong>{' '}
                       <span className="muted">(@{u.username})</span>{' '}
                       <span className={`mini-pill ${isOwner ? 'mini-polite' : ''}`}>{u.role}</span>{' '}
+                      <span className="mini-pill mini-media">{u.planName || u.planId || 'free'}</span>{' '}
+                      {u.planExpiresAt && (
+                        <span className="muted">(exp {new Date(u.planExpiresAt).toLocaleDateString()})</span>
+                      )}{' '}
+                      {u.planRequest && (
+                        <span className="mini-pill mini-paused">
+                          WANTS {u.planRequest.planName} ({u.planRequest.billingCycle})
+                        </span>
+                      )}{' '}
                       {u.suspended && <span className="mini-pill mini-savage">SUSPENDED</span>}
                     </div>
                     <div className="muted">
@@ -268,6 +331,39 @@ export default function AdminPanel({
 
                   {!isOwner && (
                     <div className="admin-user-controls">
+                      <label>
+                        <span>Assign Plan</span>
+                        <select
+                          value={draft.planId ?? u.planId ?? 'free'}
+                          onChange={(e) =>
+                            setDrafts((prev) => ({
+                              ...prev,
+                              [u.id]: { ...prev[u.id], planId: e.target.value },
+                            }))
+                          }
+                        >
+                          <option value="free">Free Starter</option>
+                          <option value="weekly_pro">Weekly Pro (7d)</option>
+                          <option value="monthly_pro">Monthly Pro (30d)</option>
+                          <option value="monthly_business">Monthly Business (30d)</option>
+                        </select>
+                      </label>
+                      <div style={{ alignSelf: 'end' }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={busyId === `plan-${u.id}`}
+                          onClick={() =>
+                            runAdminAction(
+                              `plan-${u.id}`,
+                              () => adminUpdateUser(u.id, { planId: draft.planId || 'free' }),
+                              `Activated ${draft.planId} plan for @${u.username}.`
+                            )
+                          }
+                        >
+                          Activate Plan
+                        </button>
+                      </div>
                       <label>
                         <span>Workspaces</span>
                         <input

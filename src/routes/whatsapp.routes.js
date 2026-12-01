@@ -37,6 +37,12 @@ export const createWhatsAppRouter = (service) => {
   router.post('/voice-test', ctrl.testVoice);
   router.post('/image-generate', ctrl.generateImage);
 
+  router.get('/campaigns', ctrl.listCampaigns);
+  router.post('/campaigns', ctrl.createCampaign);
+  router.post('/campaigns/:id/pause', ctrl.pauseCampaign);
+  router.post('/campaigns/:id/resume', ctrl.resumeCampaign);
+  router.delete('/campaigns/:id', ctrl.deleteCampaign);
+
   return router;
 };
 

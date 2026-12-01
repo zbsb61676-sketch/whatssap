@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import dayjs from 'dayjs';
@@ -77,4 +80,51 @@ test('MessagePacer caps daily bursts and resets on a new calendar day', async ()
   currentDate = dayjs('2026-11-30T12:00:00');
   const nextDayResult = await pacer.scheduleSend('t1', async () => 4);
   assert.equal(nextDayResult, 4);
+});
+
+test('MessagePacer persists daily message and image counters across restarts', async (t) => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-pacer-persist-'));
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const fixedNow = () => dayjs('2026-12-01T14:00:00');
+  const pacer1 = new MessagePacer({
+    minDelayMs: 0,
+    maxDelayMs: 0,
+    dailyCap: 2,
+    dailyImageCap: 1,
+    enforceQuietHours: false,
+    persistUsage: true,
+    sessionsBaseDir: baseDir,
+    nowProvider: fixedNow,
+    sleepFn: async () => {},
+  });
+
+  await pacer1.scheduleSend('t_persist', async () => 'msg1');
+  pacer1.reserveImageQuota('t_persist');
+
+  // Simulate process restart with fresh MessagePacer reading usage_counters.json
+  const pacer2 = new MessagePacer({
+    minDelayMs: 0,
+    maxDelayMs: 0,
+    dailyCap: 2,
+    dailyImageCap: 1,
+    enforceQuietHours: false,
+    persistUsage: true,
+    sessionsBaseDir: baseDir,
+    nowProvider: fixedNow,
+    sleepFn: async () => {},
+  });
+
+  assert.equal(pacer2.getTenantStats('t_persist').dailySent, 1);
+  assert.equal(pacer2.getTenantStats('t_persist').dailyImages, 1);
+
+  await assert.rejects(
+    () => Promise.resolve().then(() => pacer2.reserveImageQuota('t_persist')),
+    (err) => err.statusCode === 429
+  );
+  await pacer2.scheduleSend('t_persist', async () => 'msg2');
+  await assert.rejects(
+    () => pacer2.scheduleSend('t_persist', async () => 'msg3'),
+    (err) => err.statusCode === 429
+  );
 });

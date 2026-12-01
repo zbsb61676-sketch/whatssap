@@ -35,6 +35,10 @@ export const initSocket = (httpServer, corsOrigin = true, options = {}) => {
   }
 
   io.on('connection', (socket) => {
+    if (socket.data?.user?.role === 'admin') {
+      socket.join('admin:alerts');
+    }
+
     socket.on('join:tenant', (tenantId) => {
       try {
         const cleanTenantId = sanitizeTenantId(tenantId);
@@ -76,6 +80,11 @@ export const emitToTenant = (tenantId, event, payload) => {
   } catch {
     // Ignore invalid tenant IDs
   }
+};
+
+export const emitToAdmin = (event, payload) => {
+  if (!io) return;
+  io.to('admin:alerts').emit(event, payload);
 };
 
 export const getIO = () => io;

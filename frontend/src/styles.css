@@ -870,3 +870,54 @@ select:focus {
   color: #475569;
   font-weight: 600;
 }
+
+.plans-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.plan-card {
+  border: 1px solid #d9e5df;
+  border-radius: 12px;
+  padding: 14px;
+  background: #f8faf9;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.plan-card-active {
+  border-color: #0f766e;
+  background: #ecfdf5;
+}
+
+.plan-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-price {
+  font-size: 20px;
+  color: #064e3b;
+}
+
+.plan-features {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  font-size: 13px;
+  color: #334155;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}

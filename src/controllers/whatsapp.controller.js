@@ -246,6 +246,40 @@ export const createWhatsAppController = (service = defaultService) => ({
       return next(error);
     }
   },
+
+  listCampaigns: (req, res) => {
+    return res.json({ status: true, data: service.listCampaigns(req.tenantId) });
+  },
+
+  createCampaign: (req, res, next) => {
+    try {
+      const { name, message, recipients, scheduledAt } = req.body ?? {};
+      const created = service.createCampaign(req.tenantId, { name, message, recipients, scheduledAt });
+      return res.status(201).json({ status: true, data: created });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  pauseCampaign: (req, res, next) => {
+    try {
+      return res.json({ status: true, data: service.pauseCampaign(req.tenantId, req.params.id) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  resumeCampaign: (req, res, next) => {
+    try {
+      return res.json({ status: true, data: service.resumeCampaign(req.tenantId, req.params.id) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  deleteCampaign: (req, res) => {
+    return res.json({ status: true, data: service.deleteCampaign(req.tenantId, req.params.id) });
+  },
 });
 
 export const whatsappController = createWhatsAppController();

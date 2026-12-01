@@ -66,7 +66,19 @@ export const createApp = (options = {}) => {
     : createAuthRateLimiter({ maxAttempts: options.authRateLimitMax ?? 40 });
 
   app.get('/api/health', (_req, res) => {
-    res.json({ status: true, service: 'whatsapp-multi-tenant' });
+    res.json({
+      status: true,
+      service: 'whatsapp-multi-tenant',
+      uptimeSec: Math.round(process.uptime()),
+      postgresAuth: Boolean(service?.pgAuthPool),
+    });
+  });
+
+  app.get('/api/plans', (_req, res) => {
+    res.json({
+      status: true,
+      data: authService ? authService.listPlans() : [],
+    });
   });
 
   // Authentication & registration routes
@@ -147,6 +159,22 @@ export const createApp = (options = {}) => {
   const requireAuth = createAuthMiddleware(authService);
   const requireAdmin = createAdminMiddleware();
   const tenantGuard = createTenantMiddleware(authService);
+
+  app.post('/api/billing/request-plan', requireAuth, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Billing is unavailable when auth is disabled.', 400);
+      const result = authService.requestPlanUpgrade(req.user, req.body ?? {});
+      service?.alerts?.recordAlert?.({
+        type: 'plan_request',
+        severity: 'info',
+        userId: req.user.id,
+        message: `@${req.user.username} requested ${result.planRequest.planName} (${result.planRequest.billingCycle})${result.planRequest.note ? `: "${result.planRequest.note}"` : ''}`,
+      });
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  });
 
   // Scoped tenant / workspace listing (only caller's workspaces for regular users; full fleet for admin)
   app.get('/api/sessions', requireAuth, (req, res) => {
@@ -295,13 +323,13 @@ export const createApp = (options = {}) => {
   app.post('/api/admin/users', requireAuth, requireAdmin, (req, res, next) => {
     try {
       if (!authService) throw new ValidationError('Auth service disabled', 400);
-      const { username, password, displayName, maxTenants, dailyMessageCap, dailyImageCap, allowSharedAiKey } =
+      const { username, password, displayName, planId, maxTenants, dailyMessageCap, dailyImageCap, allowSharedAiKey } =
         req.body ?? {};
       const created = authService.adminCreateUser({
         username,
         password,
         displayName,
-        quotas: { maxTenants, dailyMessageCap, dailyImageCap, allowSharedAiKey },
+        quotas: { planId, maxTenants, dailyMessageCap, dailyImageCap, allowSharedAiKey },
       });
       return res.status(201).json({ status: true, data: created });
     } catch (error) {
@@ -349,6 +377,26 @@ export const createApp = (options = {}) => {
     } catch (error) {
       return next(error);
     }
+  });
+
+  app.get('/api/admin/alerts', requireAuth, requireAdmin, (_req, res) => {
+    const alerts = service?.alerts?.listAlerts?.(40) ?? [];
+    res.json({
+      status: true,
+      data: {
+        alerts,
+        runtime: {
+          uptimeSec: Math.round(process.uptime()),
+          memoryRssMb: Math.round(process.memoryUsage().rss / 1048576),
+          postgresAuth: Boolean(service?.pgAuthPool),
+          keepAliveConfigured: Boolean(String(process.env.KEEP_ALIVE_URL || '').trim()),
+        },
+      },
+    });
+  });
+
+  app.delete('/api/admin/alerts', requireAuth, requireAdmin, (_req, res) => {
+    res.json({ status: true, data: service?.alerts?.clearAlerts?.() ?? { cleared: true } });
   });
 
   app.use('/api/whatsapp', requireAuth, tenantGuard, createWhatsAppRouter(service));
