@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
+import LandingPage from './LandingPage.jsx';
 const AdminPanel = lazy(() => import('./AdminPanel.jsx'));
 const CampaignsPanel = lazy(() => import('./CampaignsPanel.jsx'));
 const DeveloperPanel = lazy(() => import('./DeveloperPanel.jsx'));
@@ -601,209 +602,33 @@ export default function App() {
   }
 
   if (!auth.authenticated) {
-    const canRegister = auth.configured && auth.signupEnabled !== false;
     return (
-      <div className="landing-shell">
-        {auth.configured && (
-          <div className="landing-hero landing-hero-dark">
-            <div className="landing-brand">
-              <div className="brand-badge">
-                <LogoMark size={22} />
-              </div>
-              <span>WhatsApp AI Studio</span>
-            </div>
-            <span className="eyebrow eyebrow-dark">Enterprise Multi-User SaaS · Nemotron 3 Ultra</span>
-            <h1>WhatsApp AI Automation for Teams &amp; Creators</h1>
-            <p className="landing-lead">
-              Connect multiple isolated WhatsApp numbers, run multimodal AI auto-replies (Vision, Voice, PDF, Image generation), launch paced 1-on-1 campaigns, and integrate via REST API &amp; HMAC webhooks.
-            </p>
-            <div className="landing-features">
-              <div className="landing-feat">
-                <span className="feat-icon"><BotIcon /></span>
-                <div>
-                  <strong>Nemotron 3 Ultra AI</strong>
-                  <span>Text, Vision, Voice Notes, PDFs &amp; Stickers</span>
-                </div>
-              </div>
-              <div className="landing-feat">
-                <span className="feat-icon"><LockIcon /></span>
-                <div>
-                  <strong>100% Private Workspaces</strong>
-                  <span>Isolated sessions, API keys, and chat logs</span>
-                </div>
-              </div>
-              <div className="landing-feat">
-                <span className="feat-icon"><MegaphoneIcon /></span>
-                <div>
-                  <strong>Paced Campaigns</strong>
-                  <span>CSV upload, <code>{'{name}'}</code> tags, anti-ban delays</span>
-                </div>
-              </div>
-              <div className="landing-feat">
-                <span className="feat-icon"><ZapIcon /></span>
-                <div>
-                  <strong>ZapUPI &amp; Developer API</strong>
-                  <span>Instant Weekly/Monthly plans + webhooks</span>
-                </div>
-              </div>
-            </div>
-
-            {publicPlans.length > 0 && (
-              <div className="plans-grid" style={{ marginTop: 14 }}>
-                {publicPlans.map((p) => (
-                  <div key={p.id} className="plan-card">
-                    <div className="plan-card-top">
-                      <strong>{p.name}</strong>
-                      <span className="mini-pill mini-polite">{p.badge}</span>
-                    </div>
-                    <div className="plan-price">
-                      {p.priceInr === 0 ? (
-                        <strong>Free</strong>
-                      ) : (
-                        <>
-                          <strong>₹{p.priceInr}</strong>{' '}
-                          <span className="muted">/ {p.billingCycle === 'weekly' ? 'wk' : 'mo'}</span>
-                        </>
-                      )}
-                    </div>
-                    <ul className="plan-features">
-                      {(p.features || []).slice(0, 3).map((f, idx) => (
-                        <li key={idx}>✓ {f}</li>
-                      ))}
-                    </ul>
-                    {canRegister && (
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-sm"
-                        onClick={() => {
-                          setAuthMode('register');
-                          setAuthError(null);
-                        }}
-                      >
-                        Get Started
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="card auth-card">
-          <span className="eyebrow">Private Multi-User WhatsApp Gateway</span>
-          <h1>WhatsApp &amp; Nemotron Gateway</h1>
-          <p className="status-hint">
-            {!auth.configured
-              ? 'First-time setup: create the administrator password to secure this gateway.'
-              : authMode === 'register'
-              ? 'Create your private account. Your WhatsApp devices, chats, and API keys remain isolated from other users.'
-              : 'Sign in to manage your private WhatsApp workspaces and AI assistant.'}
-          </p>
-
-          {canRegister && (
-            <div className="auth-tabs">
-              <button
-                type="button"
-                className={`chip ${authMode === 'login' ? 'chip-active' : ''}`}
-                onClick={() => {
-                  setAuthMode('login');
-                  setAuthError(null);
-                }}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                className={`chip ${authMode === 'register' ? 'chip-active' : ''}`}
-                onClick={() => {
-                  setAuthMode('register');
-                  setAuthError(null);
-                }}
-              >
-                Create Account
-              </button>
-            </div>
-          )}
-
-          {authError && <div className="alert alert-error">{authError}</div>}
-
-          <form className="send-form" onSubmit={handleAuthSubmit}>
-            {auth.configured && authMode === 'register' && (
-              <>
-                <label className="label">Display Name</label>
-                <input
-                  type="text"
-                  value={authDisplayName}
-                  onChange={(e) => setAuthDisplayName(e.target.value)}
-                  placeholder="Your name or business"
-                />
-              </>
-            )}
-
-            {auth.configured && (
-              <>
-                <label className="label">
-                  Username{' '}
-                  {authMode === 'login' && (
-                    <span className="muted">(or "admin" for gateway owner)</span>
-                  )}
-                </label>
-                <input
-                  type="text"
-                  value={authUsername}
-                  onChange={(e) => setAuthUsername(e.target.value)}
-                  placeholder={authMode === 'register' ? '3-24 chars: e.g. rohit_biz' : 'admin or username'}
-                  required={authMode === 'register'}
-                  autoFocus
-                />
-              </>
-            )}
-
-            <label className="label">{!auth.configured ? 'Admin Password' : 'Password'}</label>
-            <input
-              type="password"
-              value={authPassword}
-              onChange={(e) => setAuthPassword(e.target.value)}
-              placeholder="Minimum 6 characters"
-              required
-              autoFocus={!auth.configured}
-            />
-
-            {(!auth.configured || authMode === 'register') && (
-              <>
-                <label className="label">Confirm Password</label>
-                <input
-                  type="password"
-                  value={authConfirmPassword}
-                  onChange={(e) => setAuthConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
-                  required
-                />
-              </>
-            )}
-
-            <button type="submit" className="btn btn-primary" disabled={busyAction === 'auth'}>
-              {busyAction === 'auth'
-                ? 'Please wait...'
-                : !auth.configured
-                ? 'Set Admin Password & Lock Gateway'
-                : authMode === 'register'
-                ? 'Create Private Account'
-                : 'Sign In'}
-            </button>
-          </form>
-
-          <div className="legal-links">
-            <button type="button" className="link-btn" onClick={() => setLegalDoc('terms')}>Terms</button>
-            <button type="button" className="link-btn" onClick={() => setLegalDoc('privacy')}>Privacy</button>
-            <button type="button" className="link-btn" onClick={() => setLegalDoc('refund')}>Refunds</button>
-          </div>
-        </div>
+      <>
+        <LandingPage
+          auth={auth}
+          authMode={authMode}
+          setAuthMode={setAuthMode}
+          authDisplayName={authDisplayName}
+          setAuthDisplayName={setAuthDisplayName}
+          authUsername={authUsername}
+          setAuthUsername={setAuthUsername}
+          authPassword={authPassword}
+          setAuthPassword={setAuthPassword}
+          authConfirmPassword={authConfirmPassword}
+          setAuthConfirmPassword={setAuthConfirmPassword}
+          authError={authError}
+          setAuthError={setAuthError}
+          busyAction={busyAction}
+          handleAuthSubmit={handleAuthSubmit}
+          publicPlans={publicPlans}
+          theme={theme}
+          setTheme={setTheme}
+          onOpenLegal={setLegalDoc}
+        />
         <Suspense fallback={null}>
           <LegalModal docKey={legalDoc} onClose={() => setLegalDoc(null)} />
         </Suspense>
-      </div>
+      </>
     );
   }
 
