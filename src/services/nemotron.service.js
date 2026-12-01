@@ -248,6 +248,7 @@ export class NemotronService {
     this.urgentContacts = new Map(); // tenantId -> Map<canonicalJid, { reason, flaggedAt }>
     this.stats = new Map(); // tenantId -> analytics counters
     this.catchupDigests = new Map(); // tenantId -> Array<{ jid, pushName, snippet, urgent, isVip, timestamp }>
+    this.liveModelCache = new Map(); // baseUrl -> { models: string[], fetchedAt: number }
   }
 
   setQuotaResolver(fn) {
@@ -1561,11 +1562,48 @@ export class NemotronService {
           'openrouter/auto',
         ]
       : [
+          'nvidia/nemotron-3-nano-30b-a3b',
           'nvidia/llama-3.3-nemotron-super-49b-v1.5',
           'meta/llama-3.3-70b-instruct',
-          'meta/llama-3.1-8b-instruct',
+          'qwen/qwen2.5-7b-instruct',
         ];
     return candidates.filter((m) => m !== primaryModel);
+  }
+
+  async discoverLiveFallbackModels(config, apiKey, primaryModel) {
+    const base = String(config?.baseUrl || '').replace(/\/+$/, '');
+    if (!base) return [];
+    const cached = this.liveModelCache?.get(base);
+    if (cached && Date.now() - cached.fetchedAt < 10 * 60 * 1000) {
+      return cached.models.filter((m) => m !== primaryModel);
+    }
+
+    try {
+      const res = await this.fetchFn(`${base}/models`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res?.ok) return [];
+      const json = await res.json().catch(() => null);
+      const list = Array.isArray(json?.data) ? json.data : [];
+      const blocked = /(embed|rerank|guard|reward|safety|parse|ocr|flux|sdxl|whisper|tts|asr|bielik|nemoguard)/i;
+      const preferred = list
+        .map((item) => String(item?.id || '').trim())
+        .filter((id) => id && !blocked.test(id) && !id.includes('550b'))
+        .sort((a, b) => {
+          const score = (id) =>
+            (/nemotron|llama-3\.3|qwen|mistral|gemma/i.test(id) ? 0 : 1) +
+            (/nano|8b|7b|small|mini|super-49b/i.test(id) ? 0 : 1);
+          return score(a) - score(b);
+        })
+        .slice(0, 6);
+
+      this.liveModelCache?.set(base, { models: preferred, fetchedAt: Date.now() });
+      return preferred.filter((m) => m !== primaryModel);
+    } catch {
+      return [];
+    }
   }
 
   async callChatCompletions(config, apiKey, messages, modelOverride = null) {
@@ -1577,7 +1615,9 @@ export class NemotronService {
       const isRetryable = status === 504 || status === 502 || status === 503 || status === 429 || status === 404 || status === 400;
       if (!isRetryable) throw err;
 
-      const fallbacks = this.getFallbackModels(config, targetModel);
+      const staticFallbacks = this.getFallbackModels(config, targetModel);
+      const liveFallbacks = await this.discoverLiveFallbackModels(config, apiKey, targetModel);
+      const fallbacks = [...new Set([...liveFallbacks, ...staticFallbacks])].slice(0, 5);
       const fallbackTimeout = Math.min(this.timeoutMs, 20000);
       let lastErr = err;
       for (const fallbackModel of fallbacks) {
