@@ -156,6 +156,19 @@ export const createWhatsAppController = (service = defaultService) => ({
     }
   },
 
+  setContactTag: (req, res, next) => {
+    try {
+      const { target, stage } = req.body ?? {};
+      const result = service.setContactTag(req.tenantId, target, stage);
+      return res.json({
+        status: true,
+        data: result,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   getChats: (req, res) => {
     return res.json({
       status: true,
@@ -209,8 +222,8 @@ export const createWhatsAppController = (service = defaultService) => ({
 
   createReminder: (req, res, next) => {
     try {
-      const { target, when, dueAtMs, message } = req.body ?? {};
-      const entry = service.createReminder(req.tenantId, { target, when, dueAtMs, message });
+      const { target, when, dueAtMs, message, kind } = req.body ?? {};
+      const entry = service.createReminder(req.tenantId, { target, when, dueAtMs, message, kind });
       return res.json({ status: true, data: entry });
     } catch (error) {
       return next(error);

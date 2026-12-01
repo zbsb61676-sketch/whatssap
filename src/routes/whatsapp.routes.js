@@ -21,6 +21,7 @@ export const createWhatsAppRouter = (service) => {
   router.post('/contacts/pause', ctrl.pauseContact);
   router.post('/contacts/resume', ctrl.resumeContact);
   router.post('/contacts/tone', ctrl.setContactTone);
+  router.post('/contacts/tag', ctrl.setContactTag);
 
   router.get('/chats', ctrl.getChats);
   router.get('/chat-history', ctrl.getChatHistory);

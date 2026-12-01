@@ -1704,3 +1704,98 @@ input, textarea, select {
     min-width: 140px;
   }
 }
+
+/* CRM Lead Filters, Follow-Up Drip Bar, & Security Box */
+.crm-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.chip-sm {
+  padding: 4px 9px;
+  font-size: 11.5px;
+}
+
+.lead-pill {
+  text-transform: capitalize;
+  font-weight: 700;
+}
+
+.lead-new {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.lead-interested {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.lead-follow_up {
+  background: #ede9fe;
+  color: #6d28d9;
+}
+
+.lead-converted {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.lead-archived {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.followup-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.followup-when {
+  width: 110px;
+  font-size: 12.5px;
+}
+
+.followup-msg {
+  flex: 1;
+  min-width: 180px;
+  font-size: 12.5px;
+}
+
+.followup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.followup-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  background: var(--surface-2);
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+
+.security-box {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.security-box h3 {
+  margin: 0;
+  font-size: 14px;
+}

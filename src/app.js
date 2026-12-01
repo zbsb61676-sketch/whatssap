@@ -162,6 +162,19 @@ export const createApp = (options = {}) => {
   const requireAdmin = createAdminMiddleware();
   const tenantGuard = createTenantMiddleware(authService);
 
+  app.post('/api/auth/change-password', authRateLimit, requireAuth, (req, res, next) => {
+    try {
+      if (!authService) {
+        throw new ValidationError('Password change is unavailable when auth is disabled.', 400);
+      }
+      const { user, token } = authService.changePassword(req.user, req.body ?? {});
+      setAuthCookie(req, res, token);
+      return res.json({ status: true, data: { authenticated: true, token, user } });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   app.post('/api/billing/request-plan', requireAuth, (req, res, next) => {
     try {
       if (!authService) throw new ValidationError('Billing is unavailable when auth is disabled.', 400);

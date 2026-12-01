@@ -587,6 +587,51 @@ export class OwnerAuthService {
     return { user: publicUser, token: this.issueToken(publicUser) };
   }
 
+  changePassword(user, { currentPassword = '', newPassword = '' } = {}) {
+    if (!user?.id) {
+      throw new ValidationError('Authentication required.', 401);
+    }
+    const nextPass = String(newPassword ?? '');
+    if (nextPass.length < 6) {
+      throw new ValidationError('New password must be at least 6 characters long.', 400);
+    }
+
+    const currPass = String(currentPassword ?? '');
+    if (user.id === 'owner') {
+      if (this.envPassword) {
+        throw new ValidationError(
+          'Primary admin password is managed via OWNER_PASSWORD environment variable.',
+          400
+        );
+      }
+      if (!this.verifyPassword(currPass)) {
+        throw new ValidationError('Current password is incorrect.', 401);
+      }
+      const state = this.ensureStateShape();
+      state.passwordHash = hashPasswordWithSalt(nextPass);
+      state.updatedAt = new Date().toISOString();
+      this.persistStoredAuth(state);
+      const adminUser = this.toPublicUser({ id: 'owner' });
+      return { user: adminUser, token: this.issueToken(adminUser) };
+    }
+
+    const state = this.ensureStateShape();
+    const record = state.users?.[normalizeUsername(user.id)];
+    if (!record) {
+      throw new ValidationError('User account not found.', 404);
+    }
+    if (!verifyScryptHash(currPass, record.passwordHash)) {
+      throw new ValidationError('Current password is incorrect.', 401);
+    }
+    record.passwordHash = hashPasswordWithSalt(nextPass);
+    record.updatedAt = new Date().toISOString();
+    state.users[record.id] = record;
+    state.updatedAt = record.updatedAt;
+    this.persistStoredAuth(state);
+    const publicUser = this.toPublicUser(record);
+    return { user: publicUser, token: this.issueToken(publicUser) };
+  }
+
   getTenantOwnerId(tenantId) {
     const cleanId = sanitizeTenantId(tenantId);
     const state = this.ensureStateShape();

@@ -412,7 +412,7 @@ export class WhatsAppService {
       const s = String(v ?? '').replace(/\r?\n/g, ' ');
       return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
-    const header = ['Name', 'JID', 'Messages', 'VIP', 'Tone', 'Last Modality', 'Paused', 'Last Message', 'Updated At'];
+    const header = ['Name', 'JID', 'Messages', 'VIP', 'Tone', 'Last Modality', 'Paused', 'Last Message', 'Updated At', 'Lead Stage'];
     const rows = (dashboard.contacts || []).map((c) => [
       c.pushName || '',
       c.jid || '',
@@ -423,6 +423,7 @@ export class WhatsAppService {
       c.paused ? 'yes' : 'no',
       c.lastMessage || '',
       c.updatedAt || '',
+      c.leadStage || '',
     ]);
     return [header, ...rows].map((r) => r.map(csvEscape).join(',')).join('\n');
   }
@@ -514,6 +515,13 @@ export class WhatsAppService {
     return res;
   }
 
+  setContactTag(tenantId, target, stage) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.nemotron.setContactTag(cleanTenantId, target, stage);
+    this.emitStatus(cleanTenantId);
+    return res;
+  }
+
   getChatDashboard(tenantId) {
     return this.nemotron.getChatDashboard(sanitizeTenantId(tenantId));
   }
@@ -544,7 +552,7 @@ export class WhatsAppService {
     return this.reminders.listReminders(sanitizeTenantId(tenantId));
   }
 
-  createReminder(tenantId, { target, when, dueAtMs, message } = {}) {
+  createReminder(tenantId, { target, when, dueAtMs, message, kind = 'reminder' } = {}) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const session = this.sessions.get(cleanTenantId);
     let targetJid = null;
@@ -567,6 +575,7 @@ export class WhatsAppService {
       when,
       dueAtMs,
       message,
+      kind,
     });
     this.emitStatus(cleanTenantId);
     return entry;
@@ -644,13 +653,14 @@ export class WhatsAppService {
       return false;
     }
     const safeJid = assertDirectChatJid(reminder.targetJid);
+    const isFollowUp = reminder.kind === 'followup';
     await this.dispatchWhatsAppReply(cleanTenantId, {
       safeJid,
       targetKey: null,
       reactionEmoji: null,
       voiceAudio: null,
-      replyText: `⏰ *Reminder:* ${reminder.message}`,
-      skipQuietHours: true,
+      replyText: isFollowUp ? reminder.message : `⏰ *Reminder:* ${reminder.message}`,
+      skipQuietHours: !isFollowUp,
     });
     this.emitToTenant(cleanTenantId, 'whatsapp:reminder_sent', {
       tenantId: cleanTenantId,

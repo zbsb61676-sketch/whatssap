@@ -180,7 +180,7 @@ export class ReminderService {
     }
   }
 
-  createReminder(tenantId, { targetJid, when, dueAtMs, message }) {
+  createReminder(tenantId, { targetJid, when, dueAtMs, message, kind = 'reminder' }) {
     const { cleanTenantId, items } = this.ensureLoaded(tenantId);
     if (!targetJid) {
       throw new ValidationError('Reminder recipient JID is required');
@@ -208,6 +208,7 @@ export class ReminderService {
       id: crypto.randomUUID().slice(0, 8),
       tenantId: cleanTenantId,
       targetJid,
+      kind: kind === 'followup' ? 'followup' : 'reminder',
       message: resolvedMessage,
       dueAtMs: Number(resolvedDue),
       createdAt: new Date().toISOString(),

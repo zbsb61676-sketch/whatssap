@@ -243,6 +243,7 @@ export class NemotronService {
     this.configs = new Map();
     this.histories = new Map(); // tenantId -> Map<senderJid, { messages, pushName, updatedAt }>
     this.pausedContacts = new Map(); // tenantId -> Map<canonicalJid, { jid, label, reason, pausedAt, resumeAt }>
+    this.contactTags = new Map(); // tenantId -> Map<canonicalJid, { stage, updatedAt }>
     this.stats = new Map(); // tenantId -> analytics counters
     this.catchupDigests = new Map(); // tenantId -> Array<{ jid, pushName, snippet, urgent, isVip, timestamp }>
   }
@@ -744,6 +745,7 @@ export class NemotronService {
     if (
       this.histories.has(cleanTenantId) &&
       this.pausedContacts.has(cleanTenantId) &&
+      this.contactTags.has(cleanTenantId) &&
       this.stats.has(cleanTenantId) &&
       this.catchupDigests.has(cleanTenantId)
     ) {
@@ -751,6 +753,7 @@ export class NemotronService {
         cleanTenantId,
         historyMap: this.histories.get(cleanTenantId),
         pausedMap: this.pausedContacts.get(cleanTenantId),
+        tagsMap: this.contactTags.get(cleanTenantId),
         statsObj: this.stats.get(cleanTenantId),
         catchupList: this.catchupDigests.get(cleanTenantId),
       };
@@ -758,6 +761,7 @@ export class NemotronService {
 
     const historyMap = new Map();
     const pausedMap = new Map();
+    const tagsMap = new Map();
     let statsObj = this.defaultStats();
     let catchupList = [];
 
@@ -782,6 +786,13 @@ export class NemotronService {
             }
           }
         }
+        if (parsed.contactTags && typeof parsed.contactTags === 'object') {
+          for (const [jid, tagEntry] of Object.entries(parsed.contactTags)) {
+            if (tagEntry && typeof tagEntry === 'object' && tagEntry.stage) {
+              tagsMap.set(jid, tagEntry);
+            }
+          }
+        }
         if (parsed.stats && typeof parsed.stats === 'object') {
           statsObj = { ...statsObj, ...parsed.stats };
         }
@@ -795,15 +806,17 @@ export class NemotronService {
 
     this.histories.set(cleanTenantId, historyMap);
     this.pausedContacts.set(cleanTenantId, pausedMap);
+    this.contactTags.set(cleanTenantId, tagsMap);
     this.stats.set(cleanTenantId, statsObj);
     this.catchupDigests.set(cleanTenantId, catchupList);
-    return { cleanTenantId, historyMap, pausedMap, statsObj, catchupList };
+    return { cleanTenantId, historyMap, pausedMap, tagsMap, statsObj, catchupList };
   }
 
   persistTenantStorage(tenantId) {
     const { dir, filePath, cleanTenantId } = this.getHistoryFilePath(tenantId);
     const historyMap = this.histories.get(cleanTenantId) ?? new Map();
     const pausedMap = this.pausedContacts.get(cleanTenantId) ?? new Map();
+    const tagsMap = this.contactTags.get(cleanTenantId) ?? new Map();
     const statsObj = this.stats.get(cleanTenantId) ?? this.defaultStats();
     const catchupList = (this.catchupDigests.get(cleanTenantId) ?? []).slice(-50);
 
@@ -820,6 +833,7 @@ export class NemotronService {
         {
           histories: Object.fromEntries(historyMap),
           pausedContacts: Object.fromEntries(pausedMap),
+          contactTags: Object.fromEntries(tagsMap),
           stats: statsObj,
           catchupDigest: catchupList,
         },
@@ -838,6 +852,7 @@ export class NemotronService {
     this.configs.delete(cleanTenantId);
     this.histories.delete(cleanTenantId);
     this.pausedContacts.delete(cleanTenantId);
+    this.contactTags.delete(cleanTenantId);
     this.stats.delete(cleanTenantId);
     this.catchupDigests.delete(cleanTenantId);
 
@@ -1052,6 +1067,29 @@ export class NemotronService {
     return { jid: canonical, mode };
   }
 
+  setContactTag(tenantId, target, stage = '') {
+    const canonical = normalizeContactIdentifier(target);
+    const normalizedStage = String(stage ?? '').trim().toLowerCase();
+    const allowed = new Set(['', 'new', 'interested', 'follow_up', 'converted', 'archived']);
+    if (!allowed.has(normalizedStage)) {
+      throw new ValidationError(
+        'Lead stage must be one of: new, interested, follow_up, converted, archived (or empty to clear)'
+      );
+    }
+
+    const { cleanTenantId, tagsMap } = this.ensureTenantStorageLoaded(tenantId);
+    if (!normalizedStage) {
+      tagsMap.delete(canonical);
+    } else {
+      tagsMap.set(canonical, {
+        stage: normalizedStage,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    this.persistTenantStorage(cleanTenantId);
+    return { jid: canonical, leadStage: normalizedStage };
+  }
+
   resolveContactTonePreference(config, senderJid, altJid = null) {
     const overrides =
       config.contactToneOverrides && typeof config.contactToneOverrides === 'object'
@@ -1075,7 +1113,7 @@ export class NemotronService {
   }
 
   listContacts(tenantId) {
-    const { cleanTenantId, historyMap, pausedMap } = this.ensureTenantStorageLoaded(tenantId);
+    const { cleanTenantId, historyMap, pausedMap, tagsMap } = this.ensureTenantStorageLoaded(tenantId);
     const config = this.getConfig(cleanTenantId);
     const now = Date.now();
     let expiredRemoved = false;
@@ -1097,6 +1135,7 @@ export class NemotronService {
       const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
       const lastAssistant = [...msgs].reverse().find((m) => m.role === 'assistant');
       const { preference, isVip } = this.resolveContactTonePreference(config, jid, null);
+      const tagEntry = tagsMap.get(jid);
 
       combined.set(jid, {
         jid,
@@ -1108,6 +1147,7 @@ export class NemotronService {
         lastToneMode: lastAssistant?.toneMode || 'normal',
         toneOverride: preference,
         isVip,
+        leadStage: tagEntry?.stage || '',
         paused: false,
         pauseReason: null,
         resumeAt: null,
@@ -1116,6 +1156,7 @@ export class NemotronService {
 
     for (const [jid, pause] of pausedMap.entries()) {
       const { preference, isVip } = this.resolveContactTonePreference(config, jid, null);
+      const tagEntry = tagsMap.get(jid);
       const existing = combined.get(jid) ?? {
         jid,
         pushName: pause.label && pause.label !== jid ? pause.label : null,
@@ -1126,6 +1167,7 @@ export class NemotronService {
         lastToneMode: 'normal',
         toneOverride: preference,
         isVip,
+        leadStage: tagEntry?.stage || '',
       };
       combined.set(jid, {
         ...existing,

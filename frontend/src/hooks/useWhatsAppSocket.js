@@ -444,6 +444,24 @@ export function useWhatsAppSocket(tenantId) {
     return json.data;
   }, []);
 
+  const changePassword = useCallback(async ({ currentPassword, newPassword }) => {
+    const res = await fetch(`${API_BASE}/api/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) {
+      throw new Error(json.error || 'Could not update password');
+    }
+    setAuth((prev) => ({
+      ...prev,
+      user: json.data?.user || prev.user,
+    }));
+    return json.data;
+  }, []);
+
   const logoutOwner = useCallback(async () => {
     await fetch(`${API_BASE}/api/auth/logout`, {
       method: 'POST',
@@ -749,6 +767,15 @@ export function useWhatsAppSocket(tenantId) {
     [callApi, appendLog]
   );
 
+  const setContactTag = useCallback(
+    async (target, stage) => {
+      const data = await callApi('/contacts/tag', { body: { target, stage } });
+      appendLog('POST /contacts/tag', `Tagged ${data.jid} -> ${data.leadStage || 'none'}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
   const fetchChatHistory = useCallback(
     async (jid) => {
       const data = await callApi(`/chat-history?jid=${encodeURIComponent(jid)}`, { method: 'GET' });
@@ -778,8 +805,8 @@ export function useWhatsAppSocket(tenantId) {
   }, [callApi, appendLog]);
 
   const createReminder = useCallback(
-    async ({ target, when, message }) => {
-      const data = await callApi('/reminders', { body: { target, when, message } });
+    async ({ target, when, message, kind = 'reminder' }) => {
+      const data = await callApi('/reminders', { body: { target, when, message, kind } });
       appendLog('POST /reminders', `Scheduled #${data.id}: "${data.message}"`);
       return data;
     },
@@ -829,6 +856,7 @@ export function useWhatsAppSocket(tenantId) {
     setupOwnerPassword,
     registerUser,
     loginOwner,
+    changePassword,
     logoutOwner,
     createWorkspace,
     renameWorkspace,
@@ -866,6 +894,7 @@ export function useWhatsAppSocket(tenantId) {
     pauseContact,
     resumeContact,
     setContactTone,
+    setContactTag,
     fetchChatHistory,
     setBusyMode,
     clearCatchupDigest,

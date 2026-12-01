@@ -7,6 +7,7 @@ export default function PlansPanel({
   requestPlanUpgrade,
   createZapUpiOrder,
   checkZapUpiOrder,
+  changePassword,
   onClose,
 }) {
   const [plans, setPlans] = useState([]);
@@ -16,6 +17,8 @@ export default function PlansPanel({
   const [busyId, setBusyId] = useState(null);
   const [message, setMessage] = useState(null);
   const [error, setError] = useState(null);
+  const [currPass, setCurrPass] = useState('');
+  const [nextPass, setNextPass] = useState('');
 
   useEffect(() => {
     fetchPlans()
@@ -224,6 +227,50 @@ export default function PlansPanel({
           );
         })}
       </div>
+
+      {changePassword && (
+        <form
+          className="security-box"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setBusyId('password');
+            setError(null);
+            setMessage(null);
+            try {
+              await changePassword({ currentPassword: currPass, newPassword: nextPass });
+              setCurrPass('');
+              setNextPass('');
+              setMessage('Password updated successfully.');
+            } catch (err) {
+              setError(err.message);
+            } finally {
+              setBusyId(null);
+            }
+          }}
+        >
+          <h3>Account Security · Change Password</h3>
+          <div className="row">
+            <input
+              type="password"
+              placeholder="Current password"
+              value={currPass}
+              onChange={(e) => setCurrPass(e.target.value)}
+              required
+            />
+            <input
+              type="password"
+              placeholder="New password (min 6 chars)"
+              value={nextPass}
+              onChange={(e) => setNextPass(e.target.value)}
+              required
+              minLength={6}
+            />
+            <button type="submit" className="btn btn-secondary btn-sm" disabled={busyId === 'password'}>
+              {busyId === 'password' ? 'Updating...' : 'Update Password'}
+            </button>
+          </div>
+        </form>
+      )}
     </section>
   );
 }

@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
-import AdminPanel from './AdminPanel.jsx';
-import CampaignsPanel from './CampaignsPanel.jsx';
-import DeveloperPanel from './DeveloperPanel.jsx';
-import PlansPanel from './PlansPanel.jsx';
+import { lazy, Suspense, useEffect, useState } from 'react';
+const AdminPanel = lazy(() => import('./AdminPanel.jsx'));
+const CampaignsPanel = lazy(() => import('./CampaignsPanel.jsx'));
+const DeveloperPanel = lazy(() => import('./DeveloperPanel.jsx'));
+const PlansPanel = lazy(() => import('./PlansPanel.jsx'));
 import {
   BotIcon,
   ChatIcon,
@@ -140,6 +140,9 @@ export default function App() {
   const [selectedChatJid, setSelectedChatJid] = useState('');
   const [selectedThread, setSelectedThread] = useState(null);
   const [loadingThread, setLoadingThread] = useState(false);
+  const [leadFilter, setLeadFilter] = useState('all');
+  const [followUpWhen, setFollowUpWhen] = useState('24h');
+  const [followUpMessage, setFollowUpMessage] = useState('');
 
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [authUsername, setAuthUsername] = useState('');
@@ -161,6 +164,7 @@ export default function App() {
     setupOwnerPassword,
     registerUser,
     loginOwner,
+    changePassword,
     logoutOwner,
     createWorkspace,
     renameWorkspace,
@@ -198,6 +202,7 @@ export default function App() {
     pauseContact,
     resumeContact,
     setContactTone,
+    setContactTag,
     fetchChatHistory,
     setBusyMode,
     clearCatchupDigest,
@@ -949,34 +954,39 @@ export default function App() {
       )}
 
       {activeTab === 'plans' && (
-        <PlansPanel
-          user={auth.user}
-          zapUpiEnabled={Boolean(auth.zapUpiEnabled)}
-          fetchPlans={fetchPlans}
-          requestPlanUpgrade={requestPlanUpgrade}
-          createZapUpiOrder={createZapUpiOrder}
-          checkZapUpiOrder={checkZapUpiOrder}
-          onClose={() => setActiveTab('overview')}
-        />
+        <Suspense fallback={<div className="card">Loading plans...</div>}>
+          <PlansPanel
+            user={auth.user}
+            zapUpiEnabled={Boolean(auth.zapUpiEnabled)}
+            fetchPlans={fetchPlans}
+            requestPlanUpgrade={requestPlanUpgrade}
+            createZapUpiOrder={createZapUpiOrder}
+            checkZapUpiOrder={checkZapUpiOrder}
+            changePassword={changePassword}
+            onClose={() => setActiveTab('overview')}
+          />
+        </Suspense>
       )}
 
       {isAdmin && activeTab === 'admin' && (
-        <AdminPanel
-          fetchAdminUsers={fetchAdminUsers}
-          adminCreateUser={adminCreateUser}
-          adminUpdateUser={adminUpdateUser}
-          adminDeleteUser={adminDeleteUser}
-          adminUpdateSettings={adminUpdateSettings}
-          fetchAdminAlerts={fetchAdminAlerts}
-          clearAdminAlerts={clearAdminAlerts}
-          fetchAdminBilling={fetchAdminBilling}
-          updateAdminBilling={updateAdminBilling}
-          onSelectTenant={(tid) => {
-            handleSwitchTenant(tid);
-            setActiveTab('overview');
-          }}
-          onClose={() => setActiveTab('overview')}
-        />
+        <Suspense fallback={<div className="card">Loading admin console...</div>}>
+          <AdminPanel
+            fetchAdminUsers={fetchAdminUsers}
+            adminCreateUser={adminCreateUser}
+            adminUpdateUser={adminUpdateUser}
+            adminDeleteUser={adminDeleteUser}
+            adminUpdateSettings={adminUpdateSettings}
+            fetchAdminAlerts={fetchAdminAlerts}
+            clearAdminAlerts={clearAdminAlerts}
+            fetchAdminBilling={fetchAdminBilling}
+            updateAdminBilling={updateAdminBilling}
+            onSelectTenant={(tid) => {
+              handleSwitchTenant(tid);
+              setActiveTab('overview');
+            }}
+            onClose={() => setActiveTab('overview')}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'overview' && (
@@ -1299,32 +1309,36 @@ export default function App() {
       )}
 
       {activeTab === 'campaigns' && (
-        <CampaignsPanel
-          campaigns={session.campaigns || []}
-          isConnected={isConnected}
-          maxRecipients={auth.user?.campaignMaxRecipients ?? 25}
-          createCampaign={createCampaign}
-          pauseCampaign={pauseCampaign}
-          resumeCampaign={resumeCampaign}
-          deleteCampaign={deleteCampaign}
-          runAction={runAction}
-          busyAction={busyAction}
-          setFeedback={setFeedback}
-        />
+        <Suspense fallback={<div className="card">Loading campaigns...</div>}>
+          <CampaignsPanel
+            campaigns={session.campaigns || []}
+            isConnected={isConnected}
+            maxRecipients={auth.user?.campaignMaxRecipients ?? 25}
+            createCampaign={createCampaign}
+            pauseCampaign={pauseCampaign}
+            resumeCampaign={resumeCampaign}
+            deleteCampaign={deleteCampaign}
+            runAction={runAction}
+            busyAction={busyAction}
+            setFeedback={setFeedback}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'developer' && (
-        <DeveloperPanel
-          tenantId={tenantId}
-          getDeveloperConfig={getDeveloperConfig}
-          generateDeveloperApiKey={generateDeveloperApiKey}
-          revokeDeveloperApiKey={revokeDeveloperApiKey}
-          updateDeveloperWebhook={updateDeveloperWebhook}
-          testDeveloperWebhook={testDeveloperWebhook}
-          runAction={runAction}
-          busyAction={busyAction}
-          setFeedback={setFeedback}
-        />
+        <Suspense fallback={<div className="card">Loading developer tools...</div>}>
+          <DeveloperPanel
+            tenantId={tenantId}
+            getDeveloperConfig={getDeveloperConfig}
+            generateDeveloperApiKey={generateDeveloperApiKey}
+            revokeDeveloperApiKey={revokeDeveloperApiKey}
+            updateDeveloperWebhook={updateDeveloperWebhook}
+            testDeveloperWebhook={testDeveloperWebhook}
+            runAction={runAction}
+            busyAction={busyAction}
+            setFeedback={setFeedback}
+          />
+        </Suspense>
       )}
 
       {activeTab === 'ai' && (
@@ -2343,9 +2357,29 @@ export default function App() {
               value={chatSearch}
               onChange={(e) => setChatSearch(e.target.value)}
             />
+            <div className="crm-filters">
+              {[
+                { id: 'all', label: 'All' },
+                { id: 'new', label: 'New' },
+                { id: 'interested', label: 'Interested' },
+                { id: 'follow_up', label: 'Follow-Up' },
+                { id: 'converted', label: 'Converted' },
+                { id: 'archived', label: 'Archived' },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  className={`chip chip-sm ${leadFilter === f.id ? 'chip-active' : ''}`}
+                  onClick={() => setLeadFilter(f.id)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
             <div className="chat-threads-list">
               {contacts
                 .filter((c) => {
+                  if (leadFilter !== 'all' && (c.leadStage || '') !== leadFilter) return false;
                   const q = chatSearch.trim().toLowerCase();
                   if (!q) return true;
                   return (
@@ -2368,6 +2402,11 @@ export default function App() {
                       {c.lastMessage || 'No messages yet'}
                     </div>
                     <div className="chat-thread-badges">
+                      {c.leadStage && (
+                        <span className={`mini-pill lead-pill lead-${c.leadStage}`}>
+                          {c.leadStage.replace('_', ' ')}
+                        </span>
+                      )}
                       {c.isVip && <span className="mini-pill mini-polite">VIP Polite</span>}
                       {c.toneOverride === 'savage' && <span className="mini-pill mini-savage">Savage</span>}
                       {c.lastModality === 'image' && <span className="mini-pill mini-media">Image</span>}
@@ -2404,6 +2443,21 @@ export default function App() {
                   <div className="btn-row">
                     <select
                       className="tone-select"
+                      value={contacts.find((c) => c.jid === selectedChatJid)?.leadStage || ''}
+                      onChange={(e) =>
+                        runAction('lead-stage', () => setContactTag(selectedChatJid, e.target.value))
+                      }
+                      title="CRM Lead Stage"
+                    >
+                      <option value="">Lead: None</option>
+                      <option value="new">Lead: New</option>
+                      <option value="interested">Lead: Interested</option>
+                      <option value="follow_up">Lead: Follow-Up</option>
+                      <option value="converted">Lead: Converted</option>
+                      <option value="archived">Lead: Archived</option>
+                    </select>
+                    <select
+                      className="tone-select"
                       value={selectedThread?.toneOverride || 'default'}
                       onChange={(e) =>
                         runAction('thread-tone', () => setContactTone(selectedChatJid, e.target.value))
@@ -2422,6 +2476,70 @@ export default function App() {
                     </button>
                   </div>
                 </div>
+
+                <form
+                  className="followup-bar"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!followUpMessage.trim()) return;
+                    runAction('schedule-followup', async () => {
+                      await createReminder({
+                        target: selectedChatJid,
+                        when: followUpWhen,
+                        message: followUpMessage.trim(),
+                        kind: 'followup',
+                      });
+                      setFollowUpMessage('');
+                    });
+                  }}
+                >
+                  <input
+                    type="text"
+                    className="followup-when"
+                    value={followUpWhen}
+                    onChange={(e) => setFollowUpWhen(e.target.value)}
+                    placeholder="24h / 2d / 18:00"
+                    title="Delay or time (e.g. 10m, 24h, 2d, 18:00)"
+                  />
+                  <input
+                    type="text"
+                    className="followup-msg"
+                    value={followUpMessage}
+                    onChange={(e) => setFollowUpMessage(e.target.value)}
+                    placeholder="Schedule drip follow-up message..."
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={busyAction === 'schedule-followup' || !followUpMessage.trim()}
+                  >
+                    Schedule Follow-Up
+                  </button>
+                </form>
+
+                {(session.reminders || []).filter(
+                  (r) => r.status === 'pending' && r.targetJid === selectedChatJid
+                ).length > 0 && (
+                  <div className="followup-list">
+                    {(session.reminders || [])
+                      .filter((r) => r.status === 'pending' && r.targetJid === selectedChatJid)
+                      .map((r) => (
+                        <div key={r.id} className="followup-item">
+                          <span>
+                            <strong>{r.kind === 'followup' ? 'Follow-Up' : 'Reminder'}</strong> ·{' '}
+                            {new Date(r.dueAtMs).toLocaleString()} — {r.message}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => runAction(`cancel-fu-${r.id}`, () => deleteReminder(r.id))}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
 
                 <div className="chat-bubbles">
                   {(selectedThread?.messages || []).length === 0 ? (
