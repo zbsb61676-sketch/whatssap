@@ -891,6 +891,39 @@ export function useWhatsAppSocket(tenantId) {
     return callRootApi('/api/billing/orders', { method: 'GET' });
   }, [callRootApi]);
 
+  const getBookings = useCallback(
+    async (dateStr = '') => {
+      const qs = dateStr ? `?date=${encodeURIComponent(dateStr)}` : '';
+      return callApi(`/bookings${qs}`, { method: 'GET' });
+    },
+    [callApi]
+  );
+
+  const updateBookingConfig = useCallback(
+    async (updates) => {
+      const data = await callApi('/bookings/config', { body: updates });
+      appendLog('POST /bookings/config', `Booking ${data.enabled ? 'ON' : 'OFF'} (${data.workStartHour}:00-${data.workEndHour}:00)`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const cancelBooking = useCallback(
+    async (id) => {
+      const data = await callApi(`/bookings/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      appendLog('DELETE /bookings', `Cancelled booking #${id}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const testOrderLookup = useCallback(
+    async (orderId) => {
+      return callApi('/order-lookup/test', { body: { orderId } });
+    },
+    [callApi]
+  );
+
   const listTenantSeats = useCallback(
     async (tid = tenantId) => {
       return callRootApi(`/api/tenants/${encodeURIComponent(tid)}/seats`, { method: 'GET' });
@@ -1009,6 +1042,10 @@ export function useWhatsAppSocket(tenantId) {
     createSequence,
     deleteSequence,
     fetchBillingOrders,
+    getBookings,
+    updateBookingConfig,
+    cancelBooking,
+    testOrderLookup,
     listTenantSeats,
     addTenantSeat,
     removeTenantSeat,

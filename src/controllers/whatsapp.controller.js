@@ -300,6 +300,44 @@ export const createWhatsAppController = (service = defaultService) => ({
     }
   },
 
+  getBookings: (req, res, next) => {
+    try {
+      return res.json({ status: true, data: service.getBookingsOverview(req.tenantId, req.query?.date) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  updateBookingConfig: (req, res, next) => {
+    try {
+      return res.json({ status: true, data: service.updateBookingConfig(req.tenantId, req.body ?? {}) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  createBooking: (req, res, next) => {
+    try {
+      const entry = service.createBooking(req.tenantId, req.body ?? {});
+      return res.status(201).json({ status: true, data: entry });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  cancelBooking: (req, res) => {
+    return res.json({ status: true, data: service.cancelBooking(req.tenantId, req.params.id) });
+  },
+
+  testOrderLookup: async (req, res, next) => {
+    try {
+      const result = await service.testOrderLookup(req.tenantId, req.body ?? {});
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   testVoice: async (req, res, next) => {
     try {
       const { text, voice, autoLanguageVoice, isVip } = req.body ?? {};

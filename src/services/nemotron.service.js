@@ -299,6 +299,9 @@ export class NemotronService {
       humanTakeoverMinutes: DEFAULT_HUMAN_TAKEOVER_MINUTES,
       adaptiveTone: true,
       autoQualifyLeads: false,
+      orderLookupEnabled: false,
+      orderLookupUrl: '',
+      orderLookupHeader: '',
       mediaRepliesEnabled: process.env.NEMOTRON_MEDIA_ENABLED !== 'false',
       visionModel: (process.env.NEMOTRON_VISION_MODEL || NEMOTRON_DEFAULT_VISION_MODEL).trim(),
       audioModel: (process.env.NEMOTRON_AUDIO_MODEL || NEMOTRON_DEFAULT_AUDIO_MODEL).trim(),
@@ -402,6 +405,10 @@ export class NemotronService {
       humanTakeoverEnabled: config.humanTakeoverEnabled !== false,
       humanTakeoverMinutes: Number(config.humanTakeoverMinutes ?? DEFAULT_HUMAN_TAKEOVER_MINUTES),
       adaptiveTone: config.adaptiveTone !== false,
+      autoQualifyLeads: Boolean(config.autoQualifyLeads),
+      orderLookupEnabled: Boolean(config.orderLookupEnabled),
+      orderLookupUrl: config.orderLookupUrl || '',
+      hasOrderLookupHeader: Boolean(config.orderLookupHeader),
       mediaRepliesEnabled: config.mediaRepliesEnabled !== false,
       visionModel: config.visionModel || NEMOTRON_DEFAULT_VISION_MODEL,
       audioModel: config.audioModel || NEMOTRON_DEFAULT_AUDIO_MODEL,
@@ -648,6 +655,18 @@ export class NemotronService {
         updates.autoQualifyLeads !== undefined
           ? Boolean(updates.autoQualifyLeads)
           : Boolean(current.autoQualifyLeads),
+      orderLookupEnabled:
+        updates.orderLookupEnabled !== undefined
+          ? Boolean(updates.orderLookupEnabled)
+          : Boolean(current.orderLookupEnabled),
+      orderLookupUrl:
+        typeof updates.orderLookupUrl === 'string'
+          ? updates.orderLookupUrl.trim()
+          : current.orderLookupUrl || '',
+      orderLookupHeader:
+        typeof updates.orderLookupHeader === 'string' && updates.orderLookupHeader.trim()
+          ? updates.orderLookupHeader.trim()
+          : current.orderLookupHeader || '',
       mediaRepliesEnabled:
         updates.mediaRepliesEnabled !== undefined
           ? Boolean(updates.mediaRepliesEnabled)

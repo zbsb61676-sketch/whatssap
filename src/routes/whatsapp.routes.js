@@ -47,6 +47,13 @@ export const createWhatsAppRouter = (service) => {
   router.delete('/sequences/:id', ctrl.deleteSequence);
   router.post('/sequences/:id/enroll', ctrl.enrollSequence);
 
+  router.get('/bookings', ctrl.getBookings);
+  router.post('/bookings/config', ctrl.updateBookingConfig);
+  router.post('/bookings', ctrl.createBooking);
+  router.delete('/bookings/:id', ctrl.cancelBooking);
+
+  router.post('/order-lookup/test', ctrl.testOrderLookup);
+
   router.post('/voice-test', ctrl.testVoice);
   router.post('/image-generate', ctrl.generateImage);
 

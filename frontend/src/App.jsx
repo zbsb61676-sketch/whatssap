@@ -95,6 +95,10 @@ export default function App() {
   const [aiSkipQuietHours, setAiSkipQuietHours] = useState(false);
   const [aiAdaptiveTone, setAiAdaptiveTone] = useState(true);
   const [aiAutoQualify, setAiAutoQualify] = useState(false);
+  const [aiOrderLookupEnabled, setAiOrderLookupEnabled] = useState(false);
+  const [aiOrderLookupUrl, setAiOrderLookupUrl] = useState('');
+  const [aiOrderLookupHeader, setAiOrderLookupHeader] = useState('');
+  const [bookingOverview, setBookingOverview] = useState(null);
   const [aiMediaRepliesEnabled, setAiMediaRepliesEnabled] = useState(true);
   const [aiVisionModel, setAiVisionModel] = useState('nvidia/nemotron-3.5-super-vl-120b-a12b');
   const [aiAudioModel, setAiAudioModel] = useState('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
@@ -224,6 +228,10 @@ export default function App() {
     createSequence,
     deleteSequence,
     fetchBillingOrders,
+    getBookings,
+    updateBookingConfig,
+    cancelBooking,
+    testOrderLookup,
     listTenantSeats,
     addTenantSeat,
     removeTenantSeat,
@@ -249,6 +257,8 @@ export default function App() {
     setAiSkipQuietHours(Boolean(session.ai.skipQuietHours));
     setAiAdaptiveTone(session.ai.adaptiveTone !== false);
     setAiAutoQualify(Boolean(session.ai.autoQualifyLeads));
+    setAiOrderLookupEnabled(Boolean(session.ai.orderLookupEnabled));
+    setAiOrderLookupUrl(session.ai.orderLookupUrl || '');
     setAiMediaRepliesEnabled(session.ai.mediaRepliesEnabled !== false);
     setAiVisionModel(session.ai.visionModel || 'nvidia/nemotron-3.5-super-vl-120b-a12b');
     setAiAudioModel(session.ai.audioModel || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
@@ -437,6 +447,9 @@ export default function App() {
     skipQuietHours: aiSkipQuietHours,
     adaptiveTone: aiAdaptiveTone,
     autoQualifyLeads: aiAutoQualify,
+    orderLookupEnabled: aiOrderLookupEnabled,
+    orderLookupUrl: aiOrderLookupUrl,
+    ...(aiOrderLookupHeader.trim() ? { orderLookupHeader: aiOrderLookupHeader.trim() } : {}),
     mediaRepliesEnabled: aiMediaRepliesEnabled,
     visionModel: aiVisionModel,
     audioModel: aiAudioModel,
@@ -470,7 +483,8 @@ export default function App() {
   useEffect(() => {
     if (!auth.authenticated || !tenantId) return;
     listTemplates().then((list) => setTemplates(Array.isArray(list) ? list : [])).catch(() => {});
-  }, [auth.authenticated, tenantId, listTemplates]);
+    getBookings().then((data) => setBookingOverview(data)).catch(() => {});
+  }, [auth.authenticated, tenantId, listTemplates, getBookings]);
 
   const handleSaveAiConfig = async (e) => {
     e.preventDefault();
@@ -1551,6 +1565,47 @@ export default function App() {
             <label className="checkbox-row">
               <input
                 type="checkbox"
+                checked={aiOrderLookupEnabled}
+                onChange={(e) => setAiOrderLookupEnabled(e.target.checked)}
+              />
+              <span>E-Commerce Order Lookup Tool (let AI check live order status from your store API)</span>
+            </label>
+
+            {aiOrderLookupEnabled && (
+              <div className="security-box" style={{ marginTop: 6 }}>
+                <div className="split-inputs">
+                  <input
+                    type="url"
+                    placeholder="https://store.com/api/orders?id={{order_id}}"
+                    value={aiOrderLookupUrl}
+                    onChange={(e) => setAiOrderLookupUrl(e.target.value)}
+                  />
+                  <input
+                    type="password"
+                    placeholder={session.ai?.hasOrderLookupHeader ? 'Auth header saved (leave blank to keep)' : 'Optional Authorization header'}
+                    value={aiOrderLookupHeader}
+                    onChange={(e) => setAiOrderLookupHeader(e.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    runAction('test-order', async () => {
+                      await saveAiConfig(buildAiPayload());
+                      const res = await testOrderLookup('1001');
+                      setFeedback({ type: 'success', text: `Order Lookup OK: ${res.summary}` });
+                    })
+                  }
+                >
+                  Test Order Lookup (#1001)
+                </button>
+              </div>
+            )}
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
                 checked={aiMediaRepliesEnabled}
                 onChange={(e) => setAiMediaRepliesEnabled(e.target.checked)}
               />
@@ -2480,6 +2535,126 @@ export default function App() {
           </div>
         )}
       </section>
+
+      {bookingOverview && (
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2>Appointment &amp; Call Booking Slots</h2>
+              <p className="muted">
+                Let Nemotron check open slots and confirm bookings directly in WhatsApp DMs with automatic pre-call reminders.
+              </p>
+            </div>
+            <label className="checkbox-row" style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                checked={Boolean(bookingOverview.config?.enabled)}
+                onChange={(e) =>
+                  runAction('booking-toggle', async () => {
+                    const updated = await updateBookingConfig({ enabled: e.target.checked });
+                    setBookingOverview((prev) => ({ ...prev, config: updated }));
+                  })
+                }
+              />
+              <span>{bookingOverview.config?.enabled ? 'Booking Enabled' : 'Enable Booking'}</span>
+            </label>
+          </div>
+
+          <div className="split-inputs" style={{ marginTop: 10 }}>
+            <input
+              type="text"
+              value={bookingOverview.config?.bookingTitle || ''}
+              placeholder="Call title (e.g. Demo Call)"
+              onChange={(e) =>
+                setBookingOverview((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, bookingTitle: e.target.value },
+                }))
+              }
+            />
+            <input
+              type="number"
+              min={15}
+              max={120}
+              value={bookingOverview.config?.slotDurationMin ?? 30}
+              onChange={(e) =>
+                setBookingOverview((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, slotDurationMin: Number(e.target.value) },
+                }))
+              }
+              title="Slot duration (minutes)"
+            />
+            <input
+              type="number"
+              min={0}
+              max={22}
+              value={bookingOverview.config?.workStartHour ?? 10}
+              onChange={(e) =>
+                setBookingOverview((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, workStartHour: Number(e.target.value) },
+                }))
+              }
+              title="Start hour (0-22)"
+            />
+            <input
+              type="number"
+              min={1}
+              max={23}
+              value={bookingOverview.config?.workEndHour ?? 18}
+              onChange={(e) =>
+                setBookingOverview((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, workEndHour: Number(e.target.value) },
+                }))
+              }
+              title="End hour (1-23)"
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() =>
+                runAction('booking-save', async () => {
+                  const cfg = await updateBookingConfig(bookingOverview.config);
+                  const fresh = await getBookings();
+                  setBookingOverview(fresh || { ...bookingOverview, config: cfg });
+                  setFeedback({ type: 'success', text: 'Saved booking availability slots.' });
+                })
+              }
+            >
+              Save Slots
+            </button>
+          </div>
+
+          {(bookingOverview.bookings || []).filter((b) => b.status === 'confirmed').length > 0 && (
+            <div className="followup-list" style={{ marginTop: 10 }}>
+              {bookingOverview.bookings
+                .filter((b) => b.status === 'confirmed')
+                .map((b) => (
+                  <div key={b.id} className="followup-item">
+                    <span>
+                      <strong>{b.date} {b.time}</strong> · {b.title} — {b.contactName || b.targetJid}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() =>
+                        runAction(`cancel-bk-${b.id}`, async () => {
+                          await cancelBooking(b.id);
+                          const fresh = await getBookings();
+                          setBookingOverview(fresh);
+                        })
+                      }
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ))}
+            </div>
+          )}
+        </section>
+      )}
         </>
       )}
 

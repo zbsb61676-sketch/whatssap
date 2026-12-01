@@ -32,7 +32,9 @@ import {
   ValidationError,
 } from './whatsapp.helpers.js';
 import { AlertService, alertService } from './alert.service.js';
+import { BookingService, bookingService, extractBookingTag } from './booking.service.js';
 import { CampaignService, campaignService } from './campaign.service.js';
+import { OrderLookupService, orderLookupService, extractOrderQueryId } from './order.service.js';
 import { documentService } from './document.service.js';
 import { imageGenerationService } from './image.service.js';
 import { linkService } from './link.service.js';
@@ -225,6 +227,16 @@ export class WhatsAppService {
     if (!options.disableReminderScheduler && !options.disableSequenceScheduler) {
       this.sequences.startScheduler((due) => this.handleDueSequenceStep(due));
     }
+    this.bookings =
+      options.bookings ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new BookingService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+            onStateMutated: this.onStateMutated,
+          })
+        : bookingService);
+    this.orders = options.orders ?? orderLookupService;
     this.logger = options.logger ?? pino({ level: 'silent' });
     this.qrcodeLib = options.qrcodeLib ?? qrcode;
 
@@ -302,6 +314,7 @@ export class WhatsAppService {
     this.webhooks.deleteTenant(cleanTenantId);
     this.templates.deleteTenant(cleanTenantId);
     this.sequences.deleteTenant(cleanTenantId);
+    this.bookings.deleteTenant(cleanTenantId);
     this.pacer.clearTenant(cleanTenantId);
     this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
       tenantId: cleanTenantId,
@@ -485,6 +498,47 @@ export class WhatsAppService {
     });
     this.emitStatus(cleanTenantId);
     return true;
+  }
+
+  getBookingsOverview(tenantId, dateStr) {
+    const cleanId = sanitizeTenantId(tenantId);
+    return {
+      config: this.bookings.getConfig(cleanId),
+      bookings: this.bookings.listBookings(cleanId),
+      availableToday: this.bookings.getAvailableSlots(cleanId, dateStr),
+    };
+  }
+
+  updateBookingConfig(tenantId, updates) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const config = this.bookings.updateConfig(cleanId, updates);
+    this.emitStatus(cleanId);
+    return config;
+  }
+
+  createBooking(tenantId, payload) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const booking = this.bookings.createBooking(cleanId, payload);
+    this.emitStatus(cleanId);
+    return booking;
+  }
+
+  cancelBooking(tenantId, bookingId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const res = this.bookings.cancelBooking(cleanId, bookingId);
+    this.emitStatus(cleanId);
+    return res;
+  }
+
+  async testOrderLookup(tenantId, { orderId = '1001', phone = '' } = {}) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const cfg = this.nemotron.getConfig(cleanId);
+    return this.orders.lookupOrder({
+      url: cfg.orderLookupUrl,
+      authHeader: cfg.orderLookupHeader,
+      orderId,
+      customerPhone: phone,
+    });
   }
 
   async importKnowledgeBase(tenantId, { mode = 'url', url = '', fileName = 'notes.txt', contentBase64 = '', append = true } = {}) {
@@ -2401,6 +2455,41 @@ export class WhatsAppService {
       if (!mediaPayload && aiPublic.linkReaderEnabled && this.linkService) {
         linkContext = await this.linkService.enrichPromptWithLinks(combinedText).catch(() => null);
       }
+      const contextParts = [];
+
+      const fullAiConfig = this.nemotron.getConfig(cleanTenantId);
+      if (fullAiConfig.orderLookupEnabled && fullAiConfig.orderLookupUrl && !mediaPayload) {
+        const orderId = extractOrderQueryId(combinedText);
+        if (orderId) {
+          const orderRes = await this.orders
+            .lookupOrder({
+              url: fullAiConfig.orderLookupUrl,
+              authHeader: fullAiConfig.orderLookupHeader,
+              orderId,
+              customerPhone: extractPhoneFromJid(safeJid),
+            })
+            .catch(() => null);
+          if (orderRes?.summary) {
+            contextParts.push(`[LIVE_ORDER_STATUS: ${orderRes.summary}]`);
+          }
+        }
+      }
+
+      const bookingCfg = this.bookings.getConfig(cleanTenantId);
+      if (bookingCfg.enabled && !isSelfChat) {
+        const today = new Date().toISOString().slice(0, 10);
+        const slots = this.bookings.getAvailableSlots(cleanTenantId, today).slice(0, 8);
+        contextParts.push(
+          `[APPOINTMENT_BOOKING_ENABLED: "${bookingCfg.bookingTitle}", today=${today}, available_today=${slots.join(', ') || 'none'}. If the user confirms a date & time, include [[BOOK_SLOT: YYYY-MM-DD | HH:MM | ${pushName || 'Customer'}]] in your reply.]`
+        );
+      }
+
+      if (contextParts.length > 0) {
+        linkContext = {
+          ...(linkContext && typeof linkContext === 'object' ? linkContext : {}),
+          enrichedContext: [linkContext?.enrichedContext, ...contextParts].filter(Boolean).join('\n\n'),
+        };
+      }
 
       const aiResult = await this.nemotron.generateReply(cleanTenantId, remoteJid, combinedText, {
         pushName,
@@ -2410,6 +2499,35 @@ export class WhatsAppService {
         command,
         isSelfChat,
       });
+
+      const bookingCmd = bookingCfg.enabled ? extractBookingTag(aiResult.replyText) : null;
+      if (bookingCmd) {
+        try {
+          const createdBooking = this.bookings.createBooking(cleanTenantId, {
+            targetJid: safeJid,
+            contactName: bookingCmd.contactName || pushName || '',
+            date: bookingCmd.date,
+            time: bookingCmd.time,
+          });
+          if (bookingCfg.autoRemindMinutes > 0) {
+            const slotTs = Date.parse(`${createdBooking.date}T${createdBooking.time}:00Z`);
+            if (Number.isFinite(slotTs)) {
+              const dueAtMs = Math.max(Date.now() + 60000, slotTs - bookingCfg.autoRemindMinutes * 60000);
+              this.reminders.createReminder(cleanTenantId, {
+                targetJid: safeJid,
+                dueAtMs,
+                message: `Reminder: Your ${createdBooking.title} is scheduled at ${createdBooking.time} on ${createdBooking.date}.`,
+                kind: 'followup',
+              });
+            }
+          }
+          aiResult.replyText = bookingCmd.extraText
+            ? `${bookingCmd.extraText}\n\n✅ Confirmed *${createdBooking.title}* for ${createdBooking.date} at ${createdBooking.time}.`
+            : `✅ Confirmed *${createdBooking.title}* for ${createdBooking.date} at ${createdBooking.time}.`;
+        } catch (err) {
+          aiResult.replyText = bookingCmd.extraText || err?.message || 'That slot is unavailable. Please pick another time.';
+        }
+      }
 
       const inlineImageCmd = aiPublic.imageGenEnabled
         ? extractGeneratedImageTag(aiResult.replyText)
