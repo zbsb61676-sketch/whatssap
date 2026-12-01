@@ -32,8 +32,12 @@ export default function App() {
   const [tenantId, setTenantId] = useState('');
   const [newWorkspaceLabel, setNewWorkspaceLabel] = useState('');
   const [renameWorkspaceInput, setRenameWorkspaceInput] = useState('');
-  const [showAdminPanel, setShowAdminPanel] = useState(false);
-  const [showPlansPanel, setShowPlansPanel] = useState(false);
+  const [activeTab, setActiveTab] = useState(() => {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('order_id')) {
+      return 'plans';
+    }
+    return 'overview';
+  });
   const [publicPlans, setPublicPlans] = useState([]);
   const [linkMethod, setLinkMethod] = useState('qr');
   const [pairingPhone, setPairingPhone] = useState('');
@@ -693,13 +697,16 @@ export default function App() {
 
   return (
     <div className="page">
-      <header className="topbar">
-        <div>
-          <span className="eyebrow">Node.js · Baileys v7 · Multi-User SaaS Gateway</span>
-          <h1>WhatsApp Multi-Tenant Gateway</h1>
+      <header className="topbar glass-topbar">
+        <div className="brand-block">
+          <div className="brand-logo">💬</div>
+          <div>
+            <span className="eyebrow">WhatsApp AI Studio · Nemotron 3 Ultra</span>
+            <h1>Multi-User Gateway</h1>
+          </div>
         </div>
         <div className="topbar-right">
-          <div className="pill">
+          <div className="pill pill-user">
             <span>
               <strong>{auth.user?.displayName || auth.user?.username || 'User'}</strong>{' '}
               <span className="muted">(@{auth.user?.username || 'admin'})</span>
@@ -717,25 +724,24 @@ export default function App() {
           {isAdmin && (
             <button
               type="button"
-              className={`btn ${showAdminPanel ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setShowAdminPanel((prev) => !prev)}
+              className={`btn btn-sm ${activeTab === 'admin' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setActiveTab((prev) => (prev === 'admin' ? 'overview' : 'admin'))}
             >
-              {showAdminPanel ? 'Hide Admin Panel' : 'Admin Users'}
+              🛡️ Admin
             </button>
           )}
           <button
             type="button"
-            className={`btn ${showPlansPanel ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setShowPlansPanel((prev) => !prev)}
+            className={`btn btn-sm ${activeTab === 'plans' ? 'btn-primary' : 'btn-secondary'}`}
+            onClick={() => setActiveTab((prev) => (prev === 'plans' ? 'overview' : 'plans'))}
           >
-            {showPlansPanel ? 'Hide Plans' : `Plan: ${auth.user?.planName || 'Free'}`}
+            💳 {auth.user?.planName || 'Free'}
           </button>
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={() => {
-              setShowAdminPanel(false);
-              setShowPlansPanel(false);
+              setActiveTab('overview');
               setTenantId('');
               logoutOwner();
             }}
@@ -745,42 +751,11 @@ export default function App() {
         </div>
       </header>
 
-      {showPlansPanel && (
-        <PlansPanel
-          user={auth.user}
-          zapUpiEnabled={Boolean(auth.zapUpiEnabled)}
-          fetchPlans={fetchPlans}
-          requestPlanUpgrade={requestPlanUpgrade}
-          createZapUpiOrder={createZapUpiOrder}
-          checkZapUpiOrder={checkZapUpiOrder}
-          onClose={() => setShowPlansPanel(false)}
-        />
-      )}
-
-      {isAdmin && showAdminPanel && (
-        <AdminPanel
-          fetchAdminUsers={fetchAdminUsers}
-          adminCreateUser={adminCreateUser}
-          adminUpdateUser={adminUpdateUser}
-          adminDeleteUser={adminDeleteUser}
-          adminUpdateSettings={adminUpdateSettings}
-          fetchAdminAlerts={fetchAdminAlerts}
-          clearAdminAlerts={clearAdminAlerts}
-          fetchAdminBilling={fetchAdminBilling}
-          updateAdminBilling={updateAdminBilling}
-          onSelectTenant={(tid) => {
-            handleSwitchTenant(tid);
-            setShowAdminPanel(false);
-          }}
-          onClose={() => setShowAdminPanel(false)}
-        />
-      )}
-
       {/* Private User Workspace Switcher */}
       <section className="card tenant-bar">
         <div className="tenant-bar-left">
           <label className="label">
-            Your Private Workspaces ({tenantFleet.length}/{auth.user?.maxTenants ?? 3})
+            Workspaces ({tenantFleet.length}/{auth.user?.maxTenants ?? 3})
           </label>
           <div className="tenant-chips">
             {tenantFleet.map((t) => (
@@ -791,7 +766,7 @@ export default function App() {
                 onClick={() => handleSwitchTenant(t.tenantId)}
               >
                 <span className={`fleet-dot ${t.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
-                {t.label && t.label !== t.tenantId ? `${t.label} (${t.tenantId})` : t.tenantId}
+                {t.label && t.label !== t.tenantId ? `${t.label}` : t.tenantId}
                 {t.phoneNumber ? ` · +${t.phoneNumber}` : ''}
                 {t.aiEnabled ? ' · AI' : ''}
               </button>
@@ -847,13 +822,94 @@ export default function App() {
         </div>
       </section>
 
+      {/* Tabbed Studio Navigation */}
+      <nav className="app-nav" aria-label="Workspace sections">
+        {[
+          { id: 'overview', label: '📱 Device & Messaging' },
+          { id: 'ai', label: '🤖 AI & Automation' },
+          { id: 'campaigns', label: '📣 Campaigns' },
+          { id: 'chats', label: `💬 Chats & Leads (${contacts.length})` },
+          { id: 'developer', label: '⚡ API & Webhooks' },
+          { id: 'plans', label: '💳 Plans & Billing' },
+          ...(isAdmin ? [{ id: 'admin', label: '🛡️ Admin Console' }] : []),
+        ].map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            className={`nav-tab ${activeTab === tab.id ? 'nav-tab-active' : ''}`}
+            onClick={() => setActiveTab(tab.id)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+
       {feedback && (
         <div className={`alert ${feedback.type === 'error' ? 'alert-error' : 'alert-success'}`}>
           {feedback.text}
         </div>
       )}
 
-      <main className="grid">
+      {activeTab === 'plans' && (
+        <PlansPanel
+          user={auth.user}
+          zapUpiEnabled={Boolean(auth.zapUpiEnabled)}
+          fetchPlans={fetchPlans}
+          requestPlanUpgrade={requestPlanUpgrade}
+          createZapUpiOrder={createZapUpiOrder}
+          checkZapUpiOrder={checkZapUpiOrder}
+          onClose={() => setActiveTab('overview')}
+        />
+      )}
+
+      {isAdmin && activeTab === 'admin' && (
+        <AdminPanel
+          fetchAdminUsers={fetchAdminUsers}
+          adminCreateUser={adminCreateUser}
+          adminUpdateUser={adminUpdateUser}
+          adminDeleteUser={adminDeleteUser}
+          adminUpdateSettings={adminUpdateSettings}
+          fetchAdminAlerts={fetchAdminAlerts}
+          clearAdminAlerts={clearAdminAlerts}
+          fetchAdminBilling={fetchAdminBilling}
+          updateAdminBilling={updateAdminBilling}
+          onSelectTenant={(tid) => {
+            handleSwitchTenant(tid);
+            setActiveTab('overview');
+          }}
+          onClose={() => setActiveTab('overview')}
+        />
+      )}
+
+      {activeTab === 'overview' && (
+        <>
+          <div className="kpi-strip">
+            <div className="kpi-tile">
+              <span className="stat-label">WhatsApp Link</span>
+              <strong className="kpi-value">{meta.label}</strong>
+              <span className="muted">{session.phoneNumber ? `+${session.phoneNumber}` : 'Not linked'}</span>
+            </div>
+            <div className="kpi-tile">
+              <span className="stat-label">AI Auto-Reply</span>
+              <strong className="kpi-value">{aiEnabled ? 'Active' : 'Paused'}</strong>
+              <span className="muted">{session.ai?.hasApiKey ? session.ai.apiKeySource : 'No API key'}</span>
+            </div>
+            <div className="kpi-tile">
+              <span className="stat-label">Daily Messages</span>
+              <strong className="kpi-value">
+                {session.pacing ? `${session.pacing.dailySent}/${session.pacing.dailyCap}` : '0/200'}
+              </strong>
+              <span className="muted">Paced anti-ban queue</span>
+            </div>
+            <div className="kpi-tile">
+              <span className="stat-label">AI Images Today</span>
+              <strong className="kpi-value">
+                {session.pacing ? `${session.pacing.dailyImages ?? 0}/${session.pacing.dailyImageCap ?? 20}` : '0/20'}
+              </strong>
+              <span className="muted">FLUX / Pollinations / Horde</span>
+            </div>
+          </div>
+          <main className="grid">
         {/* Device Link Card */}
         <section className="card">
           <div className="card-header">
@@ -1125,32 +1181,57 @@ export default function App() {
         </section>
       </main>
 
-      <CampaignsPanel
-        campaigns={session.campaigns || []}
-        isConnected={isConnected}
-        maxRecipients={auth.user?.campaignMaxRecipients ?? 25}
-        createCampaign={createCampaign}
-        pauseCampaign={pauseCampaign}
-        resumeCampaign={resumeCampaign}
-        deleteCampaign={deleteCampaign}
-        runAction={runAction}
-        busyAction={busyAction}
-        setFeedback={setFeedback}
-      />
+          <section className="card logs-card">
+            <h3>Live Socket.IO &amp; API Events ({tenantId})</h3>
+            {logs.length === 0 ? (
+              <p className="muted">No events recorded yet for this tenant.</p>
+            ) : (
+              <ul className="logs-list">
+                {logs.map((entry) => (
+                  <li key={entry.id}>
+                    <span className="log-time">{entry.time}</span>
+                    <code className="log-event">{entry.event}</code>
+                    <span>{entry.detail}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </>
+      )}
 
-      <DeveloperPanel
-        tenantId={tenantId}
-        getDeveloperConfig={getDeveloperConfig}
-        generateDeveloperApiKey={generateDeveloperApiKey}
-        revokeDeveloperApiKey={revokeDeveloperApiKey}
-        updateDeveloperWebhook={updateDeveloperWebhook}
-        testDeveloperWebhook={testDeveloperWebhook}
-        runAction={runAction}
-        busyAction={busyAction}
-        setFeedback={setFeedback}
-      />
+      {activeTab === 'campaigns' && (
+        <CampaignsPanel
+          campaigns={session.campaigns || []}
+          isConnected={isConnected}
+          maxRecipients={auth.user?.campaignMaxRecipients ?? 25}
+          createCampaign={createCampaign}
+          pauseCampaign={pauseCampaign}
+          resumeCampaign={resumeCampaign}
+          deleteCampaign={deleteCampaign}
+          runAction={runAction}
+          busyAction={busyAction}
+          setFeedback={setFeedback}
+        />
+      )}
 
-      {/* Nemotron 3 Ultra Auto-Reply & Persona Card */}
+      {activeTab === 'developer' && (
+        <DeveloperPanel
+          tenantId={tenantId}
+          getDeveloperConfig={getDeveloperConfig}
+          generateDeveloperApiKey={generateDeveloperApiKey}
+          revokeDeveloperApiKey={revokeDeveloperApiKey}
+          updateDeveloperWebhook={updateDeveloperWebhook}
+          testDeveloperWebhook={testDeveloperWebhook}
+          runAction={runAction}
+          busyAction={busyAction}
+          setFeedback={setFeedback}
+        />
+      )}
+
+      {activeTab === 'ai' && (
+        <>
+          {/* Nemotron 3 Ultra Auto-Reply & Persona Card */}
       <section className="card">
         <div className="card-header">
           <div>
@@ -2081,8 +2162,12 @@ export default function App() {
           </div>
         )}
       </section>
+        </>
+      )}
 
-      {/* Dashboard Chat Viewer & Analytics */}
+      {activeTab === 'chats' && (
+        <>
+          {/* Dashboard Chat Viewer & Analytics */}
       <section className="card">
         <div className="card-header">
           <div>
@@ -2290,23 +2375,8 @@ export default function App() {
           </div>
         </div>
       </section>
-
-      <section className="card logs-card">
-        <h3>Live Socket.IO &amp; API Events ({tenantId})</h3>
-        {logs.length === 0 ? (
-          <p className="muted">No events recorded yet for this tenant.</p>
-        ) : (
-          <ul className="logs-list">
-            {logs.map((entry) => (
-              <li key={entry.id}>
-                <span className="log-time">{entry.time}</span>
-                <code className="log-event">{entry.event}</code>
-                <span>{entry.detail}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+        </>
+      )}
     </div>
   );
 }
