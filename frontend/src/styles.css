@@ -1983,6 +1983,32 @@ input, textarea, select {
   gap: 8px;
 }
 
+.lp-nav-actions .btn {
+  white-space: nowrap;
+}
+
+[data-theme="dark"] h1,
+[data-theme="dark"] h2,
+[data-theme="dark"] h3,
+[data-theme="dark"] .lp-hero-copy h1 {
+  color: #f8fafc;
+}
+
+[data-theme="dark"] .label {
+  color: #e2e8f0;
+}
+
+[data-theme="dark"] .btn-secondary {
+  background: #1e293b;
+  color: #f8fafc;
+  border-color: #334155;
+}
+
+[data-theme="dark"] .btn-secondary:hover {
+  background: #334155;
+  color: #ffffff;
+}
+
 .lp-hero-section {
   max-width: 1220px;
   margin: 0 auto;
@@ -2143,8 +2169,20 @@ input, textarea, select {
 
 .lp-bento {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
+}
+
+@media (max-width: 980px) {
+  .lp-bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .lp-bento {
+    grid-template-columns: 1fr;
+  }
 }
 
 .lp-bento-card {
