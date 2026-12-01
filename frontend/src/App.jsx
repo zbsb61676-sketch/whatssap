@@ -3,6 +3,22 @@ import AdminPanel from './AdminPanel.jsx';
 import CampaignsPanel from './CampaignsPanel.jsx';
 import DeveloperPanel from './DeveloperPanel.jsx';
 import PlansPanel from './PlansPanel.jsx';
+import {
+  BotIcon,
+  ChatIcon,
+  CodeIcon,
+  CreditCardIcon,
+  DeviceIcon,
+  LockIcon,
+  LogoMark,
+  LogOutIcon,
+  MegaphoneIcon,
+  MoonIcon,
+  PlusIcon,
+  ShieldIcon,
+  SunIcon,
+  ZapIcon,
+} from './Icons.jsx';
 import { useWhatsAppSocket } from './hooks/useWhatsAppSocket.js';
 
 const STATUS_META = {
@@ -38,6 +54,18 @@ export default function App() {
     }
     return 'overview';
   });
+  const [theme, setTheme] = useState(() => {
+    if (typeof window === 'undefined') return 'light';
+    return window.localStorage.getItem('wa_studio_theme') || 'light';
+  });
+  const [showNewWorkspace, setShowNewWorkspace] = useState(false);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', theme);
+      window.localStorage.setItem('wa_studio_theme', theme);
+    }
+  }, [theme]);
   const [publicPlans, setPublicPlans] = useState([]);
   const [linkMethod, setLinkMethod] = useState('qr');
   const [pairingPhone, setPairingPhone] = useState('');
@@ -532,17 +560,47 @@ export default function App() {
     return (
       <div className="landing-shell">
         {auth.configured && (
-          <div className="landing-hero">
-            <span className="eyebrow">Multi-User WhatsApp AI SaaS · Nemotron 3 Ultra</span>
+          <div className="landing-hero landing-hero-dark">
+            <div className="landing-brand">
+              <div className="brand-badge">
+                <LogoMark size={22} />
+              </div>
+              <span>WhatsApp AI Studio</span>
+            </div>
+            <span className="eyebrow eyebrow-dark">Enterprise Multi-User SaaS · Nemotron 3 Ultra</span>
             <h1>WhatsApp AI Automation for Teams &amp; Creators</h1>
-            <p className="status-hint">
-              Connect up to multiple private WhatsApp numbers, enable AI auto-replies with Vision/Voice/PDF/Image generation, run paced 1-on-1 campaigns, and integrate via REST API &amp; webhooks.
+            <p className="landing-lead">
+              Connect multiple isolated WhatsApp numbers, run multimodal AI auto-replies (Vision, Voice, PDF, Image generation), launch paced 1-on-1 campaigns, and integrate via REST API &amp; HMAC webhooks.
             </p>
             <div className="landing-features">
-              <div className="landing-feat">🤖 <strong>Nemotron 3 Ultra AI</strong> — Text, Vision, Voice Notes, PDFs &amp; Stickers</div>
-              <div className="landing-feat">🔒 <strong>100% Private Workspaces</strong> — Isolated sessions, keys, and chat logs</div>
-              <div className="landing-feat">📣 <strong>Paced Campaigns</strong> — CSV upload, <code>{'{name}'}</code> tags, anti-ban delays</div>
-              <div className="landing-feat">⚡ <strong>ZapUPI &amp; Developer API</strong> — Instant Weekly/Monthly upgrades + webhooks</div>
+              <div className="landing-feat">
+                <span className="feat-icon"><BotIcon /></span>
+                <div>
+                  <strong>Nemotron 3 Ultra AI</strong>
+                  <span>Text, Vision, Voice Notes, PDFs &amp; Stickers</span>
+                </div>
+              </div>
+              <div className="landing-feat">
+                <span className="feat-icon"><LockIcon /></span>
+                <div>
+                  <strong>100% Private Workspaces</strong>
+                  <span>Isolated sessions, API keys, and chat logs</span>
+                </div>
+              </div>
+              <div className="landing-feat">
+                <span className="feat-icon"><MegaphoneIcon /></span>
+                <div>
+                  <strong>Paced Campaigns</strong>
+                  <span>CSV upload, <code>{'{name}'}</code> tags, anti-ban delays</span>
+                </div>
+              </div>
+              <div className="landing-feat">
+                <span className="feat-icon"><ZapIcon /></span>
+                <div>
+                  <strong>ZapUPI &amp; Developer API</strong>
+                  <span>Instant Weekly/Monthly plans + webhooks</span>
+                </div>
+              </div>
             </div>
 
             {publicPlans.length > 0 && (
@@ -695,154 +753,194 @@ export default function App() {
     );
   }
 
+  const navItems = [
+    { id: 'overview', label: 'Device & Messaging', Icon: DeviceIcon },
+    { id: 'ai', label: 'AI & Automation', Icon: BotIcon },
+    { id: 'campaigns', label: 'Campaigns', Icon: MegaphoneIcon },
+    { id: 'chats', label: 'Chats & Leads', badge: contacts.length > 0 ? contacts.length : null, Icon: ChatIcon },
+    { id: 'developer', label: 'API & Webhooks', Icon: CodeIcon },
+    { id: 'plans', label: 'Plans & Billing', Icon: CreditCardIcon },
+    ...(isAdmin ? [{ id: 'admin', label: 'Admin Console', Icon: ShieldIcon }] : []),
+  ];
+  const activeNav = navItems.find((item) => item.id === activeTab) || navItems[0];
+  const activeWorkspace = tenantFleet.find((t) => t.tenantId === tenantId);
+
   return (
-    <div className="page">
-      <header className="topbar glass-topbar">
-        <div className="brand-block">
-          <div className="brand-logo">💬</div>
-          <div>
-            <span className="eyebrow">WhatsApp AI Studio · Nemotron 3 Ultra</span>
-            <h1>Multi-User Gateway</h1>
+    <div className="saas-layout">
+      <aside className="saas-sidebar">
+        <div className="sidebar-brand">
+          <div className="brand-badge">
+            <LogoMark size={20} />
+          </div>
+          <div className="brand-copy">
+            <strong>WhatsApp Studio</strong>
+            <span>Nemotron 3 Ultra</span>
           </div>
         </div>
-        <div className="topbar-right">
-          <div className="pill pill-user">
-            <span>
-              <strong>{auth.user?.displayName || auth.user?.username || 'User'}</strong>{' '}
-              <span className="muted">(@{auth.user?.username || 'admin'})</span>
+
+        <div className="sidebar-section">
+          <div className="sidebar-label-row">
+            <span className="sidebar-label">
+              Workspace ({tenantFleet.length}/{auth.user?.maxTenants ?? 3})
             </span>
-          </div>
-          {session.pacing && (
-            <div className="pill">
-              Msgs {session.pacing.dailySent}/{session.pacing.dailyCap} · Imgs {session.pacing.dailyImages ?? 0}/{session.pacing.dailyImageCap ?? 20}
-            </div>
-          )}
-          <div className={`pill ${socketConnected ? 'pill-live' : 'pill-offline'}`}>
-            <span className="dot" />
-            {socketConnected ? `Live: ${tenantId || '...'}` : 'Reconnecting...'}
-          </div>
-          {isAdmin && (
             <button
               type="button"
-              className={`btn btn-sm ${activeTab === 'admin' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => setActiveTab((prev) => (prev === 'admin' ? 'overview' : 'admin'))}
+              className="icon-btn"
+              title="New workspace"
+              disabled={!isAdmin && tenantFleet.length >= (auth.user?.maxTenants ?? 3)}
+              onClick={() => setShowNewWorkspace((prev) => !prev)}
             >
-              🛡️ Admin
+              <PlusIcon />
             </button>
-          )}
-          <button
-            type="button"
-            className={`btn btn-sm ${activeTab === 'plans' ? 'btn-primary' : 'btn-secondary'}`}
-            onClick={() => setActiveTab((prev) => (prev === 'plans' ? 'overview' : 'plans'))}
-          >
-            💳 {auth.user?.planName || 'Free'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => {
-              setActiveTab('overview');
-              setTenantId('');
-              logoutOwner();
-            }}
-          >
-            Log Out
-          </button>
-        </div>
-      </header>
+          </div>
 
-      {/* Private User Workspace Switcher */}
-      <section className="card tenant-bar">
-        <div className="tenant-bar-left">
-          <label className="label">
-            Workspaces ({tenantFleet.length}/{auth.user?.maxTenants ?? 3})
-          </label>
-          <div className="tenant-chips">
+          <div className="workspace-list">
             {tenantFleet.map((t) => (
               <button
                 key={t.tenantId}
                 type="button"
-                className={`chip ${tenantId === t.tenantId ? 'chip-active' : ''}`}
+                className={`workspace-item ${tenantId === t.tenantId ? 'workspace-item-active' : ''}`}
                 onClick={() => handleSwitchTenant(t.tenantId)}
               >
                 <span className={`fleet-dot ${t.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
-                {t.label && t.label !== t.tenantId ? `${t.label}` : t.tenantId}
-                {t.phoneNumber ? ` · +${t.phoneNumber}` : ''}
-                {t.aiEnabled ? ' · AI' : ''}
+                <span className="workspace-name">
+                  {t.label && t.label !== t.tenantId ? t.label : t.tenantId}
+                </span>
+                {t.aiEnabled && <span className="ws-tag">AI</span>}
               </button>
             ))}
           </div>
-        </div>
 
-        <div className="workspace-actions">
-          <form className="tenant-custom" onSubmit={handleCreateWorkspace}>
-            <input
-              type="text"
-              placeholder="New workspace name (e.g. Support)"
-              value={newWorkspaceLabel}
-              onChange={(e) => setNewWorkspaceLabel(e.target.value)}
-            />
-            <button
-              type="submit"
-              className="btn btn-primary btn-sm"
-              disabled={
-                busyAction === 'create-ws' ||
-                (!isAdmin && tenantFleet.length >= (auth.user?.maxTenants ?? 3))
-              }
+          {showNewWorkspace && (
+            <form
+              className="sidebar-new-ws"
+              onSubmit={(e) => {
+                handleCreateWorkspace(e);
+                setShowNewWorkspace(false);
+              }}
             >
-              + New
-            </button>
-          </form>
-
-          {tenantId && (
-            <form className="tenant-custom" onSubmit={handleRenameWorkspace}>
               <input
                 type="text"
-                placeholder="Rename active workspace"
-                value={renameWorkspaceInput}
-                onChange={(e) => setRenameWorkspaceInput(e.target.value)}
+                placeholder="Name (e.g. Support)"
+                value={newWorkspaceLabel}
+                onChange={(e) => setNewWorkspaceLabel(e.target.value)}
+                autoFocus
               />
-              <button type="submit" className="btn btn-secondary btn-sm" disabled={busyAction === 'rename-ws'}>
-                Rename
-              </button>
-              <button
-                type="button"
-                className="btn btn-danger btn-sm"
-                disabled={busyAction === 'delete-ws' || (!isAdmin && tenantFleet.length <= 1)}
-                title={!isAdmin && tenantFleet.length <= 1 ? 'Create another workspace before deleting your last one' : 'Delete workspace'}
-                onClick={handleDeleteWorkspace}
-              >
-                Delete
-              </button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={refreshTenants}>
-                Sync
+              <button type="submit" className="btn btn-primary btn-sm" disabled={busyAction === 'create-ws'}>
+                Add
               </button>
             </form>
           )}
         </div>
-      </section>
 
-      {/* Tabbed Studio Navigation */}
-      <nav className="app-nav" aria-label="Workspace sections">
-        {[
-          { id: 'overview', label: '📱 Device & Messaging' },
-          { id: 'ai', label: '🤖 AI & Automation' },
-          { id: 'campaigns', label: '📣 Campaigns' },
-          { id: 'chats', label: `💬 Chats & Leads (${contacts.length})` },
-          { id: 'developer', label: '⚡ API & Webhooks' },
-          { id: 'plans', label: '💳 Plans & Billing' },
-          ...(isAdmin ? [{ id: 'admin', label: '🛡️ Admin Console' }] : []),
-        ].map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            className={`nav-tab ${activeTab === tab.id ? 'nav-tab-active' : ''}`}
-            onClick={() => setActiveTab(tab.id)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </nav>
+        <nav className="sidebar-nav" aria-label="Workspace sections">
+          <span className="sidebar-label">Navigation</span>
+          {navItems.map(({ id, label, badge, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className={`nav-item ${activeTab === id ? 'nav-item-active' : ''}`}
+              onClick={() => setActiveTab(id)}
+            >
+              <Icon />
+              <span className="nav-item-label">{label}</span>
+              {badge !== null && badge !== undefined && <span className="nav-badge">{badge}</span>}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="user-card">
+            <div className="user-avatar">
+              {(auth.user?.displayName || auth.user?.username || 'U').slice(0, 1).toUpperCase()}
+            </div>
+            <div className="user-meta">
+              <strong>{auth.user?.displayName || auth.user?.username || 'User'}</strong>
+              <span>
+                @{auth.user?.username || 'admin'} · {auth.user?.planName || 'Free'}
+              </span>
+            </div>
+          </div>
+          <div className="sidebar-footer-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+            >
+              {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+              <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                setActiveTab('overview');
+                setTenantId('');
+                logoutOwner();
+              }}
+            >
+              <LogOutIcon />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      <div className="saas-main">
+        <header className="workspace-header">
+          <div className="workspace-header-left">
+            <div className="workspace-title-row">
+              <h1>{activeNav.label}</h1>
+              {activeWorkspace && (
+                <span className="pill">
+                  <span className={`fleet-dot ${activeWorkspace.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
+                  {activeWorkspace.label || activeWorkspace.tenantId}
+                  {activeWorkspace.phoneNumber ? ` · +${activeWorkspace.phoneNumber}` : ''}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="workspace-header-right">
+            {session.pacing && (
+              <div className="pill">
+                Msgs {session.pacing.dailySent}/{session.pacing.dailyCap} · Imgs {session.pacing.dailyImages ?? 0}/{session.pacing.dailyImageCap ?? 20}
+              </div>
+            )}
+            <div className={`pill ${socketConnected ? 'pill-live' : 'pill-offline'}`}>
+              <span className="dot" />
+              {socketConnected ? 'Realtime Live' : 'Reconnecting'}
+            </div>
+            {tenantId && (
+              <form className="header-ws-tools" onSubmit={handleRenameWorkspace}>
+                <input
+                  type="text"
+                  placeholder="Rename workspace"
+                  value={renameWorkspaceInput}
+                  onChange={(e) => setRenameWorkspaceInput(e.target.value)}
+                />
+                <button type="submit" className="btn btn-secondary btn-sm" disabled={busyAction === 'rename-ws'}>
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-danger btn-sm"
+                  disabled={busyAction === 'delete-ws' || (!isAdmin && tenantFleet.length <= 1)}
+                  title={!isAdmin && tenantFleet.length <= 1 ? 'Create another workspace before deleting your last one' : 'Delete workspace'}
+                  onClick={handleDeleteWorkspace}
+                >
+                  Delete
+                </button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={refreshTenants}>
+                  Sync
+                </button>
+              </form>
+            )}
+          </div>
+        </header>
+
+        <div className="saas-content">
 
       {feedback && (
         <div className={`alert ${feedback.type === 'error' ? 'alert-error' : 'alert-success'}`}>
@@ -2377,6 +2475,8 @@ export default function App() {
       </section>
         </>
       )}
+        </div>
+      </div>
     </div>
   );
 }
