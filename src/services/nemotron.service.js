@@ -244,6 +244,8 @@ export class NemotronService {
     this.histories = new Map(); // tenantId -> Map<senderJid, { messages, pushName, updatedAt }>
     this.pausedContacts = new Map(); // tenantId -> Map<canonicalJid, { jid, label, reason, pausedAt, resumeAt }>
     this.contactTags = new Map(); // tenantId -> Map<canonicalJid, { stage, updatedAt }>
+    this.optOuts = new Map(); // tenantId -> Map<canonicalJid, { jid, reason, optedOutAt }>
+    this.urgentContacts = new Map(); // tenantId -> Map<canonicalJid, { reason, flaggedAt }>
     this.stats = new Map(); // tenantId -> analytics counters
     this.catchupDigests = new Map(); // tenantId -> Array<{ jid, pushName, snippet, urgent, isVip, timestamp }>
   }
@@ -803,6 +805,8 @@ export class NemotronService {
       this.histories.has(cleanTenantId) &&
       this.pausedContacts.has(cleanTenantId) &&
       this.contactTags.has(cleanTenantId) &&
+      this.optOuts.has(cleanTenantId) &&
+      this.urgentContacts.has(cleanTenantId) &&
       this.stats.has(cleanTenantId) &&
       this.catchupDigests.has(cleanTenantId)
     ) {
@@ -811,6 +815,8 @@ export class NemotronService {
         historyMap: this.histories.get(cleanTenantId),
         pausedMap: this.pausedContacts.get(cleanTenantId),
         tagsMap: this.contactTags.get(cleanTenantId),
+        optOutMap: this.optOuts.get(cleanTenantId),
+        urgentMap: this.urgentContacts.get(cleanTenantId),
         statsObj: this.stats.get(cleanTenantId),
         catchupList: this.catchupDigests.get(cleanTenantId),
       };
@@ -819,6 +825,8 @@ export class NemotronService {
     const historyMap = new Map();
     const pausedMap = new Map();
     const tagsMap = new Map();
+    const optOutMap = new Map();
+    const urgentMap = new Map();
     let statsObj = this.defaultStats();
     let catchupList = [];
 
@@ -850,6 +858,20 @@ export class NemotronService {
             }
           }
         }
+        if (parsed.optOuts && typeof parsed.optOuts === 'object') {
+          for (const [jid, optEntry] of Object.entries(parsed.optOuts)) {
+            if (optEntry && typeof optEntry === 'object') {
+              optOutMap.set(jid, optEntry);
+            }
+          }
+        }
+        if (parsed.urgentContacts && typeof parsed.urgentContacts === 'object') {
+          for (const [jid, urgEntry] of Object.entries(parsed.urgentContacts)) {
+            if (urgEntry && typeof urgEntry === 'object') {
+              urgentMap.set(jid, urgEntry);
+            }
+          }
+        }
         if (parsed.stats && typeof parsed.stats === 'object') {
           statsObj = { ...statsObj, ...parsed.stats };
         }
@@ -864,9 +886,11 @@ export class NemotronService {
     this.histories.set(cleanTenantId, historyMap);
     this.pausedContacts.set(cleanTenantId, pausedMap);
     this.contactTags.set(cleanTenantId, tagsMap);
+    this.optOuts.set(cleanTenantId, optOutMap);
+    this.urgentContacts.set(cleanTenantId, urgentMap);
     this.stats.set(cleanTenantId, statsObj);
     this.catchupDigests.set(cleanTenantId, catchupList);
-    return { cleanTenantId, historyMap, pausedMap, tagsMap, statsObj, catchupList };
+    return { cleanTenantId, historyMap, pausedMap, tagsMap, optOutMap, urgentMap, statsObj, catchupList };
   }
 
   persistTenantStorage(tenantId) {
@@ -874,6 +898,8 @@ export class NemotronService {
     const historyMap = this.histories.get(cleanTenantId) ?? new Map();
     const pausedMap = this.pausedContacts.get(cleanTenantId) ?? new Map();
     const tagsMap = this.contactTags.get(cleanTenantId) ?? new Map();
+    const optOutMap = this.optOuts.get(cleanTenantId) ?? new Map();
+    const urgentMap = this.urgentContacts.get(cleanTenantId) ?? new Map();
     const statsObj = this.stats.get(cleanTenantId) ?? this.defaultStats();
     const catchupList = (this.catchupDigests.get(cleanTenantId) ?? []).slice(-50);
 
@@ -891,6 +917,8 @@ export class NemotronService {
           histories: Object.fromEntries(historyMap),
           pausedContacts: Object.fromEntries(pausedMap),
           contactTags: Object.fromEntries(tagsMap),
+          optOuts: Object.fromEntries(optOutMap),
+          urgentContacts: Object.fromEntries(urgentMap),
           stats: statsObj,
           catchupDigest: catchupList,
         },
@@ -910,6 +938,8 @@ export class NemotronService {
     this.histories.delete(cleanTenantId);
     this.pausedContacts.delete(cleanTenantId);
     this.contactTags.delete(cleanTenantId);
+    this.optOuts.delete(cleanTenantId);
+    this.urgentContacts.delete(cleanTenantId);
     this.stats.delete(cleanTenantId);
     this.catchupDigests.delete(cleanTenantId);
 
@@ -1189,6 +1219,42 @@ export class NemotronService {
     return { updated: true, jid: canonical, leadStage: detected };
   }
 
+  setContactOptOut(tenantId, target, optedOut = true, reason = 'user_stop') {
+    const canonical = normalizeContactIdentifier(target);
+    const { cleanTenantId, optOutMap } = this.ensureTenantStorageLoaded(tenantId);
+    if (optedOut) {
+      optOutMap.set(canonical, {
+        jid: canonical,
+        reason,
+        optedOutAt: new Date().toISOString(),
+      });
+    } else {
+      optOutMap.delete(canonical);
+    }
+    this.persistTenantStorage(cleanTenantId);
+    return { jid: canonical, optedOut: Boolean(optedOut) };
+  }
+
+  isOptedOut(tenantId, target) {
+    const canonical = normalizeContactIdentifier(target);
+    const { optOutMap } = this.ensureTenantStorageLoaded(tenantId);
+    return optOutMap.has(canonical);
+  }
+
+  detectUrgentSentiment(text = '') {
+    const lower = String(text ?? '').toLowerCase();
+    const match = lower.match(/\b(refund|broken|scam|fraud|complaint|lawyer|terrible|worst|angry|cancel order|chargeback|cheated|urgent)\b/);
+    return match ? match[1] : null;
+  }
+
+  markContactUrgent(tenantId, target, reason = 'urgent') {
+    const canonical = normalizeContactIdentifier(target);
+    const { cleanTenantId, urgentMap } = this.ensureTenantStorageLoaded(tenantId);
+    urgentMap.set(canonical, { reason, flaggedAt: new Date().toISOString() });
+    this.persistTenantStorage(cleanTenantId);
+    return { jid: canonical, urgentFlag: true, reason };
+  }
+
   resolveContactTonePreference(config, senderJid, altJid = null) {
     const overrides =
       config.contactToneOverrides && typeof config.contactToneOverrides === 'object'
@@ -1212,7 +1278,7 @@ export class NemotronService {
   }
 
   listContacts(tenantId) {
-    const { cleanTenantId, historyMap, pausedMap, tagsMap } = this.ensureTenantStorageLoaded(tenantId);
+    const { cleanTenantId, historyMap, pausedMap, tagsMap, optOutMap, urgentMap } = this.ensureTenantStorageLoaded(tenantId);
     const config = this.getConfig(cleanTenantId);
     const now = Date.now();
     let expiredRemoved = false;
@@ -1247,6 +1313,8 @@ export class NemotronService {
         toneOverride: preference,
         isVip,
         leadStage: tagEntry?.stage || '',
+        optedOut: optOutMap.has(jid),
+        urgentFlag: urgentMap.has(jid),
         paused: false,
         pauseReason: null,
         resumeAt: null,
@@ -1274,6 +1342,30 @@ export class NemotronService {
         pauseReason: pause.reason,
         resumeAt: pause.resumeAt,
       });
+    }
+
+    for (const [jid, urg] of urgentMap.entries()) {
+      if (!combined.has(jid)) {
+        const { preference, isVip } = this.resolveContactTonePreference(config, jid, null);
+        const tagEntry = tagsMap.get(jid);
+        combined.set(jid, {
+          jid,
+          pushName: null,
+          messageCount: 0,
+          updatedAt: urg.flaggedAt || null,
+          lastMessage: '',
+          lastModality: 'text',
+          lastToneMode: 'normal',
+          toneOverride: preference,
+          isVip,
+          leadStage: tagEntry?.stage || '',
+          optedOut: optOutMap.has(jid),
+          urgentFlag: true,
+          paused: false,
+          pauseReason: null,
+          resumeAt: null,
+        });
+      }
     }
 
     return Array.from(combined.values()).sort((a, b) => {
@@ -1637,6 +1729,16 @@ export class NemotronService {
     }
 
     const result = await this.callChatCompletions(config, apiKey, messages, modelOverride);
+    if (meta.dryRun) {
+      return {
+        ...result,
+        toneMode: effectiveTone,
+        modality,
+        isVip,
+        dryRun: true,
+      };
+    }
+
     const nowIso = new Date().toISOString();
 
     const updatedMessages = [

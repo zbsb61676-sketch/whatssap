@@ -246,9 +246,22 @@ export default function PlansPanel({
                   <code>{o.orderId}</code>
                   {o.utr ? ` · UTR ${o.utr}` : ''}
                 </span>
-                <span className={`mini-pill ${o.status === 'paid' ? 'mini-polite' : ''}`}>
-                  {o.status}
-                </span>
+                <div className="btn-row">
+                  <span className={`mini-pill ${o.status === 'paid' ? 'mini-polite' : ''}`}>
+                    {o.status}
+                  </span>
+                  {o.status === 'paid' && (
+                    <a
+                      href={`/api/billing/orders/${encodeURIComponent(o.orderId)}/invoice`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="btn btn-secondary btn-sm"
+                      style={{ textDecoration: 'none' }}
+                    >
+                      Invoice PDF
+                    </a>
+                  )}
+                </div>
               </div>
             ))}
           </div>

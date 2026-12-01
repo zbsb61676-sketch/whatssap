@@ -143,6 +143,8 @@ export default function App() {
   const [prodDesc, setProdDesc] = useState('');
   const [prodBuyUrl, setProdBuyUrl] = useState('');
   const [campaignPrefill, setCampaignPrefill] = useState('');
+  const [simMessage, setSimMessage] = useState('');
+  const [simResult, setSimResult] = useState(null);
   const [aiMediaRepliesEnabled, setAiMediaRepliesEnabled] = useState(true);
   const [aiVisionModel, setAiVisionModel] = useState('nvidia/nemotron-3.5-super-vl-120b-a12b');
   const [aiAudioModel, setAiAudioModel] = useState('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
@@ -280,6 +282,10 @@ export default function App() {
     createCatalogProduct,
     deleteCatalogProduct,
     sendMorningDigest,
+    setContactOptOut,
+    simulateAiReply,
+    exportBackup,
+    importBackup,
     listTenantSeats,
     addTenantSeat,
     removeTenantSeat,
@@ -1383,6 +1389,8 @@ export default function App() {
             listTenantSeats={listTenantSeats}
             addTenantSeat={addTenantSeat}
             removeTenantSeat={removeTenantSeat}
+            exportBackup={exportBackup}
+            importBackup={importBackup}
             runAction={runAction}
             busyAction={busyAction}
             setFeedback={setFeedback}
@@ -2699,6 +2707,48 @@ export default function App() {
           </div>
         )}
       </section>
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>AI Reply Simulator (Dry-Run Playground)</h2>
+            <p className="muted">
+              Test your Persona, Knowledge Base, Catalog, Booking Slots, and Business Hours without sending a real WhatsApp message.
+            </p>
+          </div>
+        </div>
+        <form
+          className="row"
+          onSubmit={(e) => {
+            e.preventDefault();
+            runAction('ai-sim', async () => {
+              const res = await simulateAiReply({ message: simMessage });
+              setSimResult(res);
+            });
+          }}
+        >
+          <input
+            type="text"
+            placeholder="Type a sample customer message (e.g. Do you have Pro Plan? Can I book tomorrow?)"
+            value={simMessage}
+            onChange={(e) => setSimMessage(e.target.value)}
+            required
+          />
+          <button type="submit" className="btn btn-primary btn-sm" disabled={busyAction === 'ai-sim'}>
+            {busyAction === 'ai-sim' ? 'Simulating...' : 'Simulate Reply'}
+          </button>
+        </form>
+        {simResult && (
+          <div className="security-box">
+            <div className="btn-row">
+              <span className="mini-pill mini-polite">Model: {simResult.model}</span>
+              {simResult.detectedStage && <span className="mini-pill">Lead Stage: {simResult.detectedStage}</span>}
+              {simResult.urgentKeyword && <span className="mini-pill mini-savage">Urgent: {simResult.urgentKeyword}</span>}
+            </div>
+            <p style={{ margin: '6px 0 0', whiteSpace: 'pre-wrap' }}>{simResult.replyText}</p>
+          </div>
+        )}
+      </section>
         </>
       )}
 
@@ -2884,6 +2934,8 @@ export default function App() {
                           {c.leadStage.replace('_', ' ')}
                         </span>
                       )}
+                      {c.urgentFlag && <span className="mini-pill mini-savage">Urgent</span>}
+                      {c.optedOut && <span className="mini-pill mini-paused">Opted Out</span>}
                       {c.isVip && <span className="mini-pill mini-polite">VIP Polite</span>}
                       {c.toneOverride === 'savage' && <span className="mini-pill mini-savage">Savage</span>}
                       {c.lastModality === 'image' && <span className="mini-pill mini-media">Image</span>}
@@ -2944,6 +2996,16 @@ export default function App() {
                       <option value="polite">Polite (VIP)</option>
                       <option value="savage">Savage (Friend)</option>
                     </select>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        const currentlyOptedOut = Boolean(contacts.find((c) => c.jid === selectedChatJid)?.optedOut);
+                        runAction('opt-out', () => setContactOptOut(selectedChatJid, !currentlyOptedOut));
+                      }}
+                    >
+                      {contacts.find((c) => c.jid === selectedChatJid)?.optedOut ? 'Re-Subscribe' : 'Unsubscribe (STOP)'}
+                    </button>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"

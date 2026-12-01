@@ -10,6 +10,8 @@ export default function DeveloperPanel({
   listTenantSeats,
   addTenantSeat,
   removeTenantSeat,
+  exportBackup,
+  importBackup,
   runAction,
   busyAction,
   setFeedback,
@@ -278,6 +280,58 @@ export default function DeveloperPanel({
           </div>
         )}
       </div>
+
+      {exportBackup && (
+        <div className="security-box">
+          <h3>Workspace Backup &amp; Clone</h3>
+          <p className="muted">
+            Export your AI Persona, Knowledge Base, Templates, Catalog, and Drip Sequences as JSON, or restore/clone into this workspace.
+          </p>
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() =>
+                runAction('ws-backup', async () => {
+                  const data = await exportBackup();
+                  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `workspace_${tenantId}_backup.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setFeedback({ type: 'success', text: `Exported backup for ${tenantId}.` });
+                })
+              }
+            >
+              Export Backup (JSON)
+            </button>
+            <label className="btn btn-primary btn-sm" style={{ cursor: 'pointer' }}>
+              Restore / Clone JSON
+              <input
+                type="file"
+                accept=".json"
+                style={{ display: 'none' }}
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const text = await file.text();
+                  e.target.value = '';
+                  await runAction('ws-restore', async () => {
+                    const parsed = JSON.parse(text);
+                    const res = await importBackup(parsed);
+                    setFeedback({
+                      type: 'success',
+                      text: `Restored backup (${res.counts?.templates || 0} templates, ${res.counts?.catalog || 0} products, ${res.counts?.sequences || 0} sequences).`,
+                    });
+                  });
+                }}
+              />
+            </label>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

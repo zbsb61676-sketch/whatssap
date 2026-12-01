@@ -6,6 +6,7 @@ import { createAdminMiddleware, createAuthMiddleware } from './middleware/auth.m
 import { createTenantMiddleware } from './middleware/tenant.middleware.js';
 import { createWhatsAppRouter } from './routes/whatsapp.routes.js';
 import { AUTH_COOKIE_NAME, ownerAuthService as defaultAuthService } from './services/auth.service.js';
+import { buildInvoicePdfBuffer } from './services/invoice.service.js';
 import { sanitizeTenantId, ValidationError } from './services/whatsapp.helpers.js';
 import { whatsappService as defaultService } from './services/whatsapp.service.js';
 import { extractClientIp, zapUpiService as defaultZapUpiService } from './services/zapupi.service.js';
@@ -175,6 +176,26 @@ export const createApp = (options = {}) => {
   app.get('/api/billing/orders', requireAuth, (req, res) => {
     const orders = authService ? authService.listBillingOrdersForUser(req.user) : [];
     res.json({ status: true, data: orders });
+  });
+
+  app.get('/api/billing/orders/:orderId/invoice', requireAuth, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Billing is unavailable when auth is disabled.', 400);
+      const order = authService.getBillingOrder(req.params.orderId);
+      if (!order) throw new ValidationError('Billing order not found.', 404);
+      if (req.user.role !== 'admin' && order.userId !== req.user.id) {
+        throw new ValidationError('Access denied for this invoice.', 403);
+      }
+      if (order.status !== 'paid') {
+        throw new ValidationError('Invoice is only available for paid orders.', 400);
+      }
+      const pdfBuffer = buildInvoicePdfBuffer(order, req.user);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="invoice_${order.orderId}.pdf"`);
+      return res.send(pdfBuffer);
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.post('/api/auth/change-password', authRateLimit, requireAuth, (req, res, next) => {

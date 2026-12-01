@@ -955,6 +955,35 @@ export function useWhatsAppSocket(tenantId) {
     [callApi, appendLog]
   );
 
+  const setContactOptOut = useCallback(
+    async (target, optedOut) => {
+      const data = await callApi('/contacts/opt-out', { body: { target, optedOut } });
+      appendLog('POST /contacts/opt-out', `${data.jid} -> ${data.optedOut ? 'Opted Out' : 'Subscribed'}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const simulateAiReply = useCallback(
+    async (payload) => {
+      return callApi('/ai-simulate', { body: payload });
+    },
+    [callApi]
+  );
+
+  const exportBackup = useCallback(async () => {
+    return callApi('/backup', { method: 'GET' });
+  }, [callApi]);
+
+  const importBackup = useCallback(
+    async (backup) => {
+      const data = await callApi('/restore', { body: backup });
+      appendLog('POST /restore', `Restored ${data.counts?.templates || 0} templates, ${data.counts?.catalog || 0} products`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
   const listTenantSeats = useCallback(
     async (tid = tenantId) => {
       return callRootApi(`/api/tenants/${encodeURIComponent(tid)}/seats`, { method: 'GET' });
@@ -1081,6 +1110,10 @@ export function useWhatsAppSocket(tenantId) {
     createCatalogProduct,
     deleteCatalogProduct,
     sendMorningDigest,
+    setContactOptOut,
+    simulateAiReply,
+    exportBackup,
+    importBackup,
     listTenantSeats,
     addTenantSeat,
     removeTenantSeat,

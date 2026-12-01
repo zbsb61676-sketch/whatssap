@@ -178,7 +178,12 @@ export class WhatsAppService {
         : campaignService);
     if (!options.disableCampaignScheduler && !options.disableReminderScheduler) {
       this.campaigns.startScheduler({
-        onSendRecipient: (tid, payload) => this.sendMessage(tid, payload),
+        onSendRecipient: async (tid, payload) => {
+          if (this.nemotron.isOptedOut(tid, payload.phone)) {
+            throw new ValidationError('Contact opted out (STOP)', 400);
+          }
+          return this.sendMessage(tid, payload);
+        },
         onCampaignUpdate: (tid, camp) => this.emitToTenant(tid, 'whatsapp:campaign_update', camp),
       });
     }
@@ -500,6 +505,9 @@ export class WhatsAppService {
       return false;
     }
     const safeJid = assertDirectChatJid(enrollment.targetJid);
+    if (this.nemotron.isOptedOut(cleanTenantId, safeJid)) {
+      return true; // Skip opted-out contact cleanly
+    }
     await this.dispatchWhatsAppReply(cleanTenantId, {
       safeJid,
       targetKey: null,
@@ -623,6 +631,132 @@ export class WhatsAppService {
     return { sent: true, phone, text, messageId: res?.messageId || null };
   }
 
+  setContactOptOut(tenantId, target, optedOut = true) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const res = this.nemotron.setContactOptOut(cleanId, target, optedOut);
+    this.emitStatus(cleanId);
+    return res;
+  }
+
+  async simulateAiReply(tenantId, { message = '', contactName = 'Test Customer', phone = '919999999999' } = {}) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const cleanMsg = String(message ?? '').trim();
+    if (!cleanMsg) {
+      throw new ValidationError('Enter a sample customer message to simulate.', 400);
+    }
+
+    const simJid = toWhatsAppChatId(phone);
+    const fullAiConfig = this.nemotron.getConfig(cleanId);
+    const contextParts = [];
+
+    const catalogCtx = this.catalog.buildCatalogContext(cleanId);
+    if (catalogCtx) contextParts.push(catalogCtx);
+
+    const bookingCfg = this.bookings.getConfig(cleanId);
+    if (bookingCfg.enabled) {
+      const today = new Date().toISOString().slice(0, 10);
+      const slots = this.bookings.getAvailableSlots(cleanId, today).slice(0, 8);
+      contextParts.push(
+        `[APPOINTMENT_BOOKING_ENABLED: "${bookingCfg.bookingTitle}", today=${today}, available_today=${slots.join(', ') || 'none'}.]`
+      );
+    }
+
+    if (fullAiConfig.businessHoursEnabled && !this.isWithinBusinessHours(fullAiConfig)) {
+      contextParts.push(
+        `[AFTER_HOURS_NOTICE: Business is currently closed (${fullAiConfig.businessStartHour}:00-${fullAiConfig.businessEndHour}:00).]`
+      );
+    }
+
+    const linkContext = contextParts.length > 0 ? { enrichedContext: contextParts.join('\n\n') } : null;
+    const res = await this.nemotron.generateReply(cleanId, simJid, cleanMsg, {
+      pushName: contactName,
+      linkContext,
+      dryRun: true,
+    });
+
+    const urgentKeyword = this.nemotron.detectUrgentSentiment(cleanMsg);
+    const detectedStage = this.nemotron.classifyLeadIntent(cleanMsg, res.replyText);
+    return {
+      replyText: res.replyText,
+      model: res.model,
+      toneMode: res.toneMode,
+      urgentKeyword,
+      detectedStage,
+      catalogIncluded: Boolean(catalogCtx),
+      bookingIncluded: Boolean(bookingCfg.enabled),
+    };
+  }
+
+  exportWorkspaceBackup(tenantId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const cfg = this.nemotron.getPublicConfig(cleanId);
+    return {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      tenantId: cleanId,
+      aiConfig: {
+        personaName: cfg.personaName,
+        systemPrompt: cfg.systemPrompt,
+        knowledgeBase: cfg.knowledgeBase,
+        keywordTriggers: cfg.keywordTriggers,
+        ignoreKeywords: cfg.ignoreKeywords,
+        autoQualifyLeads: cfg.autoQualifyLeads,
+        businessHoursEnabled: cfg.businessHoursEnabled,
+        businessStartHour: cfg.businessStartHour,
+        businessEndHour: cfg.businessEndHour,
+        afterHoursMessage: cfg.afterHoursMessage,
+        orderLookupEnabled: cfg.orderLookupEnabled,
+        orderLookupUrl: cfg.orderLookupUrl,
+      },
+      bookingConfig: this.bookings.getConfig(cleanId),
+      templates: this.templates.listTemplates(cleanId),
+      catalog: this.catalog.listProducts(cleanId),
+      sequences: this.sequences.listSequences(cleanId),
+    };
+  }
+
+  importWorkspaceBackup(tenantId, backup = {}) {
+    const cleanId = sanitizeTenantId(tenantId);
+    if (!backup || typeof backup !== 'object') {
+      throw new ValidationError('Valid workspace backup JSON is required.', 400);
+    }
+    const counts = { templates: 0, catalog: 0, sequences: 0 };
+
+    if (backup.aiConfig && typeof backup.aiConfig === 'object') {
+      this.nemotron.updateConfig(cleanId, backup.aiConfig);
+    }
+    if (backup.bookingConfig && typeof backup.bookingConfig === 'object') {
+      this.bookings.updateConfig(cleanId, backup.bookingConfig);
+    }
+    if (Array.isArray(backup.templates)) {
+      for (const t of backup.templates.slice(0, 50)) {
+        if (t?.name && t?.body) {
+          this.templates.createTemplate(cleanId, t);
+          counts.templates += 1;
+        }
+      }
+    }
+    if (Array.isArray(backup.catalog)) {
+      for (const p of backup.catalog.slice(0, 50)) {
+        if (p?.name && p?.price) {
+          this.catalog.createProduct(cleanId, p);
+          counts.catalog += 1;
+        }
+      }
+    }
+    if (Array.isArray(backup.sequences)) {
+      for (const s of backup.sequences.slice(0, 20)) {
+        if (s?.name && Array.isArray(s.steps) && s.steps.length > 0) {
+          this.sequences.createSequence(cleanId, s);
+          counts.sequences += 1;
+        }
+      }
+    }
+
+    this.emitStatus(cleanId);
+    return { restored: true, tenantId: cleanId, counts };
+  }
+
   async importKnowledgeBase(tenantId, { mode = 'url', url = '', fileName = 'notes.txt', contentBase64 = '', append = true } = {}) {
     const cleanId = sanitizeTenantId(tenantId);
     let extractedText = '';
@@ -720,7 +854,7 @@ export class WhatsAppService {
       const s = String(v ?? '').replace(/\r?\n/g, ' ');
       return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
-    const header = ['Name', 'JID', 'Messages', 'VIP', 'Tone', 'Last Modality', 'Paused', 'Last Message', 'Updated At', 'Lead Stage'];
+    const header = ['Name', 'JID', 'Messages', 'VIP', 'Tone', 'Last Modality', 'Paused', 'Last Message', 'Updated At', 'Lead Stage', 'Opted Out'];
     const rows = (dashboard.contacts || []).map((c) => [
       c.pushName || '',
       c.jid || '',
@@ -732,6 +866,7 @@ export class WhatsAppService {
       c.lastMessage || '',
       c.updatedAt || '',
       c.leadStage || '',
+      c.optedOut ? 'yes' : 'no',
     ]);
     return [header, ...rows].map((r) => r.map(csvEscape).join(',')).join('\n');
   }
@@ -1771,7 +1906,47 @@ export class WhatsAppService {
     }
 
     const incomingText = extractIncomingMessageText(msg.message);
-    this.sequences.pauseOnReply(cleanTenantId, stripDeviceFromJid(remoteJid));
+    const canonicalRemote = stripDeviceFromJid(remoteJid);
+    this.sequences.pauseOnReply(cleanTenantId, canonicalRemote);
+
+    if (!isSelfChat && incomingText) {
+      const cmdClean = incomingText.trim().toLowerCase();
+      if (cmdClean === 'stop' || cmdClean === 'unsubscribe' || cmdClean === 'opt out') {
+        this.nemotron.setContactOptOut(cleanTenantId, canonicalRemote, true, 'user_stop');
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(canonicalRemote),
+          targetKey: msg.key,
+          replyText: 'You have been unsubscribed from automated updates. Reply START anytime to re-subscribe.',
+          skipQuietHours: true,
+        }).catch(() => {});
+        this.emitStatus(cleanTenantId);
+        return { skipped: true, reason: 'opted_out_confirmed', remoteJid };
+      }
+      if (cmdClean === 'start' || cmdClean === 'subscribe') {
+        this.nemotron.setContactOptOut(cleanTenantId, canonicalRemote, false);
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(canonicalRemote),
+          targetKey: msg.key,
+          replyText: 'Welcome back! You are re-subscribed to updates.',
+          skipQuietHours: true,
+        }).catch(() => {});
+        this.emitStatus(cleanTenantId);
+        return { skipped: true, reason: 'opted_in_confirmed', remoteJid };
+      }
+      if (this.nemotron.isOptedOut(cleanTenantId, canonicalRemote)) {
+        return { skipped: true, reason: 'opted_out', remoteJid };
+      }
+      const urgentReason = this.nemotron.detectUrgentSentiment(incomingText);
+      if (urgentReason) {
+        this.nemotron.markContactUrgent(cleanTenantId, canonicalRemote, urgentReason);
+        this.alerts?.recordAlert?.({
+          type: 'urgent_dm',
+          severity: 'warn',
+          tenantId: cleanTenantId,
+          message: `Urgent/escalation DM on ${cleanTenantId} from ${msg.pushName || canonicalRemote} (keyword: "${urgentReason}")`,
+        });
+      }
+    }
     const quotedText = extractQuotedMessageText(msg.message);
     const mediaInfo = extractIncomingMediaInfo(msg.message);
     if (!incomingText && !mediaInfo) return null;

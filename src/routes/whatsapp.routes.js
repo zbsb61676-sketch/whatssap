@@ -60,6 +60,11 @@ export const createWhatsAppRouter = (service) => {
 
   router.post('/digest/send', ctrl.sendMorningDigest);
 
+  router.post('/contacts/opt-out', ctrl.setContactOptOut);
+  router.post('/ai-simulate', ctrl.simulateAiReply);
+  router.get('/backup', ctrl.exportBackup);
+  router.post('/restore', ctrl.importBackup);
+
   router.post('/voice-test', ctrl.testVoice);
   router.post('/image-generate', ctrl.generateImage);
 

@@ -364,6 +364,38 @@ export const createWhatsAppController = (service = defaultService) => ({
     }
   },
 
+  setContactOptOut: (req, res, next) => {
+    try {
+      const { target, optedOut } = req.body ?? {};
+      const result = service.setContactOptOut(req.tenantId, target, optedOut !== false);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  simulateAiReply: async (req, res, next) => {
+    try {
+      const result = await service.simulateAiReply(req.tenantId, req.body ?? {});
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  exportBackup: (req, res) => {
+    return res.json({ status: true, data: service.exportWorkspaceBackup(req.tenantId) });
+  },
+
+  importBackup: (req, res, next) => {
+    try {
+      const result = service.importWorkspaceBackup(req.tenantId, req.body ?? {});
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   testVoice: async (req, res, next) => {
     try {
       const { text, voice, autoLanguageVoice, isVip } = req.body ?? {};
