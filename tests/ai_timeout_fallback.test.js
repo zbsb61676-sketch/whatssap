@@ -39,7 +39,7 @@ test('NemotronService automatically falls back to fast model when primary model 
 
   assert.equal(calledModels.length, 2);
   assert.equal(calledModels[0], 'nvidia/nemotron-3-ultra-550b-a55b');
-  assert.equal(calledModels[1], 'nvidia/llama-3.1-nemotron-70b-instruct');
+  assert.equal(calledModels[1], 'nvidia/llama-3.3-nemotron-super-49b-v1.5');
   assert.equal(res.replyText, 'Fast fallback reply succeeded!');
-  assert.equal(res.model, 'nvidia/llama-3.1-nemotron-70b-instruct');
+  assert.equal(res.model, 'nvidia/llama-3.3-nemotron-super-49b-v1.5');
 });

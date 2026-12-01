@@ -1552,12 +1552,20 @@ export class NemotronService {
     };
   }
 
-  getFallbackModel(config, primaryModel) {
+  getFallbackModels(config, primaryModel) {
     const isOpenRouter = String(config?.baseUrl || '').includes('openrouter.ai');
     const candidates = isOpenRouter
-      ? ['nvidia/llama-3.1-nemotron-70b-instruct', 'meta-llama/llama-3.1-8b-instruct:free']
-      : ['nvidia/llama-3.1-nemotron-70b-instruct', 'meta/llama-3.1-8b-instruct'];
-    return candidates.find((m) => m !== primaryModel) || null;
+      ? [
+          'nvidia/nemotron-3-nano-30b-a3b:free',
+          'meta-llama/llama-3.3-70b-instruct:free',
+          'openrouter/auto',
+        ]
+      : [
+          'nvidia/llama-3.3-nemotron-super-49b-v1.5',
+          'meta/llama-3.3-70b-instruct',
+          'meta/llama-3.1-8b-instruct',
+        ];
+    return candidates.filter((m) => m !== primaryModel);
   }
 
   async callChatCompletions(config, apiKey, messages, modelOverride = null) {
@@ -1566,13 +1574,20 @@ export class NemotronService {
       return await this.executeChatRequest(config, apiKey, messages, targetModel, this.timeoutMs);
     } catch (err) {
       const status = err?.statusCode || 500;
-      const isRetryable = status === 504 || status === 502 || status === 503 || status === 429;
-      const fallbackModel = isRetryable ? this.getFallbackModel(config, targetModel) : null;
-      if (!fallbackModel) {
-        throw err;
+      const isRetryable = status === 504 || status === 502 || status === 503 || status === 429 || status === 404 || status === 400;
+      if (!isRetryable) throw err;
+
+      const fallbacks = this.getFallbackModels(config, targetModel);
+      const fallbackTimeout = Math.min(this.timeoutMs, 20000);
+      let lastErr = err;
+      for (const fallbackModel of fallbacks) {
+        try {
+          return await this.executeChatRequest(config, apiKey, messages, fallbackModel, fallbackTimeout);
+        } catch (fbErr) {
+          lastErr = fbErr;
+        }
       }
-      const fallbackTimeout = Math.min(this.timeoutMs, 25000);
-      return await this.executeChatRequest(config, apiKey, messages, fallbackModel, fallbackTimeout);
+      throw lastErr;
     }
   }
 
