@@ -232,7 +232,7 @@ export class NemotronService {
     this.sessionsBaseDir = options.sessionsBaseDir ?? process.cwd();
     this.sessionsDirName = options.sessionsDirName ?? (process.env.WA_SESSIONS_DIR || '.wa_sessions');
     this.fetchFn = options.fetchFn ?? fetch;
-    this.timeoutMs = options.timeoutMs ?? Number(process.env.NEMOTRON_TIMEOUT_MS ?? 25000);
+    this.timeoutMs = options.timeoutMs ?? Number(process.env.NEMOTRON_TIMEOUT_MS ?? 12000);
     this.maxHistoryMessages = options.maxHistoryMessages ?? 10;
     this.maxPersistedContacts = options.maxPersistedContacts ?? 200;
     this.onStateMutated =
@@ -249,6 +249,7 @@ export class NemotronService {
     this.stats = new Map(); // tenantId -> analytics counters
     this.catchupDigests = new Map(); // tenantId -> Array<{ jid, pushName, snippet, urgent, isVip, timestamp }>
     this.liveModelCache = new Map(); // baseUrl -> { models: string[], fetchedAt: number }
+    this.stickyFastFallback = new Map(); // `${baseUrl}::${primaryModel}` -> { model: string, expiresAt: number }
   }
 
   setQuotaResolver(fn) {
@@ -316,7 +317,7 @@ export class NemotronService {
       visionModel: (process.env.NEMOTRON_VISION_MODEL || NEMOTRON_DEFAULT_VISION_MODEL).trim(),
       audioModel: (process.env.NEMOTRON_AUDIO_MODEL || NEMOTRON_DEFAULT_AUDIO_MODEL).trim(),
       maxMediaBytes: Number(process.env.NEMOTRON_MAX_MEDIA_BYTES ?? DEFAULT_MAX_MEDIA_BYTES),
-      debounceMs: Number(process.env.NEMOTRON_DEBOUNCE_MS ?? 3500),
+      debounceMs: Number(process.env.NEMOTRON_DEBOUNCE_MS ?? 1200),
       typingWhileThinking: process.env.NEMOTRON_TYPING_WHILE_THINKING !== 'false',
       reactionsEnabled: process.env.NEMOTRON_REACTIONS_ENABLED !== 'false',
       voiceReplyMode: 'match_voice', // 'off' | 'match_voice' | 'always'
@@ -1507,18 +1508,23 @@ export class NemotronService {
       headers['X-Title'] = 'WhatsApp Multi-Tenant Gateway';
     }
 
+    const payloadBody = {
+      model: targetModel,
+      messages,
+      temperature: config.temperature,
+      max_tokens: config.maxTokens,
+    };
+    if (/nemotron/i.test(targetModel) && String(config?.baseUrl || '').includes('integrate.api.nvidia.com')) {
+      payloadBody.chat_template_kwargs = { enable_thinking: false };
+    }
+
     let response;
     try {
       response = await this.fetchFn(url, {
         method: 'POST',
         headers,
         signal: AbortSignal.timeout(timeoutMs),
-        body: JSON.stringify({
-          model: targetModel,
-          messages,
-          temperature: config.temperature,
-          max_tokens: config.maxTokens,
-        }),
+        body: JSON.stringify(payloadBody),
       });
     } catch (err) {
       if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
@@ -1608,6 +1614,16 @@ export class NemotronService {
 
   async callChatCompletions(config, apiKey, messages, modelOverride = null) {
     const targetModel = modelOverride || config.model;
+    const stickyKey = `${String(config?.baseUrl || '').replace(/\/+$/, '')}::${targetModel}`;
+    const sticky = this.stickyFastFallback?.get(stickyKey);
+    if (sticky && Date.now() < sticky.expiresAt) {
+      try {
+        return await this.executeChatRequest(config, apiKey, messages, sticky.model, Math.min(this.timeoutMs, 15000));
+      } catch {
+        this.stickyFastFallback.delete(stickyKey);
+      }
+    }
+
     try {
       return await this.executeChatRequest(config, apiKey, messages, targetModel, this.timeoutMs);
     } catch (err) {
@@ -1618,11 +1634,16 @@ export class NemotronService {
       const staticFallbacks = this.getFallbackModels(config, targetModel);
       const liveFallbacks = await this.discoverLiveFallbackModels(config, apiKey, targetModel);
       const fallbacks = [...new Set([...liveFallbacks, ...staticFallbacks])].slice(0, 5);
-      const fallbackTimeout = Math.min(this.timeoutMs, 20000);
+      const fallbackTimeout = Math.min(this.timeoutMs, 15000);
       let lastErr = err;
       for (const fallbackModel of fallbacks) {
         try {
-          return await this.executeChatRequest(config, apiKey, messages, fallbackModel, fallbackTimeout);
+          const res = await this.executeChatRequest(config, apiKey, messages, fallbackModel, fallbackTimeout);
+          this.stickyFastFallback?.set(stickyKey, {
+            model: fallbackModel,
+            expiresAt: Date.now() + 10 * 60 * 1000,
+          });
+          return res;
         } catch (fbErr) {
           lastErr = fbErr;
         }
