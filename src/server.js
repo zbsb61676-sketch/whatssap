@@ -15,6 +15,8 @@ if (syncResult.enabled) {
   console.log(`[SessionSync] Restored ${syncResult.restored} state file(s) from DATABASE_URL`);
 }
 
+whatsappService.setQuotaResolver((tenantId) => ownerAuthService.getQuotaForTenant(tenantId));
+
 const app = createApp({
   service: whatsappService,
   authService: ownerAuthService,

@@ -26,12 +26,15 @@ const DEFAULT_AUTH = {
   configured: false,
   authenticated: false,
   source: 'none',
+  signupEnabled: true,
+  user: null,
 };
 
 export function useWhatsAppSocket(tenantId) {
   const [auth, setAuth] = useState(DEFAULT_AUTH);
   const [session, setSession] = useState(DEFAULT_SESSION);
   const [allTenants, setAllTenants] = useState([]);
+  const [tenantsLoaded, setTenantsLoaded] = useState(false);
   const [socketConnected, setSocketConnected] = useState(false);
   const [logs, setLogs] = useState([]);
   const socketRef = useRef(null);
@@ -55,7 +58,7 @@ export function useWhatsAppSocket(tenantId) {
 
   useEffect(() => {
     refreshAuth().catch(() => {
-      setAuth({ loading: false, configured: false, authenticated: false, source: 'none' });
+      setAuth({ loading: false, configured: false, authenticated: false, source: 'none', signupEnabled: true, user: null });
     });
   }, [refreshAuth]);
 
@@ -66,6 +69,7 @@ export function useWhatsAppSocket(tenantId) {
         loading: false,
         configured: json?.code !== 'SETUP_REQUIRED',
         authenticated: false,
+        user: null,
       }));
     }
   }, []);
@@ -76,14 +80,18 @@ export function useWhatsAppSocket(tenantId) {
       const json = await res.json();
       if (res.status === 401) {
         handleUnauthorizedResponse(res, json);
-        return;
+        return [];
       }
       if (res.ok && json.status) {
-        setAllTenants(json.data || []);
+        const list = json.data || [];
+        setAllTenants(list);
+        setTenantsLoaded(true);
+        return list;
       }
     } catch {
       // Ignore transient fleet fetch errors
     }
+    return [];
   }, [handleUnauthorizedResponse]);
 
   const fetchStatus = useCallback(
@@ -98,6 +106,9 @@ export function useWhatsAppSocket(tenantId) {
         handleUnauthorizedResponse(res, json);
         return null;
       }
+      if (res.status === 403) {
+        throw new Error(json.error || 'Workspace access denied');
+      }
       if (!res.ok || !json.status) {
         throw new Error(json.error || 'Failed to fetch WhatsApp status');
       }
@@ -107,6 +118,17 @@ export function useWhatsAppSocket(tenantId) {
     },
     [fetchAllTenants, handleUnauthorizedResponse]
   );
+
+  useEffect(() => {
+    if (!auth.authenticated) {
+      setAllTenants([]);
+      setTenantsLoaded(false);
+      setSession(DEFAULT_SESSION);
+      setLogs([]);
+      return;
+    }
+    fetchAllTenants();
+  }, [auth.authenticated, auth.user?.id, fetchAllTenants]);
 
   useEffect(() => {
     if (!auth.authenticated) {
@@ -140,7 +162,14 @@ export function useWhatsAppSocket(tenantId) {
           ...prev,
           authenticated: false,
           configured: err.message !== 'SETUP_REQUIRED',
+          user: null,
         }));
+      }
+    });
+
+    socket.on('socket:error', (err) => {
+      if (err?.error) {
+        appendLog('socket:error', err.error);
       }
     });
 
@@ -175,7 +204,8 @@ export function useWhatsAppSocket(tenantId) {
       appendLog('whatsapp:code', `Pairing code ready: ${data.pairingCode}`);
     });
 
-    socket.on('whatsapp:authenticated', () => {
+    socket.on('whatsapp:authenticated', (data) => {
+      if (data?.tenantId && data.tenantId !== tenantRef.current) return;
       setSession((prev) => ({
         ...prev,
         status: 'AUTHENTICATING',
@@ -274,7 +304,7 @@ export function useWhatsAppSocket(tenantId) {
   }, [auth.authenticated, appendLog, fetchAllTenants]);
 
   useEffect(() => {
-    if (!auth.authenticated) return;
+    if (!auth.authenticated || !tenantId) return;
     setSession(DEFAULT_SESSION);
     setLogs([]);
     const socket = socketRef.current;
@@ -292,6 +322,26 @@ export function useWhatsAppSocket(tenantId) {
       }
     };
   }, [auth.authenticated, tenantId, fetchStatus, appendLog]);
+
+  const callRootApi = useCallback(
+    async (path, options = {}) => {
+      const res = await fetch(`${API_BASE}${path}`, {
+        method: options.method || 'GET',
+        credentials: 'include',
+        headers: options.body ? { 'Content-Type': 'application/json' } : undefined,
+        body: options.body ? JSON.stringify(options.body) : undefined,
+      });
+      const json = await res.json();
+      if (res.status === 401) {
+        handleUnauthorizedResponse(res, json);
+      }
+      if (!res.ok || !json.status) {
+        throw new Error(json.error || `Request failed (${res.status})`);
+      }
+      return json.data;
+    },
+    [handleUnauthorizedResponse]
+  );
 
   const callApi = useCallback(
     async (endpoint, options = {}) => {
@@ -327,22 +377,53 @@ export function useWhatsAppSocket(tenantId) {
     if (!res.ok || !json.status) {
       throw new Error(json.error || 'Failed to set owner password');
     }
-    setAuth({ loading: false, configured: true, authenticated: true, source: 'file' });
+    setAuth((prev) => ({ ...prev, loading: false, configured: true, authenticated: true, user: json.data.user }));
     return json.data;
   }, []);
 
-  const loginOwner = useCallback(async (password) => {
+  const registerUser = useCallback(async ({ username, password, displayName }) => {
+    const res = await fetch(`${API_BASE}/api/auth/register`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password, displayName }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) {
+      throw new Error(json.error || 'Registration failed');
+    }
+    setAuth((prev) => ({
+      ...prev,
+      loading: false,
+      configured: true,
+      authenticated: true,
+      user: json.data.user,
+    }));
+    return json.data;
+  }, []);
+
+  const loginOwner = useCallback(async (credentials) => {
+    const payload =
+      typeof credentials === 'string'
+        ? { password: credentials }
+        : { username: credentials?.username || '', password: credentials?.password || '' };
     const res = await fetch(`${API_BASE}/api/auth/login`, {
       method: 'POST',
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(payload),
     });
     const json = await res.json();
     if (!res.ok || !json.status) {
       throw new Error(json.error || 'Login failed');
     }
-    setAuth((prev) => ({ ...prev, loading: false, configured: true, authenticated: true }));
+    setAuth((prev) => ({
+      ...prev,
+      loading: false,
+      configured: true,
+      authenticated: true,
+      user: json.data.user,
+    }));
     return json.data;
   }, []);
 
@@ -351,11 +432,70 @@ export function useWhatsAppSocket(tenantId) {
       method: 'POST',
       credentials: 'include',
     });
-    setAuth((prev) => ({ ...prev, authenticated: false }));
+    setAuth((prev) => ({ ...prev, authenticated: false, user: null }));
     setSession(DEFAULT_SESSION);
     setAllTenants([]);
+    setTenantsLoaded(false);
     setLogs([]);
   }, []);
+
+  const createWorkspace = useCallback(
+    async ({ label, tenantId: requestedId }) => {
+      const created = await callRootApi('/api/tenants', {
+        method: 'POST',
+        body: { label, tenantId: requestedId },
+      });
+      await fetchAllTenants();
+      return created;
+    },
+    [callRootApi, fetchAllTenants]
+  );
+
+  const renameWorkspace = useCallback(
+    async (targetTenantId, label) => {
+      const updated = await callRootApi(`/api/tenants/${encodeURIComponent(targetTenantId)}`, {
+        method: 'PATCH',
+        body: { label },
+      });
+      await fetchAllTenants();
+      return updated;
+    },
+    [callRootApi, fetchAllTenants]
+  );
+
+  const deleteWorkspace = useCallback(
+    async (targetTenantId) => {
+      const res = await callRootApi(`/api/tenants/${encodeURIComponent(targetTenantId)}`, {
+        method: 'DELETE',
+      });
+      await fetchAllTenants();
+      return res;
+    },
+    [callRootApi, fetchAllTenants]
+  );
+
+  const fetchAdminUsers = useCallback(() => callRootApi('/api/admin/users'), [callRootApi]);
+
+  const adminCreateUser = useCallback(
+    (payload) => callRootApi('/api/admin/users', { method: 'POST', body: payload }),
+    [callRootApi]
+  );
+
+  const adminUpdateUser = useCallback(
+    (userId, updates) =>
+      callRootApi(`/api/admin/users/${encodeURIComponent(userId)}`, { method: 'PATCH', body: updates }),
+    [callRootApi]
+  );
+
+  const adminDeleteUser = useCallback(
+    (userId) => callRootApi(`/api/admin/users/${encodeURIComponent(userId)}`, { method: 'DELETE' }),
+    [callRootApi]
+  );
+
+  const adminUpdateSettings = useCallback(
+    (updates) => callRootApi('/api/admin/settings', { method: 'PATCH', body: updates }),
+    [callRootApi]
+  );
 
   const connect = useCallback(
     async (force = false) => {
@@ -527,6 +667,7 @@ export function useWhatsAppSocket(tenantId) {
       const data = await callApi('/image-generate', {
         body: { prompt, mode },
       });
+      setSession((prev) => ({ ...prev, pacing: data.pacing ?? prev.pacing }));
       appendLog('POST /image-generate', `Generated ${mode} via ${data.model} in ${data.latencyMs}ms`);
       return data;
     },
@@ -537,11 +678,22 @@ export function useWhatsAppSocket(tenantId) {
     auth,
     session,
     allTenants,
+    tenantsLoaded,
     socketConnected,
     logs,
+    refreshAuth,
     setupOwnerPassword,
+    registerUser,
     loginOwner,
     logoutOwner,
+    createWorkspace,
+    renameWorkspace,
+    deleteWorkspace,
+    fetchAdminUsers,
+    adminCreateUser,
+    adminUpdateUser,
+    adminDeleteUser,
+    adminUpdateSettings,
     connect,
     requestPairingCode,
     sendMessage,

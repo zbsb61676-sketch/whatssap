@@ -279,3 +279,49 @@ test('WhatsAppService automatically reconnects linked sessions after transient n
 
   await service.shutdown();
 });
+
+test('WhatsAppService enforces maxActiveSessions cap, per-user daily caps, and clean deleteTenant', async (t) => {
+  const baseDir = createTempDir();
+  t.after(() => fs.rmSync(baseDir, { recursive: true, force: true }));
+
+  const fake = createFakeBaileys();
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    emitToTenant: () => {},
+    maxActiveSessions: 2,
+    watchdogTimeoutMs: 5000,
+    pacer: new MessagePacer({ minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false, sleepFn: async () => {} }),
+    quotaResolver: (tid) =>
+      tid === 'tenant_capped'
+        ? { suspended: false, dailyMessageCap: 1, dailyImageCap: 1, allowSharedAiKey: true }
+        : { suspended: false, dailyMessageCap: 5, dailyImageCap: 2, allowSharedAiKey: true },
+    ...fake,
+  });
+
+  await service.initializeSession('t_one');
+  fake.sockets[0].ev.emit('connection.update', { connection: 'open' });
+  await service.initializeSession('tenant_capped');
+  fake.sockets[1].ev.emit('connection.update', { connection: 'open' });
+
+  // Third concurrent session exceeds maxActiveSessions=2 -> 503
+  await assert.rejects(
+    () => service.initializeSession('t_three'),
+    (err) => err.statusCode === 503
+  );
+
+  // Per-tenant daily message quota (cap = 1) blocks second message while other tenant remains allowed
+  await service.sendMessage('tenant_capped', { phone: '9876543210', message: 'First' });
+  await assert.rejects(
+    () => service.sendMessage('tenant_capped', { phone: '9876543210', message: 'Second' }),
+    (err) => err.statusCode === 429
+  );
+  await service.sendMessage('t_one', { phone: '9876543210', message: 'Still works' });
+
+  // deleteTenant wipes auth folder + AI config + reminders cleanly
+  service.updateAiConfig('t_one', { personaName: 'Tester' });
+  await service.deleteTenant('t_one');
+  assert.equal(fs.existsSync(path.join(baseDir, '.wa_sessions', 'session_t_one')), false);
+  assert.equal(fs.existsSync(path.join(baseDir, '.wa_sessions', 'ai_configs', 'ai_t_one.json')), false);
+
+  await service.shutdown();
+});

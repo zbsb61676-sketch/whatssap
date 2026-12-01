@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
+import AdminPanel from './AdminPanel.jsx';
 import { useWhatsAppSocket } from './hooks/useWhatsAppSocket.js';
-
-const PRESET_TENANTS = ['tenant-101', 'tenant-102', 'acme-sales'];
 
 const STATUS_META = {
   DISCONNECTED: { label: 'Disconnected', tone: 'neutral', hint: 'No active session. Click Connect to link a WhatsApp account.' },
@@ -27,8 +26,10 @@ function normalizeFallbackPhone(raw) {
 }
 
 export default function App() {
-  const [tenantId, setTenantId] = useState('tenant-101');
-  const [customTenant, setCustomTenant] = useState('');
+  const [tenantId, setTenantId] = useState('');
+  const [newWorkspaceLabel, setNewWorkspaceLabel] = useState('');
+  const [renameWorkspaceInput, setRenameWorkspaceInput] = useState('');
+  const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [linkMethod, setLinkMethod] = useState('qr');
   const [pairingPhone, setPairingPhone] = useState('');
 
@@ -103,6 +104,9 @@ export default function App() {
   const [selectedThread, setSelectedThread] = useState(null);
   const [loadingThread, setLoadingThread] = useState(false);
 
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
+  const [authUsername, setAuthUsername] = useState('');
+  const [authDisplayName, setAuthDisplayName] = useState('');
   const [authPassword, setAuthPassword] = useState('');
   const [authConfirmPassword, setAuthConfirmPassword] = useState('');
   const [authError, setAuthError] = useState(null);
@@ -114,11 +118,21 @@ export default function App() {
     auth,
     session,
     allTenants,
+    tenantsLoaded,
     socketConnected,
     logs,
     setupOwnerPassword,
+    registerUser,
     loginOwner,
     logoutOwner,
+    createWorkspace,
+    renameWorkspace,
+    deleteWorkspace,
+    fetchAdminUsers,
+    adminCreateUser,
+    adminUpdateUser,
+    adminDeleteUser,
+    adminUpdateSettings,
     connect,
     requestPairingCode,
     sendMessage,
@@ -207,20 +221,36 @@ export default function App() {
     };
   }, [auth.authenticated, selectedChatJid, session.contacts, fetchChatHistory]);
 
+  useEffect(() => {
+    if (!auth.authenticated || !tenantsLoaded) return;
+    if (allTenants.length > 0) {
+      const stillValid = allTenants.some((t) => t.tenantId === tenantId);
+      if (!tenantId || !stillValid) {
+        setTenantId(allTenants[0].tenantId);
+      }
+    } else if (!tenantId && auth.user?.role === 'admin') {
+      setTenantId('tenant-101');
+    }
+  }, [auth.authenticated, auth.user?.role, tenantsLoaded, allTenants, tenantId]);
+
+  useEffect(() => {
+    const active = allTenants.find((t) => t.tenantId === tenantId);
+    setRenameWorkspaceInput(active?.label || tenantId || '');
+  }, [allTenants, tenantId]);
+
   const meta = STATUS_META[session.status] || STATUS_META.DISCONNECTED;
   const isConnected = session.status === 'CONNECTED';
 
-  const tenantPillMap = new Map();
-  for (const id of PRESET_TENANTS) {
-    tenantPillMap.set(id, { tenantId: id, status: 'DISCONNECTED', aiEnabled: false });
-  }
-  for (const item of allTenants) {
-    tenantPillMap.set(item.tenantId, item);
-  }
-  if (!tenantPillMap.has(tenantId)) {
-    tenantPillMap.set(tenantId, { tenantId, status: session.status, aiEnabled: Boolean(session.ai?.enabled) });
-  }
-  const tenantFleet = Array.from(tenantPillMap.values());
+  const isAdmin = auth.user?.role === 'admin';
+  const myWorkspaces = isAdmin
+    ? allTenants.filter((t) => !t.ownerId || t.ownerId === 'owner' || t.tenantId === tenantId)
+    : allTenants;
+  const tenantFleet =
+    myWorkspaces.length > 0
+      ? myWorkspaces
+      : tenantId
+      ? [{ tenantId, label: tenantId, status: session.status, aiEnabled: Boolean(session.ai?.enabled) }]
+      : [];
 
   const runAction = async (name, fn) => {
     setBusyAction(name);
@@ -239,7 +269,39 @@ export default function App() {
     if (!cleaned) return;
     setFeedback(null);
     setAiTestResult(null);
+    setSelectedChatJid('');
     setTenantId(cleaned);
+  };
+
+  const handleCreateWorkspace = async (e) => {
+    e.preventDefault();
+    await runAction('create-ws', async () => {
+      const created = await createWorkspace({ label: newWorkspaceLabel.trim() || 'WhatsApp Business' });
+      setNewWorkspaceLabel('');
+      setTenantId(created.tenantId);
+      setFeedback({ type: 'success', text: `Created isolated workspace "${created.label}".` });
+    });
+  };
+
+  const handleRenameWorkspace = async (e) => {
+    e.preventDefault();
+    if (!tenantId) return;
+    await runAction('rename-ws', async () => {
+      const updated = await renameWorkspace(tenantId, renameWorkspaceInput);
+      setFeedback({ type: 'success', text: `Renamed workspace to "${updated.label}".` });
+    });
+  };
+
+  const handleDeleteWorkspace = async () => {
+    if (!tenantId) return;
+    if (!window.confirm(`Permanently delete workspace "${renameWorkspaceInput || tenantId}" and wipe all its chats & WhatsApp login?`)) {
+      return;
+    }
+    await runAction('delete-ws', async () => {
+      await deleteWorkspace(tenantId);
+      setTenantId('');
+      setFeedback({ type: 'success', text: 'Workspace deleted cleanly.' });
+    });
   };
 
   const handleAddAttachment = () => {
@@ -391,8 +453,23 @@ export default function App() {
           throw new Error('Passwords do not match.');
         }
         await setupOwnerPassword(authPassword);
+      } else if (authMode === 'register') {
+        if (authPassword.length < 6) {
+          throw new Error('Password must be at least 6 characters.');
+        }
+        if (authPassword !== authConfirmPassword) {
+          throw new Error('Passwords do not match.');
+        }
+        const reg = await registerUser({
+          username: authUsername,
+          displayName: authDisplayName,
+          password: authPassword,
+        });
+        if (reg?.defaultTenantId) {
+          setTenantId(reg.defaultTenantId);
+        }
       } else {
-        await loginOwner(authPassword);
+        await loginOwner({ username: authUsername, password: authPassword });
       }
       setAuthPassword('');
       setAuthConfirmPassword('');
@@ -417,33 +494,92 @@ export default function App() {
   }
 
   if (!auth.authenticated) {
+    const canRegister = auth.configured && auth.signupEnabled !== false;
     return (
       <div className="auth-shell">
         <div className="card auth-card">
-          <span className="eyebrow">Private Owner Access Only</span>
+          <span className="eyebrow">Private Multi-User WhatsApp Gateway</span>
           <h1>WhatsApp &amp; Nemotron Gateway</h1>
           <p className="status-hint">
             {!auth.configured
-              ? 'First-time setup: create your owner password so nobody else can view sessions, scan QRs, or send messages.'
-              : 'This gateway is locked. Enter your owner password to unlock the dashboard.'}
+              ? 'First-time setup: create the administrator password to secure this gateway.'
+              : authMode === 'register'
+              ? 'Create your private account. Your WhatsApp devices, chats, and API keys remain isolated from other users.'
+              : 'Sign in to manage your private WhatsApp workspaces and AI assistant.'}
           </p>
+
+          {canRegister && (
+            <div className="auth-tabs">
+              <button
+                type="button"
+                className={`chip ${authMode === 'login' ? 'chip-active' : ''}`}
+                onClick={() => {
+                  setAuthMode('login');
+                  setAuthError(null);
+                }}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                className={`chip ${authMode === 'register' ? 'chip-active' : ''}`}
+                onClick={() => {
+                  setAuthMode('register');
+                  setAuthError(null);
+                }}
+              >
+                Create Account
+              </button>
+            </div>
+          )}
 
           {authError && <div className="alert alert-error">{authError}</div>}
 
           <form className="send-form" onSubmit={handleAuthSubmit}>
-            <label className="label">Owner Password</label>
+            {auth.configured && authMode === 'register' && (
+              <>
+                <label className="label">Display Name</label>
+                <input
+                  type="text"
+                  value={authDisplayName}
+                  onChange={(e) => setAuthDisplayName(e.target.value)}
+                  placeholder="Your name or business"
+                />
+              </>
+            )}
+
+            {auth.configured && (
+              <>
+                <label className="label">
+                  Username{' '}
+                  {authMode === 'login' && (
+                    <span className="muted">(or "admin" for gateway owner)</span>
+                  )}
+                </label>
+                <input
+                  type="text"
+                  value={authUsername}
+                  onChange={(e) => setAuthUsername(e.target.value)}
+                  placeholder={authMode === 'register' ? '3-24 chars: e.g. rohit_biz' : 'admin or username'}
+                  required={authMode === 'register'}
+                  autoFocus
+                />
+              </>
+            )}
+
+            <label className="label">{!auth.configured ? 'Admin Password' : 'Password'}</label>
             <input
               type="password"
               value={authPassword}
               onChange={(e) => setAuthPassword(e.target.value)}
               placeholder="Minimum 6 characters"
               required
-              autoFocus
+              autoFocus={!auth.configured}
             />
 
-            {!auth.configured && (
+            {(!auth.configured || authMode === 'register') && (
               <>
-                <label className="label">Confirm Owner Password</label>
+                <label className="label">Confirm Password</label>
                 <input
                   type="password"
                   value={authConfirmPassword}
@@ -458,8 +594,10 @@ export default function App() {
               {busyAction === 'auth'
                 ? 'Please wait...'
                 : !auth.configured
-                ? 'Set Password & Lock Gateway'
-                : 'Unlock Gateway'}
+                ? 'Set Admin Password & Lock Gateway'
+                : authMode === 'register'
+                ? 'Create Private Account'
+                : 'Sign In'}
             </button>
           </form>
         </div>
@@ -471,24 +609,69 @@ export default function App() {
     <div className="page">
       <header className="topbar">
         <div>
-          <span className="eyebrow">Node.js · Baileys v7 · Socket.IO · Nemotron 3 Ultra</span>
+          <span className="eyebrow">Node.js · Baileys v7 · Multi-User SaaS Gateway</span>
           <h1>WhatsApp Multi-Tenant Gateway</h1>
         </div>
         <div className="topbar-right">
+          <div className="pill">
+            <span>
+              <strong>{auth.user?.displayName || auth.user?.username || 'User'}</strong>{' '}
+              <span className="muted">(@{auth.user?.username || 'admin'})</span>
+            </span>
+          </div>
+          {session.pacing && (
+            <div className="pill">
+              Msgs {session.pacing.dailySent}/{session.pacing.dailyCap} · Imgs {session.pacing.dailyImages ?? 0}/{session.pacing.dailyImageCap ?? 20}
+            </div>
+          )}
           <div className={`pill ${socketConnected ? 'pill-live' : 'pill-offline'}`}>
             <span className="dot" />
-            Socket.IO: {socketConnected ? `Room tenant:${tenantId}` : 'Reconnecting...'}
+            {socketConnected ? `Live: ${tenantId || '...'}` : 'Reconnecting...'}
           </div>
-          <button type="button" className="btn btn-secondary" onClick={logoutOwner}>
-            Lock / Log Out
+          {isAdmin && (
+            <button
+              type="button"
+              className={`btn ${showAdminPanel ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setShowAdminPanel((prev) => !prev)}
+            >
+              {showAdminPanel ? 'Hide Admin Panel' : 'Admin Users'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              setShowAdminPanel(false);
+              setTenantId('');
+              logoutOwner();
+            }}
+          >
+            Log Out
           </button>
         </div>
       </header>
 
-      {/* Multi-Tenant Fleet Switcher */}
+      {isAdmin && showAdminPanel && (
+        <AdminPanel
+          fetchAdminUsers={fetchAdminUsers}
+          adminCreateUser={adminCreateUser}
+          adminUpdateUser={adminUpdateUser}
+          adminDeleteUser={adminDeleteUser}
+          adminUpdateSettings={adminUpdateSettings}
+          onSelectTenant={(tid) => {
+            handleSwitchTenant(tid);
+            setShowAdminPanel(false);
+          }}
+          onClose={() => setShowAdminPanel(false)}
+        />
+      )}
+
+      {/* Private User Workspace Switcher */}
       <section className="card tenant-bar">
         <div className="tenant-bar-left">
-          <label className="label">Tenants</label>
+          <label className="label">
+            Your Private Workspaces ({tenantFleet.length}/{auth.user?.maxTenants ?? 3})
+          </label>
           <div className="tenant-chips">
             {tenantFleet.map((t) => (
               <button
@@ -498,34 +681,60 @@ export default function App() {
                 onClick={() => handleSwitchTenant(t.tenantId)}
               >
                 <span className={`fleet-dot ${t.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
-                {t.tenantId}
-                {t.phoneNumber ? ` (+${t.phoneNumber})` : ''}
+                {t.label && t.label !== t.tenantId ? `${t.label} (${t.tenantId})` : t.tenantId}
+                {t.phoneNumber ? ` · +${t.phoneNumber}` : ''}
                 {t.aiEnabled ? ' · AI' : ''}
               </button>
             ))}
           </div>
         </div>
-        <form
-          className="tenant-custom"
-          onSubmit={(e) => {
-            e.preventDefault();
-            handleSwitchTenant(customTenant);
-            setCustomTenant('');
-          }}
-        >
-          <input
-            type="text"
-            placeholder="Add / switch tenant (e.g. client_42)"
-            value={customTenant}
-            onChange={(e) => setCustomTenant(e.target.value)}
-          />
-          <button type="submit" className="btn btn-secondary">
-            Switch
-          </button>
-          <button type="button" className="btn btn-secondary" onClick={refreshTenants}>
-            Sync
-          </button>
-        </form>
+
+        <div className="workspace-actions">
+          <form className="tenant-custom" onSubmit={handleCreateWorkspace}>
+            <input
+              type="text"
+              placeholder="New workspace name (e.g. Support)"
+              value={newWorkspaceLabel}
+              onChange={(e) => setNewWorkspaceLabel(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={
+                busyAction === 'create-ws' ||
+                (!isAdmin && tenantFleet.length >= (auth.user?.maxTenants ?? 3))
+              }
+            >
+              + New
+            </button>
+          </form>
+
+          {tenantId && (
+            <form className="tenant-custom" onSubmit={handleRenameWorkspace}>
+              <input
+                type="text"
+                placeholder="Rename active workspace"
+                value={renameWorkspaceInput}
+                onChange={(e) => setRenameWorkspaceInput(e.target.value)}
+              />
+              <button type="submit" className="btn btn-secondary btn-sm" disabled={busyAction === 'rename-ws'}>
+                Rename
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                disabled={busyAction === 'delete-ws' || (!isAdmin && tenantFleet.length <= 1)}
+                title={!isAdmin && tenantFleet.length <= 1 ? 'Create another workspace before deleting your last one' : 'Delete workspace'}
+                onClick={handleDeleteWorkspace}
+              >
+                Delete
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={refreshTenants}>
+                Sync
+              </button>
+            </form>
+          )}
+        </div>
       </section>
 
       {feedback && (
@@ -1017,15 +1226,19 @@ export default function App() {
             <div>
               <label className="label">
                 API Key{' '}
-                {session.ai?.hasApiKey && (
-                  <span className="muted">(Saved: {session.ai.apiKeyMasked})</span>
-                )}
+                {session.ai?.hasApiKey ? (
+                  <span className="muted">
+                    ({session.ai.apiKeySource === 'env' ? 'Using Shared Host Key' : `Personal: ${session.ai.apiKeyMasked}`})
+                  </span>
+                ) : session.ai?.allowSharedAiKey === false ? (
+                  <span className="muted">(Personal Key Required)</span>
+                ) : null}
               </label>
               <input
                 type="password"
                 value={aiApiKey}
                 onChange={(e) => setAiApiKey(e.target.value)}
-                placeholder={session.ai?.hasApiKey ? 'Leave blank to keep saved key' : 'nvapi-... or sk-or-...'}
+                placeholder={session.ai?.hasApiKey ? 'Leave blank to keep active key (or override)' : 'nvapi-... or sk-or-...'}
               />
             </div>
 

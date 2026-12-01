@@ -238,12 +238,17 @@ export class NemotronService {
     this.onStateMutated =
       options.onStateMutated ??
       (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
+    this.quotaResolver = options.quotaResolver ?? null;
 
     this.configs = new Map();
     this.histories = new Map(); // tenantId -> Map<senderJid, { messages, pushName, updatedAt }>
     this.pausedContacts = new Map(); // tenantId -> Map<canonicalJid, { jid, label, reason, pausedAt, resumeAt }>
     this.stats = new Map(); // tenantId -> analytics counters
     this.catchupDigests = new Map(); // tenantId -> Array<{ jid, pushName, snippet, urgent, isVip, timestamp }>
+  }
+
+  setQuotaResolver(fn) {
+    this.quotaResolver = typeof fn === 'function' ? fn : null;
   }
 
   getScopedFilePath(subdir, prefix, tenantId) {
@@ -347,18 +352,31 @@ export class NemotronService {
     return base;
   }
 
-  resolveApiKey(config) {
-    const tenantKey = String(config.apiKey ?? '').trim();
+  resolveApiKey(config, options = {}) {
+    const tenantKey = String(config?.apiKey ?? '').trim();
     if (tenantKey) return { apiKey: tenantKey, source: 'tenant' };
+    if (options.allowSharedAiKey === false) {
+      return { apiKey: '', source: 'none' };
+    }
     const envKey = getEnvApiKey();
     if (envKey) return { apiKey: envKey, source: 'env' };
     return { apiKey: '', source: 'none' };
   }
 
+  resolveTenantApiKey(tenantId, config) {
+    const quota = this.quotaResolver ? this.quotaResolver(sanitizeTenantId(tenantId)) : null;
+    const allowSharedAiKey = quota?.allowSharedAiKey !== false;
+    return {
+      ...this.resolveApiKey(config, { allowSharedAiKey }),
+      allowSharedAiKey,
+      suspended: Boolean(quota?.suspended),
+    };
+  }
+
   getPublicConfig(tenantId) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const config = this.getConfig(cleanTenantId);
-    const { apiKey, source } = this.resolveApiKey(config);
+    const { apiKey, source, allowSharedAiKey } = this.resolveTenantApiKey(cleanTenantId, config);
 
     return {
       tenantId: cleanTenantId,
@@ -416,8 +434,9 @@ export class NemotronService {
       skipQuietHours: Boolean(config.skipQuietHours),
       blockGroups: true,
       hasApiKey: Boolean(apiKey),
-      apiKeyMasked: maskApiKey(apiKey),
+      apiKeyMasked: source === 'env' ? 'Shared Server Key' : maskApiKey(apiKey),
       apiKeySource: source,
+      allowSharedAiKey,
     };
   }
 
@@ -810,6 +829,29 @@ export class NemotronService {
       'utf8'
     );
     this.onStateMutated?.();
+  }
+
+  deleteTenant(tenantId) {
+    const { filePath: cfgPath, cleanTenantId } = this.getConfigFilePath(tenantId);
+    const { filePath: histPath } = this.getHistoryFilePath(cleanTenantId);
+
+    this.configs.delete(cleanTenantId);
+    this.histories.delete(cleanTenantId);
+    this.pausedContacts.delete(cleanTenantId);
+    this.stats.delete(cleanTenantId);
+    this.catchupDigests.delete(cleanTenantId);
+
+    let removedFile = false;
+    for (const target of [cfgPath, histPath]) {
+      if (fs.existsSync(target)) {
+        fs.rmSync(target, { force: true });
+        removedFile = true;
+      }
+    }
+    if (removedFile) {
+      this.onStateMutated?.();
+    }
+    return { deleted: true, tenantId: cleanTenantId };
   }
 
   setBusyMode(tenantId, { enabled, profile, message } = {}) {
@@ -1258,10 +1300,19 @@ export class NemotronService {
   async generateReply(tenantId, senderJid, userText, meta = {}) {
     const { cleanTenantId, historyMap, statsObj } = this.ensureTenantStorageLoaded(tenantId);
     const config = this.getConfig(cleanTenantId);
-    const { apiKey } = this.resolveApiKey(config);
+    const { apiKey, suspended, allowSharedAiKey } = this.resolveTenantApiKey(cleanTenantId, config);
+
+    if (suspended) {
+      throw new ValidationError('Account is currently suspended by the administrator.', 403);
+    }
 
     if (!apiKey) {
-      throw new ValidationError('Nemotron 3 Ultra API key is not configured for this tenant', 400);
+      throw new ValidationError(
+        allowSharedAiKey
+          ? 'Nemotron 3 Ultra API key is not configured for this tenant'
+          : 'This account requires your own NVIDIA NIM / OpenRouter API key in AI Settings.',
+        400
+      );
     }
 
     const canonicalSender = stripDeviceFromJid(senderJid);
@@ -1556,10 +1607,15 @@ export class NemotronService {
   async testConnection(tenantId, prompt = 'Reply in one short sentence: Nemotron 3 Ultra is connected.') {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const config = this.getConfig(cleanTenantId);
-    const { apiKey } = this.resolveApiKey(config);
+    const { apiKey, allowSharedAiKey } = this.resolveTenantApiKey(cleanTenantId, config);
 
     if (!apiKey) {
-      throw new ValidationError('Please save or enter an NVIDIA NIM / OpenRouter API key first.', 400);
+      throw new ValidationError(
+        allowSharedAiKey
+          ? 'Please save or enter an NVIDIA NIM / OpenRouter API key first.'
+          : 'Shared host key is disabled for your account — please enter your own API key first.',
+        400
+      );
     }
 
     const started = Date.now();

@@ -234,6 +234,16 @@ export class ReminderService {
     return { id: reminderId, cancelled: true };
   }
 
+  deleteTenant(tenantId) {
+    const { filePath, cleanTenantId } = this.getFilePath(tenantId);
+    this.remindersByTenant.delete(cleanTenantId);
+    if (fs.existsSync(filePath)) {
+      fs.rmSync(filePath, { force: true });
+      this.onStateMutated?.();
+    }
+    return { deleted: true, tenantId: cleanTenantId };
+  }
+
   async processDueReminders(nowMs = Date.now()) {
     this.loadAllFromDisk();
     if (!this.onDueHandler) return [];

@@ -6,7 +6,7 @@ let io = null;
 
 /**
  * Initialize Socket.IO server and bind per-tenant room handlers.
- * Each tenant joins a private room (`tenant:<tenantId>`) so events stay isolated.
+ * Each tenant joins a private room (`tenant:<tenantId>`) authorized per user account.
  */
 export const initSocket = (httpServer, corsOrigin = true, options = {}) => {
   const authService = options.authService ?? null;
@@ -25,9 +25,11 @@ export const initSocket = (httpServer, corsOrigin = true, options = {}) => {
       }
       const token =
         socket.handshake.auth?.token || extractAuthTokenFromHeaders(socket.handshake.headers);
-      if (!authService.verifyToken(token)) {
+      const user = authService.verifyTokenData(token);
+      if (!user) {
         return next(new Error('UNAUTHORIZED'));
       }
+      socket.data.user = user;
       return next();
     });
   }
@@ -36,6 +38,14 @@ export const initSocket = (httpServer, corsOrigin = true, options = {}) => {
     socket.on('join:tenant', (tenantId) => {
       try {
         const cleanTenantId = sanitizeTenantId(tenantId);
+        if (authService && !authService.canAccessTenant(socket.data.user, cleanTenantId)) {
+          socket.emit('socket:error', {
+            code: 'FORBIDDEN_TENANT',
+            tenantId: cleanTenantId,
+            error: 'Access denied to workspace',
+          });
+          return;
+        }
         socket.join(`tenant:${cleanTenantId}`);
       } catch {
         // Ignore invalid tenant IDs on socket join

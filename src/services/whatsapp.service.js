@@ -96,6 +96,10 @@ export class WhatsAppService {
     this.reconnectDelayMs = options.reconnectDelayMs ?? RECONNECT_DELAY_MS;
     this.versionTimeoutMs = options.versionTimeoutMs ?? VERSION_FETCH_TIMEOUT_MS;
     this.presenceRefreshMs = options.presenceRefreshMs ?? Number(process.env.WA_PRESENCE_REFRESH_MS ?? 5000);
+    this.maxActiveSessions = options.maxActiveSessions ?? Number(process.env.WA_MAX_ACTIVE_SESSIONS ?? 50);
+    this.reconnectConcurrency = options.reconnectConcurrency ?? Number(process.env.WA_RECONNECT_CONCURRENCY ?? 3);
+    this.reconnectStaggerMs = options.reconnectStaggerMs ?? Number(process.env.WA_RECONNECT_STAGGER_MS ?? 200);
+    this.quotaResolver = options.quotaResolver ?? null;
     this.pacer = options.pacer ?? new MessagePacer(options.pacerOptions);
     this.nemotron =
       options.nemotron ??
@@ -103,8 +107,12 @@ export class WhatsAppService {
         ? new NemotronService({
             sessionsBaseDir: this.sessionsBaseDir,
             sessionsDirName: this.sessionsDirName,
+            quotaResolver: this.quotaResolver,
           })
         : nemotronService);
+    if (this.quotaResolver && typeof this.nemotron.setQuotaResolver === 'function') {
+      this.nemotron.setQuotaResolver(this.quotaResolver);
+    }
     this.processedMessageIds = new Set();
     this.botSentMessageIds = new Set();
     this.inflightBotTargets = new Map();
@@ -145,6 +153,72 @@ export class WhatsAppService {
     };
   }
 
+  setQuotaResolver(fn) {
+    this.quotaResolver = typeof fn === 'function' ? fn : null;
+    if (typeof this.nemotron?.setQuotaResolver === 'function') {
+      this.nemotron.setQuotaResolver(this.quotaResolver);
+    }
+  }
+
+  getQuota(tenantId) {
+    if (!this.quotaResolver) return null;
+    try {
+      return this.quotaResolver(sanitizeTenantId(tenantId)) || null;
+    } catch {
+      return null;
+    }
+  }
+
+  assertNotSuspended(tenantId) {
+    const quota = this.getQuota(tenantId);
+    if (quota?.suspended) {
+      throw new ValidationError('This workspace is suspended by the administrator.', 403);
+    }
+    return quota;
+  }
+
+  cleanupTenantRuntime(cleanTenantId) {
+    const prefix = `${cleanTenantId}:`;
+    for (const key of Array.from(this.floodTracker.keys())) {
+      if (key.startsWith(prefix)) this.floodTracker.delete(key);
+    }
+    for (const key of Array.from(this.inflightBotTargets.keys())) {
+      if (key.startsWith(prefix)) this.inflightBotTargets.delete(key);
+    }
+    for (const key of Array.from(this.subscribedPresenceJids)) {
+      if (key.startsWith(prefix)) this.subscribedPresenceJids.delete(key);
+    }
+    for (const [batchKey, batch] of Array.from(this.incomingBatches.entries())) {
+      if (batchKey.startsWith(prefix)) {
+        clearTimeout(batch.timer);
+        this.incomingBatches.delete(batchKey);
+        batch.thinking?.stop?.(false);
+        for (const waiter of batch.waiters || []) {
+          waiter({ skipped: true, reason: 'tenant_removed', remoteJid: batch.primaryRemoteJid });
+        }
+      }
+    }
+    for (const ctrl of Array.from(this.presenceControllers)) {
+      if (ctrl.tenantId === cleanTenantId) {
+        ctrl.stop(false);
+      }
+    }
+  }
+
+  async deleteTenant(tenantId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    await this.disconnect(cleanTenantId, true);
+    this.cleanupTenantRuntime(cleanTenantId);
+    this.nemotron.deleteTenant(cleanTenantId);
+    this.reminders.deleteTenant(cleanTenantId);
+    this.pacer.clearTenant(cleanTenantId);
+    this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
+      tenantId: cleanTenantId,
+      timestamp: this.formatTimestamp(),
+    });
+    return { deleted: true, tenantId: cleanTenantId };
+  }
+
   trackBotSentId(messageId) {
     if (!messageId) return;
     this.botSentMessageIds.add(messageId);
@@ -162,6 +236,7 @@ export class WhatsAppService {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const session = this.sessions.get(cleanTenantId);
     const dashboard = this.nemotron.getChatDashboard(cleanTenantId);
+    const quota = this.getQuota(cleanTenantId);
 
     return {
       tenantId: cleanTenantId,
@@ -172,7 +247,7 @@ export class WhatsAppService {
       name: session?.name ?? null,
       error: session?.error ?? null,
       updatedAt: session?.updatedAt ?? null,
-      pacing: this.pacer.getTenantStats(cleanTenantId),
+      pacing: this.pacer.getTenantStats(cleanTenantId, quota || {}),
       ai: this.nemotron.getPublicConfig(cleanTenantId),
       contacts: dashboard.contacts,
       stats: dashboard.stats,
@@ -330,11 +405,15 @@ export class WhatsAppService {
     };
   }
 
-  async generateImagePreview(tenantId, { prompt, mode = 'imagine' } = {}) {
-    const cleanTenantId = sanitizeTenantId(tenantId);
+  /**
+   * Reserve daily image quota, resolve tenant/shared API key policy, and generate a WhatsApp-safe image.
+   */
+  async generateQuotaCheckedImage(cleanTenantId, prompt, mode = 'imagine', existingAiPublic = null) {
+    const quota = this.assertNotSuspended(cleanTenantId);
     const rawConfig = this.nemotron.getConfig(cleanTenantId);
-    const { apiKey } = this.nemotron.resolveApiKey(rawConfig);
-    const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
+    const { apiKey } = this.nemotron.resolveTenantApiKey(cleanTenantId, rawConfig);
+    const aiPublic = existingAiPublic || this.nemotron.getPublicConfig(cleanTenantId);
+    this.pacer.reserveImageQuota(cleanTenantId, quota?.dailyImageCap);
 
     const generated = await this.imageService.generateImage(prompt, {
       mode,
@@ -345,6 +424,13 @@ export class WhatsAppService {
       endpoint: aiPublic.imageGenEndpoint,
     });
 
+    return { generated, quota };
+  }
+
+  async generateImagePreview(tenantId, { prompt, mode = 'imagine' } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const { generated, quota } = await this.generateQuotaCheckedImage(cleanTenantId, prompt, mode);
+
     return {
       imageBase64: generated.buffer.toString('base64'),
       mimetype: generated.mimetype,
@@ -352,6 +438,7 @@ export class WhatsAppService {
       prompt: generated.prompt,
       mode: generated.mode,
       latencyMs: generated.latencyMs,
+      pacing: this.pacer.getTenantStats(cleanTenantId, quota || {}),
     };
   }
 
@@ -407,7 +494,8 @@ export class WhatsAppService {
         const cleanId = sanitizeTenantId(rawId);
         const session = this.sessions.get(cleanId);
         const ai = this.nemotron.getPublicConfig(cleanId);
-        const pacing = this.pacer.getTenantStats(cleanId);
+        const quota = this.getQuota(cleanId);
+        const pacing = this.pacer.getTenantStats(cleanId, quota || {});
         list.push({
           tenantId: cleanId,
           status: session?.status ?? SESSION_STATUS.DISCONNECTED,
@@ -417,6 +505,8 @@ export class WhatsAppService {
           hasApiKey: ai.hasApiKey,
           dailySent: pacing.dailySent,
           dailyCap: pacing.dailyCap,
+          dailyImages: pacing.dailyImages,
+          dailyImageCap: pacing.dailyImageCap,
         });
       } catch {
         // Ignore invalid folders
@@ -516,10 +606,26 @@ export class WhatsAppService {
     const keepAuthenticating = options.keepAuthenticating === true;
     const isReconnect = options.isReconnect === true;
 
-    // 1. Clean tenant ID and find its folder
+    // 1. Clean tenant ID and verify account quota & capacity
     const cleanTenantId = sanitizeTenantId(tenantId);
+    this.assertNotSuspended(cleanTenantId);
     const sessionPath = getSessionPath(cleanTenantId, this.sessionsBaseDir, this.sessionsDirName);
     const existing = this.sessions.get(cleanTenantId);
+
+    if (!existing && this.maxActiveSessions > 0) {
+      let activeCount = 0;
+      for (const s of this.sessions.values()) {
+        if (s.status !== SESSION_STATUS.DISCONNECTED && s.status !== SESSION_STATUS.FAILED) {
+          activeCount += 1;
+        }
+      }
+      if (activeCount >= this.maxActiveSessions) {
+        throw new ValidationError(
+          `Gateway concurrent session capacity reached (${activeCount}/${this.maxActiveSessions}). Please try again later.`,
+          503
+        );
+      }
+    }
 
     // 2. If already connected or QR/code/startup already active (when not forcing new or reconnecting), avoid duplicate work
     if (existing) {
@@ -901,6 +1007,7 @@ export class WhatsAppService {
    */
   async sendMessage(tenantId, { phone, message = '', attachments = [], skipQuietHours = false } = {}) {
     const cleanTenantId = sanitizeTenantId(tenantId);
+    const quota = this.assertNotSuspended(cleanTenantId);
     const session = this.sessions.get(cleanTenantId);
 
     if (!session || session.status !== SESSION_STATUS.CONNECTED || !session.sock) {
@@ -974,10 +1081,10 @@ export class WhatsAppService {
           textSent,
           attachmentsSent,
           sentAt: this.formatTimestamp(),
-          pacing: this.pacer.getTenantStats(cleanTenantId),
+          pacing: this.pacer.getTenantStats(cleanTenantId, quota || {}),
         };
       },
-      { skipQuietHours }
+      { skipQuietHours, dailyCap: quota?.dailyMessageCap }
     ).then((res) => {
       this.onStateMutated?.();
       return res;
@@ -1127,6 +1234,11 @@ export class WhatsAppService {
       timestamp: this.formatTimestamp(),
     });
 
+    const quota = this.getQuota(cleanTenantId);
+    if (quota?.suspended) {
+      return { skipped: true, reason: 'account_suspended', remoteJid };
+    }
+
     const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
     const slashCmd = aiPublic.slashCommandsEnabled ? parseSlashCommand(incomingText) : null;
     const ownerOnlyCommands = new Set(['busy', 'back', 'catchup', 'remind', 'reminders']);
@@ -1144,7 +1256,7 @@ export class WhatsAppService {
       return { skipped: true, reason: 'missing_api_key', remoteJid };
     }
 
-    // Anti-spam Flood Shield check for non-self-chat DMs
+    // Anti-spam Flood Shield check for non-self-chat DMs (with expired-entry pruning for multi-user scaling)
     if (!isSelfChat && aiPublic.floodShieldEnabled) {
       const canonicalFlood = stripDeviceFromJid(remoteJid);
       const floodKey = `${cleanTenantId}:${canonicalFlood}`;
@@ -1152,6 +1264,14 @@ export class WhatsAppService {
       const windowMs = Math.max(5000, Number(aiPublic.floodWindowSeconds ?? 30) * 1000);
       const maxMsgs = Math.max(2, Number(aiPublic.floodMaxMessages ?? 8));
       const cooldownMs = Math.max(60000, Number(aiPublic.floodCooldownMinutes ?? 5) * 60 * 1000);
+
+      if (this.floodTracker.size > 1000) {
+        for (const [k, v] of this.floodTracker.entries()) {
+          if (nowMs >= v.mutedUntil && (!v.timestamps.length || nowMs - v.timestamps.at(-1) > 300000)) {
+            this.floodTracker.delete(k);
+          }
+        }
+      }
 
       let entry = this.floodTracker.get(floodKey);
       if (!entry) {
@@ -1388,6 +1508,7 @@ export class WhatsAppService {
 
   async dispatchWhatsAppReply(cleanTenantId, { safeJid, altJid = null, targetKey, reactionEmoji, voiceAudio, imagePayload, replyText, skipQuietHours }) {
     const canonical = stripDeviceFromJid(safeJid);
+    const quota = this.assertNotSuspended(cleanTenantId);
     await this.pacer.scheduleSend(
       cleanTenantId,
       async () => {
@@ -1433,7 +1554,7 @@ export class WhatsAppService {
           this.inflightBotTargets.delete(`${cleanTenantId}:${canonical}`);
         }
       },
-      { skipQuietHours }
+      { skipQuietHours, dailyCap: quota?.dailyMessageCap }
     );
   }
 
@@ -1476,6 +1597,10 @@ export class WhatsAppService {
         const subKey = `${cleanTenantId}:${stripDeviceFromJid(target)}`;
         if (!this.subscribedPresenceJids.has(subKey) && typeof initialSock.presenceSubscribe === 'function') {
           this.subscribedPresenceJids.add(subKey);
+          if (this.subscribedPresenceJids.size > 2000) {
+            const oldestSub = this.subscribedPresenceJids.values().next().value;
+            this.subscribedPresenceJids.delete(oldestSub);
+          }
           Promise.resolve(initialSock.presenceSubscribe(target))
             .then(() => {
               if (!stopped) initialSock.sendPresenceUpdate?.(currentMode, target)?.catch?.(() => {});
@@ -1552,16 +1677,12 @@ export class WhatsAppService {
     let delivered = false;
 
     try {
-      const rawConfig = this.nemotron.getConfig(cleanTenantId);
-      const { apiKey } = this.nemotron.resolveApiKey(rawConfig);
-      const generated = await this.imageService.generateImage(prompt, {
-        mode: slashCmd.name,
-        apiKey,
-        provider: aiPublic.provider,
-        baseUrl: aiPublic.baseUrl,
-        model: aiPublic.imageGenModel,
-        endpoint: aiPublic.imageGenEndpoint,
-      });
+      const { generated, quota } = await this.generateQuotaCheckedImage(
+        cleanTenantId,
+        prompt,
+        slashCmd.name,
+        aiPublic
+      );
 
       const reactionEmoji = aiPublic.reactionsEnabled && !isSelfChat ? '🎨' : null;
       const caption = `🎨 *${slashCmd.name === 'meme' ? 'AI Meme' : 'AI Image'}:* ${prompt}`;
@@ -1602,7 +1723,7 @@ export class WhatsAppService {
         batchedCount: 1,
         isSelfChat,
         timestamp: this.formatTimestamp(),
-        pacing: this.pacer.getTenantStats(cleanTenantId),
+        pacing: this.pacer.getTenantStats(cleanTenantId, quota || {}),
       };
       this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', payload);
       this.emitStatus(cleanTenantId);
@@ -1855,16 +1976,12 @@ export class WhatsAppService {
         thinking.setMode('composing');
         const reactionEmoji = aiPublic.reactionsEnabled && !isSelfChat ? '🎨' : null;
         try {
-          const rawConfig = this.nemotron.getConfig(cleanTenantId);
-          const { apiKey } = this.nemotron.resolveApiKey(rawConfig);
-          const generated = await this.imageService.generateImage(inlineImageCmd.prompt, {
-            mode: inlineImageCmd.mode,
-            apiKey,
-            provider: aiPublic.provider,
-            baseUrl: aiPublic.baseUrl,
-            model: aiPublic.imageGenModel,
-            endpoint: aiPublic.imageGenEndpoint,
-          });
+          const { generated, quota: imgQuota } = await this.generateQuotaCheckedImage(
+            cleanTenantId,
+            inlineImageCmd.prompt,
+            inlineImageCmd.mode,
+            aiPublic
+          );
           const caption =
             inlineImageCmd.extraText ||
             `🎨 *AI ${inlineImageCmd.mode === 'meme' ? 'Meme' : 'Image'}:* ${inlineImageCmd.prompt}`;
@@ -1904,7 +2021,7 @@ export class WhatsAppService {
             batchedCount: entries.length,
             isSelfChat,
             timestamp: this.formatTimestamp(),
-            pacing: this.pacer.getTenantStats(cleanTenantId),
+            pacing: this.pacer.getTenantStats(cleanTenantId, imgQuota || {}),
           };
           this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', imgPayload);
           this.emitStatus(cleanTenantId);
@@ -2073,7 +2190,8 @@ export class WhatsAppService {
   }
 
   /**
-   * Scan `.wa_sessions/` for previously linked accounts and reconnect them on startup.
+   * Scan `.wa_sessions/` for previously linked accounts and reconnect them with staggered concurrency
+   * so startup doesn't stampede CPU, RAM, or WhatsApp WebSockets when scaling to many users.
    */
   async reconnectSavedSessions() {
     const sessionsRoot = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
@@ -2101,10 +2219,36 @@ export class WhatsAppService {
       const sessionPath = path.join(sessionsRoot, entry.name);
       if (!hasValidSavedCreds(sessionPath)) continue;
 
+      const quota = this.getQuota(cleanTenantId);
+      if (quota?.suspended) continue;
+
       reconnected.push(cleanTenantId);
-      this.initializeSession(cleanTenantId, false).catch(() => {});
     }
 
+    if (reconnected.length === 0) {
+      return reconnected;
+    }
+
+    const concurrency = Math.max(1, Number(this.reconnectConcurrency) || 3);
+    const staggerMs = Math.max(0, Number(this.reconnectStaggerMs) || 0);
+    let cursor = 0;
+
+    const runWorker = async () => {
+      while (cursor < reconnected.length) {
+        const idx = cursor;
+        cursor += 1;
+        const cleanTenantId = reconnected[idx];
+        if (idx > 0 && staggerMs > 0) {
+          await new Promise((r) => setTimeout(r, staggerMs));
+        }
+        await this.initializeSession(cleanTenantId, false).catch(() => {});
+      }
+    };
+
+    const workerCount = Math.min(concurrency, reconnected.length);
+    const poolPromise = Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    // Trigger initial batch synchronously on first tick while staggering overflow sessions safely in background
+    void poolPromise;
     return reconnected;
   }
 

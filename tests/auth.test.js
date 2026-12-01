@@ -172,3 +172,234 @@ test('OwnerAuthService supports OWNER_PASSWORD env variable across restarts', (t
   });
   assert.equal(auth2.verifyToken(token), true);
 });
+
+test('Multi-user signup, strict workspace/socket isolation, quotas, BYO key & admin controls work end-to-end', async (t) => {
+  const baseDir = createTempDir();
+  const prevEnvKey = process.env.NEMOTRON_API_KEY;
+  process.env.NEMOTRON_API_KEY = 'nvapi-secret-host-key-9999';
+
+  const authService = new OwnerAuthService({
+    sessionsBaseDir: baseDir,
+    envPassword: '',
+    envSecret: '',
+    defaultMaxTenantsPerUser: 2,
+    defaultUserDailyMsgCap: 50,
+    defaultUserDailyImageCap: 1,
+  });
+
+  const service = new WhatsAppService({
+    sessionsBaseDir: baseDir,
+    emitToTenant,
+    disableReminderScheduler: true,
+    makeWASocket: () => ({ ev: new EventEmitter(), end() {}, async logout() {} }),
+    useMultiFileAuthState: async (dir) => {
+      fs.mkdirSync(dir, { recursive: true });
+      return { state: { creds: {}, keys: {} }, saveCreds: async () => {} };
+    },
+    makeCacheableSignalKeyStore: (k) => k,
+    fetchLatestWaWebVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+    Browsers: { macOS: (b) => ['Mac OS', b, '14.0'] },
+    DisconnectReason: { loggedOut: 401, restartRequired: 515 },
+  });
+
+  const app = createApp({ service, authService, corsOrigin: true, disableAuthRateLimit: true });
+  const server = http.createServer(app);
+  initSocket(server, true, { authService });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    if (prevEnvKey === undefined) delete process.env.NEMOTRON_API_KEY;
+    else process.env.NEMOTRON_API_KEY = prevEnvKey;
+    await service.shutdown();
+    await closeSocket();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  // 1. Setup owner admin
+  const setupRes = await fetch(`${baseUrl}/api/auth/setup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'admin-password-123' }),
+  });
+  const adminToken = (await setupRes.json()).data.token;
+
+  // 2. Register two independent users: alice & bob
+  const regAliceRes = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'alice', displayName: 'Alice Biz', password: 'alice-password-123' }),
+  });
+  assert.equal(regAliceRes.status, 201);
+  const regAlice = (await regAliceRes.json()).data;
+  const aliceToken = regAlice.token;
+  const aliceWs1 = regAlice.defaultTenantId;
+  assert.equal(aliceWs1, 'u_alice_1');
+
+  const regBobRes = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'bob', displayName: 'Bob Shop', password: 'bob-password-123' }),
+  });
+  assert.equal(regBobRes.status, 201);
+  const regBob = (await regBobRes.json()).data;
+  const bobToken = regBob.token;
+  const bobWs1 = regBob.defaultTenantId;
+
+  // 3. Duplicate username rejected with 409
+  const dupRes = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'alice', password: 'another-password' }),
+  });
+  assert.equal(dupRes.status, 409);
+
+  // 4. Scoped /api/sessions never leaks across users
+  const aliceSessions = await (
+    await fetch(`${baseUrl}/api/sessions`, { headers: { Authorization: `Bearer ${aliceToken}` } })
+  ).json();
+  assert.deepEqual(aliceSessions.data.map((s) => s.tenantId), [aliceWs1]);
+
+  const bobSessions = await (
+    await fetch(`${baseUrl}/api/sessions`, { headers: { Authorization: `Bearer ${bobToken}` } })
+  ).json();
+  assert.deepEqual(bobSessions.data.map((s) => s.tenantId), [bobWs1]);
+
+  // 5. Cross-tenant REST & Socket.IO access is blocked (403 FORBIDDEN)
+  const bobReadAlice = await fetch(`${baseUrl}/api/whatsapp/status`, {
+    headers: { Authorization: `Bearer ${bobToken}`, 'x-tenant-id': aliceWs1 },
+  });
+  assert.equal(bobReadAlice.status, 403);
+
+  const bobConnectAlice = await fetch(`${baseUrl}/api/whatsapp/connect`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${bobToken}`, 'x-tenant-id': aliceWs1 },
+  });
+  assert.equal(bobConnectAlice.status, 403);
+
+  const bobSocket = ioClient(baseUrl, { auth: { token: bobToken }, reconnection: false });
+  await new Promise((resolve) => bobSocket.on('connect', resolve));
+  const socketErrors = [];
+  const leakedQr = [];
+  bobSocket.on('socket:error', (e) => socketErrors.push(e));
+  bobSocket.on('whatsapp:qr', (q) => leakedQr.push(q));
+  bobSocket.emit('join:tenant', aliceWs1);
+  await new Promise((r) => setTimeout(r, 40));
+  emitToTenant(aliceWs1, 'whatsapp:qr', { tenantId: aliceWs1, qrCode: 'secret-qr' });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(socketErrors[0]?.code, 'FORBIDDEN_TENANT');
+  assert.equal(leakedQr.length, 0);
+  bobSocket.disconnect();
+
+  // 6. Workspace limit (maxTenants=2), rename & delete cleanup
+  const ws2Res = await fetch(`${baseUrl}/api/tenants`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'Alice Support', tenantId: 'support' }),
+  });
+  assert.equal(ws2Res.status, 201);
+  const ws2Id = (await ws2Res.json()).data.tenantId;
+  assert.equal(ws2Id, 'u_alice_support');
+
+  const ws3Res = await fetch(`${baseUrl}/api/tenants`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'Blocked 3rd' }),
+  });
+  assert.equal(ws3Res.status, 403);
+
+  const renRes = await fetch(`${baseUrl}/api/tenants/${ws2Id}`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${aliceToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'Alice VIP Desk' }),
+  });
+  assert.equal(renRes.status, 200);
+  assert.equal((await renRes.json()).data.label, 'Alice VIP Desk');
+
+  const delWs2 = await fetch(`${baseUrl}/api/tenants/${ws2Id}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${aliceToken}` },
+  });
+  assert.equal(delWs2.status, 200);
+
+  // Cannot delete last remaining workspace
+  const delWs1 = await fetch(`${baseUrl}/api/tenants/${aliceWs1}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${aliceToken}` },
+  });
+  assert.equal(delWs1.status, 400);
+
+  // 7. Shared host key masking & BYO enforcement by Admin
+  const aliceStatusShared = await (
+    await fetch(`${baseUrl}/api/whatsapp/status`, {
+      headers: { Authorization: `Bearer ${aliceToken}`, 'x-tenant-id': aliceWs1 },
+    })
+  ).json();
+  assert.equal(aliceStatusShared.data.ai.hasApiKey, true);
+  assert.equal(aliceStatusShared.data.ai.apiKeySource, 'env');
+  assert.equal(aliceStatusShared.data.ai.apiKeyMasked, 'Shared Server Key');
+  assert.equal(aliceStatusShared.data.ai.apiKeyMasked.includes('9999'), false);
+
+  // Non-admin blocked from /api/admin/users
+  const aliceAdminRes = await fetch(`${baseUrl}/api/admin/users`, {
+    headers: { Authorization: `Bearer ${aliceToken}` },
+  });
+  assert.equal(aliceAdminRes.status, 403);
+
+  // Admin disables shared key & toggles invite-only signup
+  const patchAlice = await fetch(`${baseUrl}/api/admin/users/alice`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ allowSharedAiKey: false }),
+  });
+  assert.equal(patchAlice.status, 200);
+
+  const aliceStatusByo = await (
+    await fetch(`${baseUrl}/api/whatsapp/status`, {
+      headers: { Authorization: `Bearer ${aliceToken}`, 'x-tenant-id': aliceWs1 },
+    })
+  ).json();
+  assert.equal(aliceStatusByo.data.ai.hasApiKey, false);
+  assert.equal(aliceStatusByo.data.ai.allowSharedAiKey, false);
+
+  await fetch(`${baseUrl}/api/admin/settings`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ signupEnabled: false }),
+  });
+  const closedRegRes = await fetch(`${baseUrl}/api/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'charlie', password: 'charlie-password' }),
+  });
+  assert.equal(closedRegRes.status, 403);
+
+  // 8. Admin suspends Alice -> existing JWT rejected immediately & login blocked
+  await fetch(`${baseUrl}/api/admin/users/alice`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ suspended: true }),
+  });
+  const suspendedTokenRes = await fetch(`${baseUrl}/api/sessions`, {
+    headers: { Authorization: `Bearer ${aliceToken}` },
+  });
+  assert.equal(suspendedTokenRes.status, 401);
+
+  const suspendedLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'alice', password: 'alice-password-123' }),
+  });
+  assert.equal(suspendedLoginRes.status, 403);
+
+  // 9. Admin deletes Bob -> removes Bob and cleans up his tenant
+  const delBob = await fetch(`${baseUrl}/api/admin/users/bob`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(delBob.status, 200);
+  assert.equal((await delBob.json()).data.deleted, true);
+  assert.equal(fs.existsSync(path.join(baseDir, '.wa_sessions', `session_${bobWs1}`)), false);
+});

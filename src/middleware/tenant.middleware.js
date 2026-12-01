@@ -1,10 +1,9 @@
 import { sanitizeTenantId } from '../services/whatsapp.helpers.js';
 
 /**
- * Resolves and validates `req.tenantId` from the incoming request.
- * In production, replace or integrate with your JWT / session auth middleware.
+ * Factory resolving `req.tenantId` and strictly verifying tenant ownership when `authService` is enabled.
  */
-export const tenantMiddleware = (req, res, next) => {
+export const createTenantMiddleware = (authService = null) => (req, res, next) => {
   const rawTenantId = req.headers['x-tenant-id'] ?? req.query?.tenantId;
 
   if (!rawTenantId) {
@@ -15,7 +14,15 @@ export const tenantMiddleware = (req, res, next) => {
   }
 
   try {
-    req.tenantId = sanitizeTenantId(rawTenantId);
+    const cleanTenantId = sanitizeTenantId(rawTenantId);
+    if (authService && req.user && !authService.canAccessTenant(req.user, cleanTenantId)) {
+      return res.status(403).json({
+        status: false,
+        code: 'FORBIDDEN_TENANT',
+        error: 'You do not have access to this workspace.',
+      });
+    }
+    req.tenantId = cleanTenantId;
     return next();
   } catch (error) {
     return res.status(error.statusCode || 400).json({
@@ -24,3 +31,5 @@ export const tenantMiddleware = (req, res, next) => {
     });
   }
 };
+
+export const tenantMiddleware = createTenantMiddleware(null);

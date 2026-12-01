@@ -6,23 +6,38 @@ import { getSessionsRoot } from './whatsapp.helpers.js';
 
 const { Pool } = pg;
 const BATCH_SIZE = 1000;
+const DEFAULT_SYNC_DEBOUNCE_MS = Number(process.env.SESSION_SYNC_DEBOUNCE_MS ?? 1200);
 
 function sha256(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-function collectFilesRecursive(rootDir, currentDir = rootDir, acc = new Map()) {
+/**
+ * Stat-first recursive collector that skips reading/hashing unmodified files across restarts & tenants.
+ */
+function collectFilesRecursiveCached(rootDir, fileCache, currentDir = rootDir, acc = new Map()) {
   if (!fs.existsSync(currentDir)) return acc;
   const entries = fs.readdirSync(currentDir, { withFileTypes: true });
   for (const entry of entries) {
     const fullPath = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
-      collectFilesRecursive(rootDir, fullPath, acc);
+      collectFilesRecursiveCached(rootDir, fileCache, fullPath, acc);
     } else if (entry.isFile()) {
       const relKey = path.relative(rootDir, fullPath).split(path.sep).join('/');
-      if (relKey && !relKey.startsWith('..')) {
-        acc.set(relKey, fs.readFileSync(fullPath, 'utf8'));
+      if (!relKey || relKey.startsWith('..')) continue;
+
+      const stat = fs.statSync(fullPath);
+      const cached = fileCache.get(relKey);
+      if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+        acc.set(relKey, cached);
+        continue;
       }
+
+      const content = fs.readFileSync(fullPath, 'utf8');
+      const digest = sha256(content);
+      const nextEntry = { size: stat.size, mtimeMs: stat.mtimeMs, content, digest };
+      fileCache.set(relKey, nextEntry);
+      acc.set(relKey, nextEntry);
     }
   }
   return acc;
@@ -30,22 +45,22 @@ function collectFilesRecursive(rootDir, currentDir = rootDir, acc = new Map()) {
 
 /**
  * Optional PostgreSQL synchronization store for `.wa_sessions/`.
- * Enables stateless free cloud hosts (such as Render Free Tier with ephemeral disk)
- * to preserve WhatsApp credentials, Nemotron configs, chat histories, and owner auth
- * across restarts using any free Postgres database (e.g. Neon) via `DATABASE_URL`.
+ * Uses stat-first dirty detection + batched SQL upserts so multi-tenant state
+ * stays persistent across ephemeral cloud restarts without re-hashing unchanged tenant keys.
  */
 export class SessionSyncStore {
   constructor(options = {}) {
     this.explicitDatabaseUrl = options.databaseUrl;
     this.sessionsBaseDir = options.sessionsBaseDir ?? process.cwd();
     this.sessionsDirName = options.sessionsDirName ?? (process.env.WA_SESSIONS_DIR || '.wa_sessions');
-    this.debounceMs = options.debounceMs ?? 500;
+    this.debounceMs = options.debounceMs ?? DEFAULT_SYNC_DEBOUNCE_MS;
     this.batchSize = options.batchSize ?? BATCH_SIZE;
     this.pool = options.pool ?? null;
     this.initialized = false;
     this.syncTimer = null;
     this.activeSyncPromise = null;
     this.remoteHashes = null; // Map<fileKey, sha256>
+    this.localFileCache = new Map(); // Map<fileKey, { size, mtimeMs, content, digest }>
   }
 
   getDatabaseUrl() {
@@ -70,7 +85,7 @@ export class SessionSyncStore {
       ssl: isLocal ? false : { rejectUnauthorized: false },
       connectionTimeoutMillis: 15000,
       idleTimeoutMillis: 30000,
-      max: 3,
+      max: Number(process.env.DB_POOL_MAX ?? 5),
     });
     return this.pool;
   }
@@ -103,6 +118,7 @@ export class SessionSyncStore {
       fs.mkdirSync(root, { recursive: true });
 
       const hashes = new Map();
+      const cache = new Map();
       let restored = 0;
       for (const row of rows) {
         const relKey = String(row.file_key || '').replace(/\\/g, '/').replace(/^\/+/, '');
@@ -112,11 +128,15 @@ export class SessionSyncStore {
         const content = String(row.content ?? '');
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
         fs.writeFileSync(targetPath, content, 'utf8');
-        hashes.set(relKey, sha256(content));
+        const stat = fs.statSync(targetPath);
+        const digest = sha256(content);
+        hashes.set(relKey, digest);
+        cache.set(relKey, { size: stat.size, mtimeMs: stat.mtimeMs, content, digest });
         restored += 1;
       }
 
       this.remoteHashes = hashes;
+      this.localFileCache = cache;
       return { enabled: true, restored };
     } catch (error) {
       console.error('[SessionSync] Failed to restore sessions from DATABASE_URL:', error?.message || error);
@@ -136,7 +156,7 @@ export class SessionSyncStore {
   }
 
   /**
-   * Push local `.wa_sessions/` state to Postgres in batched SQL queries.
+   * Push modified local `.wa_sessions/` state to Postgres in batched SQL queries.
    */
   async syncAllFromDisk() {
     if (!this.isEnabled()) return { synced: 0, deleted: 0 };
@@ -149,19 +169,26 @@ export class SessionSyncStore {
       await this.ensureSchema();
       const pool = this.getPool();
       const root = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
-      const localFiles = collectFilesRecursive(root);
+      const localFiles = collectFilesRecursiveCached(root, this.localFileCache);
+
+      // Prune deleted keys from local cache
+      for (const cachedKey of this.localFileCache.keys()) {
+        if (!localFiles.has(cachedKey)) {
+          this.localFileCache.delete(cachedKey);
+        }
+      }
+
       const remoteHashes = await this.loadRemoteHashes(pool);
 
       const toUpsertKeys = [];
       const toUpsertContents = [];
       const newLocalHashes = new Map();
 
-      for (const [key, content] of localFiles.entries()) {
-        const digest = sha256(content);
-        newLocalHashes.set(key, digest);
-        if (remoteHashes.get(key) !== digest) {
+      for (const [key, entry] of localFiles.entries()) {
+        newLocalHashes.set(key, entry.digest);
+        if (remoteHashes.get(key) !== entry.digest) {
           toUpsertKeys.push(key);
-          toUpsertContents.push(content);
+          toUpsertContents.push(entry.content);
         }
       }
 

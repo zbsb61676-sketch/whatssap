@@ -2,10 +2,16 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sessionSyncStore } from './session.sync.js';
-import { getSessionsRoot, ValidationError } from './whatsapp.helpers.js';
+import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
 
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const AUTH_COOKIE_NAME = 'wa_owner_session';
+
+const DEFAULT_MAX_TENANTS_PER_USER = Number(process.env.WA_MAX_TENANTS_PER_USER ?? 3);
+const DEFAULT_USER_DAILY_MSG_CAP = Number(process.env.WA_DAILY_MESSAGE_CAP ?? 200);
+const DEFAULT_USER_DAILY_IMAGE_CAP = Number(process.env.WA_DAILY_IMAGE_CAP ?? 20);
+const DEFAULT_ALLOW_SHARED_AI_KEY = process.env.ALLOW_SHARED_AI_KEY !== 'false';
+const RESERVED_USERNAMES = new Set(['owner', 'admin', 'root', 'system', 'all', 'default', 'public']);
 
 function base64UrlEncode(input) {
   return Buffer.from(input).toString('base64url');
@@ -34,6 +40,27 @@ function safeEqualStrings(a, b) {
   const bufB = Buffer.from(String(b ?? ''), 'utf8');
   if (bufA.length !== bufB.length) return false;
   return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function normalizeUsername(raw) {
+  return String(raw ?? '').trim().toLowerCase();
+}
+
+function validateUsername(raw) {
+  const clean = normalizeUsername(raw);
+  if (!/^[a-z0-9][a-z0-9_-]{2,23}$/.test(clean)) {
+    throw new ValidationError('Username must be 3-24 characters using lowercase letters, numbers, _ or -');
+  }
+  if (RESERVED_USERNAMES.has(clean)) {
+    throw new ValidationError(`Username "${clean}" is reserved`, 400);
+  }
+  return clean;
+}
+
+function clampInt(val, min, max, fallback) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(num)));
 }
 
 export function parseCookieHeader(cookieHeader) {
@@ -72,6 +99,11 @@ export class OwnerAuthService {
     this.envPassword = options.envPassword ?? process.env.OWNER_PASSWORD ?? '';
     this.envSecret = options.envSecret ?? process.env.AUTH_SECRET ?? '';
     this.tokenTtlMs = options.tokenTtlMs ?? TOKEN_TTL_MS;
+    this.defaultMaxTenantsPerUser = options.defaultMaxTenantsPerUser ?? DEFAULT_MAX_TENANTS_PER_USER;
+    this.defaultUserDailyMsgCap = options.defaultUserDailyMsgCap ?? DEFAULT_USER_DAILY_MSG_CAP;
+    this.defaultUserDailyImageCap = options.defaultUserDailyImageCap ?? DEFAULT_USER_DAILY_IMAGE_CAP;
+    this.defaultAllowSharedAiKey = options.defaultAllowSharedAiKey ?? DEFAULT_ALLOW_SHARED_AI_KEY;
+    this.defaultSignupEnabled = options.signupEnabled ?? (process.env.ALLOW_SIGNUP !== 'false');
     this.onStateMutated =
       options.onStateMutated ??
       (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
@@ -102,6 +134,16 @@ export class OwnerAuthService {
     return null;
   }
 
+  ensureStateShape(stored = null) {
+    const raw = stored || this.loadStoredAuth() || {};
+    return {
+      ...raw,
+      users: raw.users && typeof raw.users === 'object' ? { ...raw.users } : {},
+      tenantOwners: raw.tenantOwners && typeof raw.tenantOwners === 'object' ? { ...raw.tenantOwners } : {},
+      tenantLabels: raw.tenantLabels && typeof raw.tenantLabels === 'object' ? { ...raw.tenantLabels } : {},
+    };
+  }
+
   persistStoredAuth(record) {
     const { root, filePath } = this.getAuthFilePath();
     fs.mkdirSync(root, { recursive: true });
@@ -118,6 +160,22 @@ export class OwnerAuthService {
     if (this.getActiveEnvPassword()) return true;
     const stored = this.loadStoredAuth();
     return Boolean(stored?.passwordHash);
+  }
+
+  isSignupEnabled() {
+    const stored = this.loadStoredAuth();
+    if (typeof stored?.signupEnabled === 'boolean') {
+      return stored.signupEnabled;
+    }
+    return this.defaultSignupEnabled;
+  }
+
+  setSignupEnabled(enabled) {
+    const state = this.ensureStateShape();
+    state.signupEnabled = Boolean(enabled);
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return { signupEnabled: state.signupEnabled };
   }
 
   getSource() {
@@ -154,14 +212,16 @@ export class OwnerAuthService {
       throw new ValidationError('Owner password must be at least 6 characters long');
     }
 
-    const stored = this.loadStoredAuth();
+    const state = this.ensureStateShape();
     const record = {
+      ...state,
       passwordHash: hashPasswordWithSalt(raw),
-      hmacSecret: stored?.hmacSecret || crypto.randomBytes(32).toString('hex'),
-      createdAt: new Date().toISOString(),
+      hmacSecret: state.hmacSecret || crypto.randomBytes(32).toString('hex'),
+      createdAt: state.createdAt || new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
     };
     this.persistStoredAuth(record);
-    return this.issueToken();
+    return this.issueToken({ id: 'owner', username: 'admin', role: 'admin' });
   }
 
   verifyPassword(password) {
@@ -178,9 +238,44 @@ export class OwnerAuthService {
     return verifyScryptHash(raw, stored.passwordHash);
   }
 
-  issueToken() {
+  toPublicUser(record) {
+    if (!record || record.id === 'owner') {
+      const state = this.ensureStateShape();
+      const adminPrefs = state.users?.owner || {};
+      return {
+        id: 'owner',
+        username: 'admin',
+        displayName: adminPrefs.displayName || 'Owner Admin',
+        role: 'admin',
+        suspended: false,
+        maxTenants: clampInt(adminPrefs.maxTenants, 1, 100, 25),
+        dailyMessageCap: clampInt(adminPrefs.dailyMessageCap, 1, 50000, 2000),
+        dailyImageCap: clampInt(adminPrefs.dailyImageCap, 0, 5000, 200),
+        allowSharedAiKey: true,
+        createdAt: state.createdAt || null,
+      };
+    }
+
+    return {
+      id: record.id,
+      username: record.username,
+      displayName: record.displayName || record.username,
+      role: 'user',
+      suspended: Boolean(record.suspended),
+      maxTenants: clampInt(record.maxTenants, 1, 50, this.defaultMaxTenantsPerUser),
+      dailyMessageCap: clampInt(record.dailyMessageCap, 0, 50000, this.defaultUserDailyMsgCap),
+      dailyImageCap: clampInt(record.dailyImageCap, 0, 5000, this.defaultUserDailyImageCap),
+      allowSharedAiKey: record.allowSharedAiKey !== false,
+      createdAt: record.createdAt || null,
+    };
+  }
+
+  issueToken(user = null) {
+    const identity = user || { id: 'owner', username: 'admin', role: 'admin' };
     const payload = {
-      sub: 'owner',
+      sub: identity.id || 'owner',
+      username: identity.username || 'admin',
+      role: identity.role === 'admin' ? 'admin' : 'user',
       iat: Date.now(),
       exp: Date.now() + this.tokenTtlMs,
     };
@@ -192,41 +287,411 @@ export class OwnerAuthService {
     return `${encodedPayload}.${sig}`;
   }
 
-  verifyToken(token) {
-    if (!token || typeof token !== 'string' || !this.isConfigured()) return false;
+  verifyTokenData(token) {
+    if (!token || typeof token !== 'string' || !this.isConfigured()) return null;
     const parts = token.split('.');
-    if (parts.length !== 2) return false;
+    if (parts.length !== 2) return null;
     const [encodedPayload, sig] = parts;
-    if (!encodedPayload || !sig) return false;
+    if (!encodedPayload || !sig) return null;
 
     const expectedSig = crypto
       .createHmac('sha256', this.getSigningSecret())
       .update(encodedPayload)
       .digest('base64url');
 
-    if (!safeEqualStrings(sig, expectedSig)) return false;
+    if (!safeEqualStrings(sig, expectedSig)) return null;
 
     try {
       const payload = JSON.parse(base64UrlDecode(encodedPayload));
-      if (payload?.sub !== 'owner') return false;
-      if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return false;
-      return true;
+      if (!payload?.sub) return null;
+      if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return null;
+
+      if (payload.sub === 'owner') {
+        return this.toPublicUser({ id: 'owner' });
+      }
+
+      const state = this.ensureStateShape();
+      const userRecord = state.users?.[payload.sub];
+      if (!userRecord || userRecord.suspended) {
+        return null;
+      }
+      return this.toPublicUser(userRecord);
     } catch {
-      return false;
+      return null;
     }
   }
 
-  isRequestAuthenticated(req) {
-    if (!this.isConfigured()) return false;
+  verifyToken(token) {
+    return Boolean(this.verifyTokenData(token));
+  }
+
+  resolveRequestUser(req) {
+    if (!this.isConfigured()) return null;
     const token = extractAuthTokenFromHeaders(req?.headers);
-    return this.verifyToken(token);
+    return this.verifyTokenData(token);
+  }
+
+  isRequestAuthenticated(req) {
+    return Boolean(this.resolveRequestUser(req));
+  }
+
+  tenantExistsOnDisk(cleanTenantId) {
+    const root = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
+    if (!fs.existsSync(root)) return false;
+    return (
+      fs.existsSync(path.join(root, `session_${cleanTenantId}`)) ||
+      fs.existsSync(path.join(root, 'ai_configs', `ai_${cleanTenantId}.json`)) ||
+      fs.existsSync(path.join(root, 'ai_histories', `history_${cleanTenantId}.json`))
+    );
+  }
+
+  allocateDefaultWorkspaceId(state, username) {
+    const baseSlug = `u_${username.replace(/[^a-z0-9_-]/g, '')}_1`;
+    let candidate = sanitizeTenantId(baseSlug);
+    let idx = 1;
+    while (state.tenantOwners[candidate] || this.tenantExistsOnDisk(candidate)) {
+      idx += 1;
+      candidate = sanitizeTenantId(`u_${username.replace(/[^a-z0-9_-]/g, '')}_${idx}`);
+    }
+    return candidate;
+  }
+
+  createUserRecord({ username, password, displayName, quotas = {} }, { bypassSignupCheck = false } = {}) {
+    if (!this.isConfigured()) {
+      throw new ValidationError('Admin password must be configured before registering users.', 401);
+    }
+    if (!bypassSignupCheck && !this.isSignupEnabled()) {
+      throw new ValidationError('Public user signup is currently disabled by the admin.', 403);
+    }
+
+    const cleanUsername = validateUsername(username);
+    const rawPassword = String(password ?? '');
+    if (rawPassword.length < 6) {
+      throw new ValidationError('Password must be at least 6 characters long', 400);
+    }
+
+    const state = this.ensureStateShape();
+    if (state.users[cleanUsername]) {
+      throw new ValidationError(`Username "${cleanUsername}" is already taken`, 409);
+    }
+
+    const cleanDisplayName = String(displayName ?? '').trim().slice(0, 48) || cleanUsername;
+    const now = new Date().toISOString();
+    const record = {
+      id: cleanUsername,
+      username: cleanUsername,
+      displayName: cleanDisplayName,
+      role: 'user',
+      passwordHash: hashPasswordWithSalt(rawPassword),
+      suspended: false,
+      maxTenants: clampInt(quotas.maxTenants, 1, 50, this.defaultMaxTenantsPerUser),
+      dailyMessageCap: clampInt(quotas.dailyMessageCap, 0, 50000, this.defaultUserDailyMsgCap),
+      dailyImageCap: clampInt(quotas.dailyImageCap, 0, 5000, this.defaultUserDailyImageCap),
+      allowSharedAiKey:
+        quotas.allowSharedAiKey === undefined ? this.defaultAllowSharedAiKey : Boolean(quotas.allowSharedAiKey),
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const defaultTenantId = this.allocateDefaultWorkspaceId(state, cleanUsername);
+    state.users[cleanUsername] = record;
+    state.tenantOwners[defaultTenantId] = cleanUsername;
+    state.tenantLabels[defaultTenantId] = `${cleanDisplayName} · Main`;
+    state.updatedAt = now;
+    this.persistStoredAuth(state);
+
+    const publicUser = this.toPublicUser(record);
+    return {
+      user: publicUser,
+      defaultTenantId,
+      token: this.issueToken(publicUser),
+    };
+  }
+
+  registerUser(input) {
+    return this.createUserRecord(input, { bypassSignupCheck: false });
+  }
+
+  adminCreateUser(input) {
+    const created = this.createUserRecord(input, { bypassSignupCheck: true });
+    return {
+      user: created.user,
+      defaultTenantId: created.defaultTenantId,
+    };
+  }
+
+  loginUser({ username = '', password = '' } = {}) {
+    if (!this.isConfigured()) {
+      const err = new ValidationError('Owner password is not set yet. Complete first-time setup first.', 401);
+      err.code = 'SETUP_REQUIRED';
+      throw err;
+    }
+
+    const cleanUser = normalizeUsername(username);
+    const rawPassword = String(password ?? '');
+
+    if (!cleanUser || cleanUser === 'owner' || cleanUser === 'admin') {
+      if (!this.verifyPassword(rawPassword)) {
+        const err = new ValidationError('Incorrect password.', 401);
+        err.code = 'INVALID_PASSWORD';
+        throw err;
+      }
+      const adminUser = this.toPublicUser({ id: 'owner' });
+      return { user: adminUser, token: this.issueToken(adminUser) };
+    }
+
+    const state = this.ensureStateShape();
+    const record = state.users?.[cleanUser];
+    if (!record || !verifyScryptHash(rawPassword, record.passwordHash)) {
+      const err = new ValidationError('Invalid username or password.', 401);
+      err.code = 'INVALID_CREDENTIALS';
+      throw err;
+    }
+
+    if (record.suspended) {
+      const err = new ValidationError('This account has been suspended by the administrator.', 403);
+      err.code = 'USER_SUSPENDED';
+      throw err;
+    }
+
+    const publicUser = this.toPublicUser(record);
+    return { user: publicUser, token: this.issueToken(publicUser) };
+  }
+
+  getTenantOwnerId(tenantId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const state = this.ensureStateShape();
+    return state.tenantOwners?.[cleanId] || 'owner';
+  }
+
+  getTenantLabel(tenantId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const state = this.ensureStateShape();
+    return state.tenantLabels?.[cleanId] || '';
+  }
+
+  canAccessTenant(user, tenantId) {
+    if (!user) return false;
+    const cleanId = sanitizeTenantId(tenantId);
+    if (user.role === 'admin') return true;
+    const state = this.ensureStateShape();
+    return state.tenantOwners?.[cleanId] === user.id;
+  }
+
+  listOwnedTenantIds(user) {
+    if (!user) return [];
+    const state = this.ensureStateShape();
+    const result = [];
+    for (const [tid, ownerId] of Object.entries(state.tenantOwners || {})) {
+      if (ownerId === user.id) {
+        result.push(tid);
+      }
+    }
+    return result.sort();
+  }
+
+  getQuotaForTenant(tenantId) {
+    const ownerId = this.getTenantOwnerId(tenantId);
+    if (ownerId === 'owner') {
+      return this.toPublicUser({ id: 'owner' });
+    }
+    const state = this.ensureStateShape();
+    const record = state.users?.[ownerId];
+    if (!record) {
+      return {
+        id: ownerId,
+        suspended: true,
+        dailyMessageCap: 0,
+        dailyImageCap: 0,
+        allowSharedAiKey: false,
+      };
+    }
+    return this.toPublicUser(record);
+  }
+
+  createWorkspaceForUser(user, { tenantId = '', label = '' } = {}) {
+    if (!user) {
+      throw new ValidationError('Authentication required.', 401);
+    }
+
+    const state = this.ensureStateShape();
+    const ownedIds = this.listOwnedTenantIds(user);
+    if (user.role !== 'admin' && ownedIds.length >= user.maxTenants) {
+      throw new ValidationError(
+        `Workspace limit reached (${ownedIds.length}/${user.maxTenants}). Delete an unused workspace or ask admin to increase your limit.`,
+        403
+      );
+    }
+
+    const cleanLabel = String(label ?? '').trim().slice(0, 48);
+    let cleanId = '';
+    if (String(tenantId ?? '').trim()) {
+      const requested = sanitizeTenantId(String(tenantId).trim().toLowerCase());
+      // Scope custom user tenant names neatly so separate users can use friendly names like "sales" without global collisions
+      cleanId =
+        user.role === 'admin'
+          ? requested
+          : requested.startsWith(`u_${user.id}_`)
+          ? requested
+          : sanitizeTenantId(`u_${user.id}_${requested}`);
+    } else {
+      const suffix = crypto.randomBytes(2).toString('hex');
+      cleanId = sanitizeTenantId(user.role === 'admin' ? `ws_${suffix}` : `u_${user.id}_${suffix}`);
+    }
+
+    if (state.tenantOwners[cleanId] || (this.tenantExistsOnDisk(cleanId) && user.role !== 'admin')) {
+      throw new ValidationError(`Workspace "${cleanId}" already exists. Choose another name.`, 409);
+    }
+
+    state.tenantOwners[cleanId] = user.id;
+    state.tenantLabels[cleanId] = cleanLabel || cleanId;
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+
+    return {
+      tenantId: cleanId,
+      ownerId: user.id,
+      label: state.tenantLabels[cleanId],
+    };
+  }
+
+  renameWorkspaceForUser(user, tenantId, label) {
+    if (!this.canAccessTenant(user, tenantId)) {
+      throw new ValidationError('You do not have permission to rename this workspace.', 403);
+    }
+    const cleanId = sanitizeTenantId(tenantId);
+    const cleanLabel = String(label ?? '').trim().slice(0, 48);
+    if (!cleanLabel) {
+      throw new ValidationError('Workspace label cannot be empty.', 400);
+    }
+
+    const state = this.ensureStateShape();
+    if (!state.tenantOwners[cleanId] && user.role === 'admin') {
+      state.tenantOwners[cleanId] = 'owner';
+    }
+    state.tenantLabels[cleanId] = cleanLabel;
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return { tenantId: cleanId, label: cleanLabel };
+  }
+
+  deleteWorkspaceOwnership(tenantId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const state = this.ensureStateShape();
+    delete state.tenantOwners[cleanId];
+    delete state.tenantLabels[cleanId];
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return { deleted: true, tenantId: cleanId };
+  }
+
+  listUsers() {
+    const state = this.ensureStateShape();
+    const list = [this.toPublicUser({ id: 'owner' })];
+    for (const [id, record] of Object.entries(state.users || {})) {
+      if (id === 'owner') continue;
+      list.push(this.toPublicUser(record));
+    }
+
+    return list.map((u) => {
+      const workspaces = [];
+      for (const [tid, ownerId] of Object.entries(state.tenantOwners || {})) {
+        if (ownerId === u.id) {
+          workspaces.push({ tenantId: tid, label: state.tenantLabels?.[tid] || tid });
+        }
+      }
+      return {
+        ...u,
+        workspaceCount: workspaces.length,
+        workspaces,
+      };
+    });
+  }
+
+  adminUpdateUser(userId, updates = {}) {
+    const cleanUserId = normalizeUsername(userId);
+    if (!cleanUserId) {
+      throw new ValidationError('Invalid userId', 400);
+    }
+    if (cleanUserId === 'owner') {
+      throw new ValidationError('Primary admin account cannot be suspended or modified here.', 400);
+    }
+
+    const state = this.ensureStateShape();
+    const record = state.users?.[cleanUserId];
+    if (!record) {
+      throw new ValidationError('User not found', 404);
+    }
+
+    if (typeof updates.displayName === 'string' && updates.displayName.trim()) {
+      record.displayName = updates.displayName.trim().slice(0, 48);
+    }
+    if (typeof updates.suspended === 'boolean') {
+      record.suspended = updates.suspended;
+    }
+    if (updates.maxTenants !== undefined) {
+      record.maxTenants = clampInt(updates.maxTenants, 1, 50, record.maxTenants);
+    }
+    if (updates.dailyMessageCap !== undefined) {
+      record.dailyMessageCap = clampInt(updates.dailyMessageCap, 0, 50000, record.dailyMessageCap);
+    }
+    if (updates.dailyImageCap !== undefined) {
+      record.dailyImageCap = clampInt(updates.dailyImageCap, 0, 5000, record.dailyImageCap);
+    }
+    if (typeof updates.allowSharedAiKey === 'boolean') {
+      record.allowSharedAiKey = updates.allowSharedAiKey;
+    }
+    if (typeof updates.password === 'string' && updates.password.length > 0) {
+      if (updates.password.length < 6) {
+        throw new ValidationError('New password must be at least 6 characters long', 400);
+      }
+      record.passwordHash = hashPasswordWithSalt(updates.password);
+    }
+
+    record.updatedAt = new Date().toISOString();
+    state.users[cleanUserId] = record;
+    state.updatedAt = record.updatedAt;
+    this.persistStoredAuth(state);
+    return this.toPublicUser(record);
+  }
+
+  adminDeleteUser(userId) {
+    const cleanUserId = normalizeUsername(userId);
+    if (!cleanUserId || cleanUserId === 'owner') {
+      throw new ValidationError('Primary admin account cannot be deleted.', 400);
+    }
+    const state = this.ensureStateShape();
+    if (!state.users?.[cleanUserId]) {
+      throw new ValidationError('User not found', 404);
+    }
+
+    const ownedTenantIds = Object.entries(state.tenantOwners || {})
+      .filter(([, oid]) => oid === cleanUserId)
+      .map(([tid]) => tid);
+
+    delete state.users[cleanUserId];
+    for (const tid of ownedTenantIds) {
+      delete state.tenantOwners[tid];
+      delete state.tenantLabels[tid];
+    }
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+
+    return {
+      deleted: true,
+      userId: cleanUserId,
+      removedTenantIds: ownedTenantIds,
+    };
   }
 
   getPublicStatus(req) {
+    const user = this.resolveRequestUser(req);
     return {
       configured: this.isConfigured(),
-      authenticated: this.isRequestAuthenticated(req),
+      authenticated: Boolean(user),
       source: this.getSource(),
+      signupEnabled: this.isSignupEnabled(),
+      user: user || null,
     };
   }
 }

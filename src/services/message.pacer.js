@@ -6,15 +6,16 @@ const DEFAULT_MAX_DELAY_MS = Number(process.env.WA_SEND_MAX_DELAY_MS ?? 8000);
 const DEFAULT_QUIET_START = Number(process.env.WA_QUIET_HOURS_START ?? 22);
 const DEFAULT_QUIET_END = Number(process.env.WA_QUIET_HOURS_END ?? 7);
 const DEFAULT_DAILY_CAP = Number(process.env.WA_DAILY_MESSAGE_CAP ?? 200);
+const DEFAULT_DAILY_IMAGE_CAP = Number(process.env.WA_DAILY_IMAGE_CAP ?? 20);
 const DEFAULT_QUIET_ENABLED = process.env.WA_QUIET_HOURS_ENABLED !== 'false';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Production safety pacer for WhatsApp sends:
- * - Random 3-8s delay between consecutive sends per tenant
+ * - Random delay between consecutive sends per tenant
  * - Quiet hours guard (default 22:00 to 07:00) using dayjs
- * - Daily burst cap per tenant using dayjs calendar day keys
+ * - Per-tenant / per-user daily message and image burst caps
  */
 export class MessagePacer {
   constructor(options = {}) {
@@ -23,6 +24,7 @@ export class MessagePacer {
     this.quietHoursStart = options.quietHoursStart ?? DEFAULT_QUIET_START;
     this.quietHoursEnd = options.quietHoursEnd ?? DEFAULT_QUIET_END;
     this.dailyCap = options.dailyCap ?? DEFAULT_DAILY_CAP;
+    this.dailyImageCap = options.dailyImageCap ?? DEFAULT_DAILY_IMAGE_CAP;
     this.enforceQuietHours = options.enforceQuietHours ?? DEFAULT_QUIET_ENABLED;
     this.nowProvider = options.nowProvider ?? (() => dayjs());
     this.randomProvider = options.randomProvider ?? Math.random;
@@ -31,6 +33,7 @@ export class MessagePacer {
     this.tenantQueues = new Map();
     this.lastSentAt = new Map();
     this.dailyCounts = new Map();
+    this.dailyImageCounts = new Map();
   }
 
   getNow() {
@@ -62,19 +65,60 @@ export class MessagePacer {
     return updated;
   }
 
+  getDailyImageUsage(tenantId, now = this.getNow()) {
+    const todayKey = now.format('YYYY-MM-DD');
+    const entry = this.dailyImageCounts.get(tenantId);
+    if (!entry || entry.date !== todayKey) {
+      return { date: todayKey, count: 0 };
+    }
+    return entry;
+  }
+
+  reserveImageQuota(tenantId, capOverride = null) {
+    const now = this.getNow();
+    const effectiveCap =
+      capOverride !== null && capOverride !== undefined && Number.isFinite(Number(capOverride))
+        ? Math.max(0, Number(capOverride))
+        : this.dailyImageCap;
+    const usage = this.getDailyImageUsage(tenantId, now);
+    if (usage.count >= effectiveCap) {
+      throw new ValidationError(
+        `Daily AI image limit reached (${usage.count}/${effectiveCap}). Please try again tomorrow or contact admin.`,
+        429
+      );
+    }
+    const updated = { date: usage.date, count: usage.count + 1 };
+    this.dailyImageCounts.set(tenantId, updated);
+    return updated;
+  }
+
   computeNextDelayMs() {
     const min = Math.max(0, this.minDelayMs);
     const max = Math.max(min, this.maxDelayMs);
     return Math.floor(min + this.randomProvider() * (max - min + 1));
   }
 
-  getTenantStats(tenantId) {
+  getTenantStats(tenantId, options = {}) {
     const now = this.getNow();
     const usage = this.getDailyUsage(tenantId, now);
+    const imgUsage = this.getDailyImageUsage(tenantId, now);
+    const effectiveCap =
+      options.dailyCap !== undefined && options.dailyCap !== null && Number.isFinite(Number(options.dailyCap))
+        ? Math.max(0, Number(options.dailyCap))
+        : this.dailyCap;
+    const effectiveImageCap =
+      options.dailyImageCap !== undefined &&
+      options.dailyImageCap !== null &&
+      Number.isFinite(Number(options.dailyImageCap))
+        ? Math.max(0, Number(options.dailyImageCap))
+        : this.dailyImageCap;
+
     return {
       dailySent: usage.count,
-      dailyCap: this.dailyCap,
-      remainingToday: Math.max(0, this.dailyCap - usage.count),
+      dailyCap: effectiveCap,
+      remainingToday: Math.max(0, effectiveCap - usage.count),
+      dailyImages: imgUsage.count,
+      dailyImageCap: effectiveImageCap,
       quietHoursActive: this.isWithinQuietHours(now),
       quietHoursEnforced: this.enforceQuietHours,
       quietHoursWindow: `${String(this.quietHoursStart).padStart(2, '0')}:00-${String(this.quietHoursEnd).padStart(2, '0')}:00`,
@@ -84,8 +128,15 @@ export class MessagePacer {
     };
   }
 
+  clearTenant(tenantId) {
+    this.tenantQueues.delete(tenantId);
+    this.lastSentAt.delete(tenantId);
+    this.dailyCounts.delete(tenantId);
+    this.dailyImageCounts.delete(tenantId);
+  }
+
   /**
-   * Queue a send task for a tenant, enforcing quiet hours, daily burst cap,
+   * Queue a send task for a tenant, enforcing quiet hours, per-user daily burst cap,
    * and random pacing delay between sends.
    */
   scheduleSend(tenantId, taskFn, options = {}) {
@@ -104,10 +155,15 @@ export class MessagePacer {
           );
         }
 
+        const effectiveCap =
+          options.dailyCap !== undefined && options.dailyCap !== null && Number.isFinite(Number(options.dailyCap))
+            ? Math.max(0, Number(options.dailyCap))
+            : this.dailyCap;
+
         const usage = this.getDailyUsage(tenantId, now);
-        if (usage.count >= this.dailyCap) {
+        if (usage.count >= effectiveCap) {
           throw new ValidationError(
-            `Daily message cap reached (${this.dailyCap}/${this.dailyCap}). Please try again tomorrow.`,
+            `Daily message cap reached (${effectiveCap}/${effectiveCap}). Please try again tomorrow.`,
             429
           );
         }
@@ -128,7 +184,14 @@ export class MessagePacer {
         return result;
       });
 
-    this.tenantQueues.set(tenantId, run);
+    let settled;
+    const cleanup = () => {
+      if (this.tenantQueues.get(tenantId) === settled) {
+        this.tenantQueues.delete(tenantId);
+      }
+    };
+    settled = run.then(cleanup, cleanup);
+    this.tenantQueues.set(tenantId, settled);
     return run;
   }
 }
