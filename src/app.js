@@ -624,6 +624,58 @@ export const createApp = (options = {}) => {
 
   app.use('/api/whatsapp', requireAuth, tenantGuard, createWhatsAppRouter(service));
 
+  // Public Developer REST API v1 authenticated via Workspace API Key (Bearer wh_...)
+  const requireWorkspaceApiKey = (req, res, next) => {
+    const authHeader = String(req.headers.authorization || '');
+    const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+    const apiKey = bearer || String(req.headers['x-api-key'] || '').trim();
+    const resolvedTenant = service?.webhooks?.resolveTenantByApiKey?.(apiKey);
+    if (!resolvedTenant) {
+      return res.status(401).json({ status: false, error: 'Invalid or missing workspace API key.' });
+    }
+    if (authService) {
+      const quota = authService.getQuotaForTenant(resolvedTenant);
+      if (quota?.suspended) {
+        return res.status(403).json({ status: false, error: 'Workspace is suspended by administrator.' });
+      }
+    }
+    req.tenantId = resolvedTenant;
+    return next();
+  };
+
+  app.get('/api/v1/status', requireWorkspaceApiKey, (req, res) => {
+    const s = service.getStatus(req.tenantId);
+    res.json({
+      status: true,
+      data: {
+        tenantId: s.tenantId,
+        status: s.status,
+        phoneNumber: s.phoneNumber,
+        name: s.name,
+        pacing: s.pacing,
+      },
+    });
+  });
+
+  app.post('/api/v1/send', requireWorkspaceApiKey, async (req, res, next) => {
+    try {
+      const { phone, message, attachments, skipQuietHours } = req.body ?? {};
+      const result = await service.sendMessage(req.tenantId, {
+        phone,
+        message,
+        attachments,
+        skipQuietHours: skipQuietHours === true,
+      });
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.get('/api/v1/contacts', requireWorkspaceApiKey, (req, res) => {
+    res.json({ status: true, data: service.getChatDashboard(req.tenantId).contacts });
+  });
+
   const frontendDist = path.join(process.cwd(), 'frontend', 'dist');
   if (fs.existsSync(frontendDist)) {
     app.use(express.static(frontendDist));

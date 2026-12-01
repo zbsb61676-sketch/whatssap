@@ -43,6 +43,14 @@ export const createWhatsAppRouter = (service) => {
   router.post('/campaigns/:id/resume', ctrl.resumeCampaign);
   router.delete('/campaigns/:id', ctrl.deleteCampaign);
 
+  router.get('/contacts/export.csv', ctrl.exportContactsCsv);
+
+  router.get('/developer', ctrl.getDeveloperConfig);
+  router.post('/developer/key', ctrl.generateDeveloperApiKey);
+  router.delete('/developer/key', ctrl.revokeDeveloperApiKey);
+  router.put('/developer/webhook', ctrl.updateDeveloperWebhook);
+  router.post('/developer/webhook/test', ctrl.testDeveloperWebhook);
+
   return router;
 };
 

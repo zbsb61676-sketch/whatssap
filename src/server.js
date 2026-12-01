@@ -41,6 +41,14 @@ httpServer.listen(PORT, HOST, async () => {
     if (typeof pingTimer.unref === 'function') pingTimer.unref();
     console.log(`[KeepAlive] Self-ping scheduled every 14m -> ${keepAliveUrl}`);
   }
+
+  const expiryTimer = setInterval(() => {
+    const expiring = ownerAuthService.checkExpiringPlans();
+    if (expiring.length > 0) {
+      whatsappService.notifyExpiringPlanUsers(expiring).catch(() => {});
+    }
+  }, 30 * 60 * 1000);
+  if (typeof expiryTimer.unref === 'function') expiryTimer.unref();
 });
 
 const handleShutdown = async () => {

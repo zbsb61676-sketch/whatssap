@@ -600,6 +600,47 @@ export function useWhatsAppSocket(tenantId) {
     [callApi, fetchStatus]
   );
 
+  const getDeveloperConfig = useCallback(() => callApi('/developer', { method: 'GET' }), [callApi]);
+
+  const generateDeveloperApiKey = useCallback(
+    () => callApi('/developer/key', { method: 'POST', body: {} }),
+    [callApi]
+  );
+
+  const revokeDeveloperApiKey = useCallback(
+    () => callApi('/developer/key', { method: 'DELETE' }),
+    [callApi]
+  );
+
+  const updateDeveloperWebhook = useCallback(
+    (updates) => callApi('/developer/webhook', { method: 'PUT', body: updates }),
+    [callApi]
+  );
+
+  const testDeveloperWebhook = useCallback(
+    () => callApi('/developer/webhook/test', { method: 'POST', body: {} }),
+    [callApi]
+  );
+
+  const exportContactsCsv = useCallback(async () => {
+    const res = await fetch(`${API_BASE}/api/whatsapp/contacts/export.csv`, {
+      credentials: 'include',
+      headers: { 'x-tenant-id': tenantRef.current },
+    });
+    if (!res.ok) {
+      throw new Error('Failed to export contacts CSV');
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `contacts-${tenantRef.current || 'workspace'}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }, []);
+
   const connect = useCallback(
     async (force = false) => {
       const data = await callApi('/connect', { body: { force } });
@@ -809,6 +850,12 @@ export function useWhatsAppSocket(tenantId) {
     pauseCampaign,
     resumeCampaign,
     deleteCampaign,
+    getDeveloperConfig,
+    generateDeveloperApiKey,
+    revokeDeveloperApiKey,
+    updateDeveloperWebhook,
+    testDeveloperWebhook,
+    exportContactsCsv,
     connect,
     requestPairingCode,
     sendMessage,

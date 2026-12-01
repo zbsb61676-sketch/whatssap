@@ -834,6 +834,43 @@ export class OwnerAuthService {
     return Object.values(SUBSCRIPTION_PLANS);
   }
 
+  checkExpiringPlans(windowMs = 24 * 3600 * 1000) {
+    const state = this.ensureStateShape();
+    const nowMs = Date.now();
+    const expiring = [];
+    let mutated = false;
+
+    for (const record of Object.values(state.users || {})) {
+      if (!record || record.id === 'owner' || record.suspended) continue;
+      if (!record.planId || record.planId === 'free' || !record.planExpiresAt) continue;
+      const expMs = Date.parse(record.planExpiresAt);
+      if (!Number.isFinite(expMs)) continue;
+      const remaining = expMs - nowMs;
+      if (remaining > 0 && remaining <= windowMs && record.expiryNotifiedFor !== record.planExpiresAt) {
+        record.expiryNotifiedFor = record.planExpiresAt;
+        mutated = true;
+        const plan = SUBSCRIPTION_PLANS[record.planId] || { name: record.planId };
+        const ownedTenantIds = Object.entries(state.tenantOwners || {})
+          .filter(([, oid]) => oid === record.id)
+          .map(([tid]) => tid);
+        expiring.push({
+          userId: record.id,
+          username: record.username,
+          planId: record.planId,
+          planName: plan.name,
+          planExpiresAt: record.planExpiresAt,
+          hoursRemaining: Math.max(1, Math.ceil(remaining / 3600000)),
+          ownedTenantIds,
+        });
+      }
+    }
+
+    if (mutated) {
+      this.persistStoredAuth(state);
+    }
+    return expiring;
+  }
+
   requestPlanUpgrade(user, { planId, note = '' } = {}) {
     if (!user || user.role === 'admin') {
       throw new ValidationError('Standard user account required.', 400);

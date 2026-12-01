@@ -280,6 +280,43 @@ export const createWhatsAppController = (service = defaultService) => ({
   deleteCampaign: (req, res) => {
     return res.json({ status: true, data: service.deleteCampaign(req.tenantId, req.params.id) });
   },
+
+  exportContactsCsv: (req, res) => {
+    const csv = service.exportContactsCsv(req.tenantId);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="contacts-${req.tenantId}.csv"`);
+    return res.send(csv);
+  },
+
+  getDeveloperConfig: (req, res) => {
+    return res.json({ status: true, data: service.getDeveloperConfig(req.tenantId) });
+  },
+
+  generateDeveloperApiKey: (req, res) => {
+    return res.json({ status: true, data: service.generateDeveloperApiKey(req.tenantId) });
+  },
+
+  revokeDeveloperApiKey: (req, res) => {
+    return res.json({ status: true, data: service.revokeDeveloperApiKey(req.tenantId) });
+  },
+
+  updateDeveloperWebhook: async (req, res, next) => {
+    try {
+      const updated = await service.updateDeveloperWebhook(req.tenantId, req.body ?? {});
+      return res.json({ status: true, data: updated });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  testDeveloperWebhook: async (req, res, next) => {
+    try {
+      const result = await service.testDeveloperWebhook(req.tenantId);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
 });
 
 export const whatsappController = createWhatsAppController();

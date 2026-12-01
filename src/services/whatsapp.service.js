@@ -54,6 +54,7 @@ import {
 import { parseReminderInput, ReminderService, reminderService } from './reminder.service.js';
 import { sessionSyncStore } from './session.sync.js';
 import { ttsService } from './tts.service.js';
+import { WebhookService, webhookService } from './webhook.service.js';
 
 export const SESSION_STATUS = Object.freeze({
   DISCONNECTED: 'DISCONNECTED',
@@ -191,6 +192,15 @@ export class WhatsAppService {
       this.alerts.emitAdminEvent = (ev, payload) => this.emitToAdmin(ev, payload);
       this.alerts.notifyAdminWhatsApp = (entry) => this.notifyAdminWhatsApp(entry);
     }
+    this.webhooks =
+      options.webhooks ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new WebhookService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+            onStateMutated: this.onStateMutated,
+          })
+        : webhookService);
     this.logger = options.logger ?? pino({ level: 'silent' });
     this.qrcodeLib = options.qrcodeLib ?? qrcode;
 
@@ -265,6 +275,7 @@ export class WhatsAppService {
     this.nemotron.deleteTenant(cleanTenantId);
     this.reminders.deleteTenant(cleanTenantId);
     this.campaigns.deleteTenant(cleanTenantId);
+    this.webhooks.deleteTenant(cleanTenantId);
     this.pacer.clearTenant(cleanTenantId);
     this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
       tenantId: cleanTenantId,
@@ -366,6 +377,79 @@ export class WhatsAppService {
     const res = this.campaigns.deleteCampaign(sanitizeTenantId(tenantId), campaignId);
     this.emitStatus(tenantId);
     return res;
+  }
+
+  getDeveloperConfig(tenantId) {
+    return this.webhooks.getPublicConfig(sanitizeTenantId(tenantId));
+  }
+
+  generateDeveloperApiKey(tenantId) {
+    return this.webhooks.generateApiKey(sanitizeTenantId(tenantId));
+  }
+
+  revokeDeveloperApiKey(tenantId) {
+    return this.webhooks.revokeApiKey(sanitizeTenantId(tenantId));
+  }
+
+  updateDeveloperWebhook(tenantId, updates) {
+    return this.webhooks.updateWebhookConfig(sanitizeTenantId(tenantId), updates);
+  }
+
+  testDeveloperWebhook(tenantId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    return this.webhooks.dispatchEvent(
+      cleanId,
+      'session_status',
+      { test: true, status: this.getStatus(cleanId).status },
+      { force: true }
+    );
+  }
+
+  exportContactsCsv(tenantId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const dashboard = this.nemotron.getChatDashboard(cleanId);
+    const csvEscape = (v) => {
+      const s = String(v ?? '').replace(/\r?\n/g, ' ');
+      return /[",]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const header = ['Name', 'JID', 'Messages', 'VIP', 'Tone', 'Last Modality', 'Paused', 'Last Message', 'Updated At'];
+    const rows = (dashboard.contacts || []).map((c) => [
+      c.pushName || '',
+      c.jid || '',
+      c.messageCount ?? 0,
+      c.isVip ? 'yes' : 'no',
+      c.toneOverride || 'default',
+      c.lastModality || 'text',
+      c.paused ? 'yes' : 'no',
+      c.lastMessage || '',
+      c.updatedAt || '',
+    ]);
+    return [header, ...rows].map((r) => r.map(csvEscape).join(',')).join('\n');
+  }
+
+  async notifyExpiringPlanUsers(expiringList = []) {
+    for (const item of expiringList) {
+      this.alerts.recordAlert({
+        type: 'plan_expiring',
+        severity: 'warn',
+        userId: item.userId,
+        message: `@${item.username}'s ${item.planName} expires in ~${item.hoursRemaining}h.`,
+      });
+      for (const tid of item.ownedTenantIds || []) {
+        const session = this.sessions.get(tid);
+        if (session?.status === SESSION_STATUS.CONNECTED && session?.sock?.user?.id) {
+          const selfJid = stripDeviceFromJid(session.sock.user.id);
+          if (isDirectChatJid(selfJid)) {
+            await session.sock
+              .sendMessage(selfJid, {
+                text: `⏰ *Plan Expiry Reminder:* Your *${item.planName}* expires in ~${item.hoursRemaining}h. Open *Plans & Billing* on your dashboard to renew!`,
+              })
+              .catch(() => {});
+            break;
+          }
+        }
+      }
+    }
   }
 
   getAiConfig(tenantId) {
@@ -946,6 +1030,11 @@ export class WhatsAppService {
             name,
             status: SESSION_STATUS.CONNECTED,
           });
+          this.webhooks.dispatchEvent(cleanTenantId, 'session_status', {
+            status: SESSION_STATUS.CONNECTED,
+            phoneNumber,
+            name,
+          }).catch(() => {});
           this.emitStatus(cleanTenantId);
           this.onStateMutated?.();
           sock.sendPresenceUpdate?.('available')?.catch?.(() => {});
@@ -1385,6 +1474,13 @@ export class WhatsAppService {
       isSelfChat,
       timestamp: this.formatTimestamp(),
     });
+    this.webhooks.dispatchEvent(cleanTenantId, 'incoming_message', {
+      remoteJid,
+      pushName: msg.pushName || null,
+      text: previewText,
+      mediaKind: mediaInfo?.kind || null,
+      isSelfChat,
+    }).catch(() => {});
 
     const quota = this.getQuota(cleanTenantId);
     if (quota?.suspended) {
@@ -1878,6 +1974,12 @@ export class WhatsAppService {
         pacing: this.pacer.getTenantStats(cleanTenantId, quota || {}),
       };
       this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', payload);
+      this.webhooks.dispatchEvent(cleanTenantId, 'autoreply_sent', {
+        to: payload.to,
+        replyText: payload.replyText,
+        model: payload.model,
+        replyFormat: payload.replyFormat,
+      }).catch(() => {});
       this.emitStatus(cleanTenantId);
       this.onStateMutated?.();
       return { replied: true, ...payload };
@@ -2028,6 +2130,12 @@ export class WhatsAppService {
         pacing: this.pacer.getTenantStats(cleanTenantId),
       };
       this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', payload);
+      this.webhooks.dispatchEvent(cleanTenantId, 'autoreply_sent', {
+        to: payload.to,
+        replyText: payload.replyText,
+        model: payload.model,
+        replyFormat: payload.replyFormat,
+      }).catch(() => {});
       this.emitStatus(cleanTenantId);
       return { replied: true, ...payload };
     } catch (error) {
@@ -2274,6 +2382,12 @@ export class WhatsAppService {
         pacing: this.pacer.getTenantStats(cleanTenantId),
       };
       this.emitToTenant(cleanTenantId, 'whatsapp:autoreply', payload);
+      this.webhooks.dispatchEvent(cleanTenantId, 'autoreply_sent', {
+        to: payload.to,
+        replyText: payload.replyText,
+        model: payload.model,
+        replyFormat: payload.replyFormat,
+      }).catch(() => {});
       this.emitStatus(cleanTenantId);
       this.onStateMutated?.();
       return { replied: true, ...payload };

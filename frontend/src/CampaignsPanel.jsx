@@ -68,7 +68,42 @@ export default function CampaignsPanel({
           </div>
         </div>
 
-        <label className="label">Recipients (one per line: <code>phone</code> or <code>phone, Name</code>)</label>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <label className="label" style={{ margin: 0 }}>
+            Recipients (one per line: <code>phone</code> or <code>phone, Name</code>)
+          </label>
+          <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+            Upload CSV / TXT
+            <input
+              type="file"
+              accept=".csv,.txt"
+              style={{ display: 'none' }}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                const text = await file.text();
+                const lines = text
+                  .split(/\r?\n+/)
+                  .map((l) => l.trim())
+                  .filter(Boolean);
+                const parsedLines = [];
+                for (let i = 0; i < lines.length; i += 1) {
+                  const row = lines[i];
+                  if (i === 0 && /phone|mobile|number|contact/i.test(row) && !/\d{7,}/.test(row)) {
+                    continue;
+                  }
+                  const cols = row.split(/[,\t|;]+/).map((c) => c.replace(/^"|"$/g, '').trim());
+                  if (cols[0]) {
+                    parsedLines.push(cols[1] ? `${cols[0]}, ${cols[1]}` : cols[0]);
+                  }
+                }
+                setRecipientsText((prev) => (prev.trim() ? `${prev.trim()}\n${parsedLines.join('\n')}` : parsedLines.join('\n')));
+                setFeedback({ type: 'success', text: `Loaded ${parsedLines.length} contacts from ${file.name}.` });
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
         <textarea
           rows={3}
           value={recipientsText}

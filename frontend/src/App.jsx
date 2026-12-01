@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import AdminPanel from './AdminPanel.jsx';
 import CampaignsPanel from './CampaignsPanel.jsx';
+import DeveloperPanel from './DeveloperPanel.jsx';
 import PlansPanel from './PlansPanel.jsx';
 import { useWhatsAppSocket } from './hooks/useWhatsAppSocket.js';
 
@@ -33,6 +34,7 @@ export default function App() {
   const [renameWorkspaceInput, setRenameWorkspaceInput] = useState('');
   const [showAdminPanel, setShowAdminPanel] = useState(false);
   const [showPlansPanel, setShowPlansPanel] = useState(false);
+  const [publicPlans, setPublicPlans] = useState([]);
   const [linkMethod, setLinkMethod] = useState('qr');
   const [pairingPhone, setPairingPhone] = useState('');
 
@@ -148,6 +150,12 @@ export default function App() {
     pauseCampaign,
     resumeCampaign,
     deleteCampaign,
+    getDeveloperConfig,
+    generateDeveloperApiKey,
+    revokeDeveloperApiKey,
+    updateDeveloperWebhook,
+    testDeveloperWebhook,
+    exportContactsCsv,
     connect,
     requestPairingCode,
     sendMessage,
@@ -235,6 +243,13 @@ export default function App() {
       cancelled = true;
     };
   }, [auth.authenticated, selectedChatJid, session.contacts, fetchChatHistory]);
+
+  useEffect(() => {
+    if (auth.authenticated) return;
+    fetchPlans()
+      .then((list) => setPublicPlans(Array.isArray(list) ? list : []))
+      .catch(() => {});
+  }, [auth.authenticated, fetchPlans]);
 
   useEffect(() => {
     if (!auth.authenticated || !tenantsLoaded) return;
@@ -511,7 +526,63 @@ export default function App() {
   if (!auth.authenticated) {
     const canRegister = auth.configured && auth.signupEnabled !== false;
     return (
-      <div className="auth-shell">
+      <div className="landing-shell">
+        {auth.configured && (
+          <div className="landing-hero">
+            <span className="eyebrow">Multi-User WhatsApp AI SaaS · Nemotron 3 Ultra</span>
+            <h1>WhatsApp AI Automation for Teams &amp; Creators</h1>
+            <p className="status-hint">
+              Connect up to multiple private WhatsApp numbers, enable AI auto-replies with Vision/Voice/PDF/Image generation, run paced 1-on-1 campaigns, and integrate via REST API &amp; webhooks.
+            </p>
+            <div className="landing-features">
+              <div className="landing-feat">🤖 <strong>Nemotron 3 Ultra AI</strong> — Text, Vision, Voice Notes, PDFs &amp; Stickers</div>
+              <div className="landing-feat">🔒 <strong>100% Private Workspaces</strong> — Isolated sessions, keys, and chat logs</div>
+              <div className="landing-feat">📣 <strong>Paced Campaigns</strong> — CSV upload, <code>{'{name}'}</code> tags, anti-ban delays</div>
+              <div className="landing-feat">⚡ <strong>ZapUPI &amp; Developer API</strong> — Instant Weekly/Monthly upgrades + webhooks</div>
+            </div>
+
+            {publicPlans.length > 0 && (
+              <div className="plans-grid" style={{ marginTop: 14 }}>
+                {publicPlans.map((p) => (
+                  <div key={p.id} className="plan-card">
+                    <div className="plan-card-top">
+                      <strong>{p.name}</strong>
+                      <span className="mini-pill mini-polite">{p.badge}</span>
+                    </div>
+                    <div className="plan-price">
+                      {p.priceInr === 0 ? (
+                        <strong>Free</strong>
+                      ) : (
+                        <>
+                          <strong>₹{p.priceInr}</strong>{' '}
+                          <span className="muted">/ {p.billingCycle === 'weekly' ? 'wk' : 'mo'}</span>
+                        </>
+                      )}
+                    </div>
+                    <ul className="plan-features">
+                      {(p.features || []).slice(0, 3).map((f, idx) => (
+                        <li key={idx}>✓ {f}</li>
+                      ))}
+                    </ul>
+                    {canRegister && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setAuthMode('register');
+                          setAuthError(null);
+                        }}
+                      >
+                        Get Started
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="card auth-card">
           <span className="eyebrow">Private Multi-User WhatsApp Gateway</span>
           <h1>WhatsApp &amp; Nemotron Gateway</h1>
@@ -1062,6 +1133,18 @@ export default function App() {
         pauseCampaign={pauseCampaign}
         resumeCampaign={resumeCampaign}
         deleteCampaign={deleteCampaign}
+        runAction={runAction}
+        busyAction={busyAction}
+        setFeedback={setFeedback}
+      />
+
+      <DeveloperPanel
+        tenantId={tenantId}
+        getDeveloperConfig={getDeveloperConfig}
+        generateDeveloperApiKey={generateDeveloperApiKey}
+        revokeDeveloperApiKey={revokeDeveloperApiKey}
+        updateDeveloperWebhook={updateDeveloperWebhook}
+        testDeveloperWebhook={testDeveloperWebhook}
         runAction={runAction}
         busyAction={busyAction}
         setFeedback={setFeedback}
@@ -2008,13 +2091,22 @@ export default function App() {
               Inspect persisted DM threads, modality triggers (Text / Image / Voice Note), and Friend vs. VIP tone stats.
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => runAction('refresh-chats', () => refreshStatus(tenantId))}
-          >
-            Refresh
-          </button>
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => runAction('export-csv', () => exportContactsCsv())}
+            >
+              Export CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => runAction('refresh-chats', () => refreshStatus(tenantId))}
+            >
+              Refresh
+            </button>
+          </div>
         </div>
 
         <div className="stats-grid">
