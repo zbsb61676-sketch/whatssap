@@ -538,6 +538,29 @@ export function useWhatsAppSocket(tenantId) {
     [callRootApi]
   );
 
+  const createZapUpiOrder = useCallback(
+    (payload) => callRootApi('/api/billing/zapupi/create-order', { method: 'POST', body: payload }),
+    [callRootApi]
+  );
+
+  const checkZapUpiOrder = useCallback(
+    async (orderId) => {
+      const res = await callRootApi(`/api/billing/zapupi/order/${encodeURIComponent(orderId)}`);
+      if (res?.user) {
+        setAuth((prev) => ({ ...prev, user: res.user }));
+      }
+      return res;
+    },
+    [callRootApi]
+  );
+
+  const fetchAdminBilling = useCallback(() => callRootApi('/api/admin/billing'), [callRootApi]);
+
+  const updateAdminBilling = useCallback(
+    (updates) => callRootApi('/api/admin/billing', { method: 'PATCH', body: updates }),
+    [callRootApi]
+  );
+
   const createCampaign = useCallback(
     async ({ name, message, recipients, scheduledAt }) => {
       const data = await callApi('/campaigns', {
@@ -778,6 +801,10 @@ export function useWhatsAppSocket(tenantId) {
     requestPlanUpgrade,
     fetchAdminAlerts,
     clearAdminAlerts,
+    createZapUpiOrder,
+    checkZapUpiOrder,
+    fetchAdminBilling,
+    updateAdminBilling,
     createCampaign,
     pauseCampaign,
     resumeCampaign,

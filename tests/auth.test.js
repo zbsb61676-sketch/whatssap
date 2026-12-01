@@ -10,6 +10,7 @@ import { createApp } from '../src/app.js';
 import { closeSocket, emitToTenant, initSocket } from '../src/core/socket.js';
 import { OwnerAuthService } from '../src/services/auth.service.js';
 import { WhatsAppService } from '../src/services/whatsapp.service.js';
+import { ZapUpiService } from '../src/services/zapupi.service.js';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'wa-auth-test-'));
@@ -495,4 +496,172 @@ test('Weekly & Monthly public plans, upgrade requests, admin alerts, and auto-ex
   assert.equal(expiredMe.data.user.planId, 'free');
   assert.equal(expiredMe.data.user.planStatus, 'expired');
   assert.equal(expiredMe.data.user.dailyMessageCap, 50);
+});
+
+test('ZapUPI checkout, IP-verified webhook, order-status verification, and idempotent plan activation work end-to-end', async (t) => {
+  const baseDir = createTempDir();
+  const authService = new OwnerAuthService({
+    sessionsBaseDir: baseDir,
+    envPassword: '',
+    envSecret: '',
+  });
+  const service = makeStubService(baseDir);
+
+  const zapCalls = [];
+  const zapUpiService = new ZapUpiService({
+    fetchFn: async (url, init) => {
+      const body = JSON.parse(init.body);
+      zapCalls.push({ url, body });
+      if (url.endsWith('/create-order')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              status: 'success',
+              order_id: body.order_id,
+              txn_id: 'ZAP_TXN_99',
+              environment: 'live',
+              payment_url: `https://pay.zapupi.com/pay/${body.order_id}`,
+            };
+          },
+        };
+      }
+      if (url.endsWith('/order-status')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              status: 'Success',
+              amount: '499.00',
+              txn_id: 'ZAP_TXN_99',
+              utr: '432100998877',
+            };
+          },
+        };
+      }
+      throw new Error(`Unexpected ZapUPI URL: ${url}`);
+    },
+  });
+
+  const app = createApp({ service, authService, zapUpiService, corsOrigin: true, disableAuthRateLimit: true });
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  t.after(async () => {
+    await service.shutdown();
+    await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  const adminToken = (
+    await (
+      await fetch(`${baseUrl}/api/auth/setup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: 'admin-password-123' }),
+      })
+    ).json()
+  ).data.token;
+
+  // Admin saves ZapUPI settings
+  const billCfgRes = await fetch(`${baseUrl}/api/admin/billing`, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      zapKey: 'zap_test_key_demo_1234',
+      allowedIp: '72.61.225.127',
+      enforceWebhookIp: true,
+    }),
+  });
+  assert.equal(billCfgRes.status, 200);
+  assert.equal((await billCfgRes.json()).data.configured, true);
+
+  // Register public user & create order for Monthly Pro (₹499)
+  const reg = (
+    await (
+      await fetch(`${baseUrl}/api/auth/register`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: 'meera', password: 'meera-password-123' }),
+      })
+    ).json()
+  ).data;
+
+  const orderRes = await fetch(`${baseUrl}/api/billing/zapupi/create-order`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${reg.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ planId: 'monthly_pro', customerMobile: '+91 9876543210' }),
+  });
+  assert.equal(orderRes.status, 201);
+  const orderData = (await orderRes.json()).data;
+  assert.equal(orderData.amountInr, 499);
+  assert.ok(orderData.paymentUrl.includes(orderData.orderId));
+  assert.equal(zapCalls[0].body.amount, 499);
+
+  // Spoofed webhook from unauthorized IP is rejected with 403
+  const spoofIpRes = await fetch(`${baseUrl}/api/billing/zapupi/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '1.2.3.4' },
+    body: JSON.stringify({
+      order_id: orderData.orderId,
+      status: 'Success',
+      amount: '499.00',
+      utr: 'FAKE',
+    }),
+  });
+  assert.equal(spoofIpRes.status, 403);
+
+  // Underpaid webhook from ZapUPI IP is rejected with 400
+  const underpaidRes = await fetch(`${baseUrl}/api/billing/zapupi/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '72.61.225.127' },
+    body: JSON.stringify({
+      order_id: orderData.orderId,
+      status: 'Success',
+      amount: '10.00',
+      utr: 'LOW123',
+    }),
+  });
+  assert.equal(underpaidRes.status, 400);
+
+  // Valid ZapUPI webhook -> verifies with order-status & activates Monthly Pro immediately
+  const okHook = await fetch(`${baseUrl}/api/billing/zapupi/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '72.61.225.127' },
+    body: JSON.stringify({
+      order_id: orderData.orderId,
+      status: 'Success',
+      txn_id: 'ZAP_TXN_99',
+      amount: '499.00',
+      utr: '432100998877',
+      environment: 'live',
+    }),
+  });
+  assert.equal(okHook.status, 200);
+  assert.equal((await okHook.json()).activated, true);
+
+  // Duplicate webhook is idempotent
+  const dupHook = await fetch(`${baseUrl}/api/billing/zapupi/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '72.61.225.127' },
+    body: JSON.stringify({
+      order_id: orderData.orderId,
+      status: 'Success',
+      amount: '499.00',
+      utr: '432100998877',
+    }),
+  });
+  assert.equal((await dupHook.json()).alreadyProcessed, true);
+
+  // User's active plan is now Monthly Pro with 500 msg cap & 3 workspaces
+  const meAfter = await (
+    await fetch(`${baseUrl}/api/auth/status`, { headers: { Authorization: `Bearer ${reg.token}` } })
+  ).json();
+  assert.equal(meAfter.data.user.planId, 'monthly_pro');
+  assert.equal(meAfter.data.user.dailyMessageCap, 500);
+  assert.equal(meAfter.data.user.maxTenants, 3);
 });

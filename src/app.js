@@ -8,6 +8,7 @@ import { createWhatsAppRouter } from './routes/whatsapp.routes.js';
 import { AUTH_COOKIE_NAME, ownerAuthService as defaultAuthService } from './services/auth.service.js';
 import { sanitizeTenantId, ValidationError } from './services/whatsapp.helpers.js';
 import { whatsappService as defaultService } from './services/whatsapp.service.js';
+import { extractClientIp, zapUpiService as defaultZapUpiService } from './services/zapupi.service.js';
 
 function setAuthCookie(req, res, token) {
   const isHttps = Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
@@ -50,6 +51,7 @@ function createAuthRateLimiter({ windowMs = 10 * 60 * 1000, maxAttempts = 40 } =
 export const createApp = (options = {}) => {
   const service = options.service ?? defaultService;
   const authService = options.authService === undefined ? defaultAuthService : options.authService;
+  const zapUpi = options.zapUpiService ?? defaultZapUpiService;
   const corsOrigin = options.corsOrigin ?? (process.env.CORS_ORIGIN || true);
 
   if (authService && typeof service?.setQuotaResolver === 'function') {
@@ -174,6 +176,192 @@ export const createApp = (options = {}) => {
     } catch (error) {
       return next(error);
     }
+  });
+
+  // ZapUPI Automated Checkout, Order Polling, and Verified Webhook
+  app.post('/api/billing/zapupi/create-order', requireAuth, async (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Billing is unavailable when auth is disabled.', 400);
+      if (req.user.role === 'admin') {
+        throw new ValidationError('Administrator account already has unlimited access.', 400);
+      }
+      const planId = String(req.body?.planId || '').trim();
+      const plan = authService.listPlans().find((p) => p.id === planId);
+      if (!plan || plan.id === 'free' || plan.priceInr <= 0) {
+        throw new ValidationError('Select a paid Weekly or Monthly plan to pay via ZapUPI.', 400);
+      }
+
+      const zapCfg = authService.getZapUpiConfig();
+      if (!zapCfg.configured) {
+        throw new ValidationError('ZapUPI payment gateway is not configured yet. Use Request Plan or contact admin.', 400);
+      }
+
+      const orderId = `ZAP_${req.user.id.slice(0, 10).toUpperCase()}_${Date.now()}`;
+      const baseUrl =
+        String(process.env.PUBLIC_BASE_URL || '').replace(/\/+$/, '') ||
+        `${req.protocol}://${req.get('host')}`;
+
+      const created = await zapUpi.createOrder({
+        zapKey: zapCfg.zapKey,
+        orderId,
+        amount: plan.priceInr,
+        customerMobile: req.body?.customerMobile,
+        remark: `${plan.name} | @${req.user.username}`,
+        webhookUrl: `${baseUrl}/api/billing/zapupi/webhook`,
+        successUrl: `${baseUrl}/?payment=success&order_id=${encodeURIComponent(orderId)}`,
+        failedUrl: `${baseUrl}/?payment=failed&order_id=${encodeURIComponent(orderId)}`,
+      });
+
+      const orderRecord = authService.saveBillingOrder({
+        orderId: created.orderId,
+        userId: req.user.id,
+        username: req.user.username,
+        planId: plan.id,
+        planName: plan.name,
+        billingCycle: plan.billingCycle,
+        expectedAmountInr: plan.priceInr,
+        txnId: created.txnId,
+        environment: created.environment,
+        paymentUrl: created.paymentUrl,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      });
+
+      return res.status(201).json({
+        status: true,
+        data: {
+          orderId: orderRecord.orderId,
+          paymentUrl: orderRecord.paymentUrl,
+          amountInr: orderRecord.expectedAmountInr,
+          environment: orderRecord.environment,
+          planName: orderRecord.planName,
+        },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.get('/api/billing/zapupi/order/:orderId', requireAuth, async (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Billing is unavailable when auth is disabled.', 400);
+      const order = authService.getBillingOrder(req.params.orderId);
+      if (!order) {
+        throw new ValidationError('Payment order not found.', 404);
+      }
+      if (req.user.role !== 'admin' && order.userId !== req.user.id) {
+        throw new ValidationError('You do not have permission to view this order.', 403);
+      }
+
+      if (order.status !== 'paid') {
+        const zapCfg = authService.getZapUpiConfig();
+        if (zapCfg.configured) {
+          const check = await zapUpi.checkOrderStatus({ zapKey: zapCfg.zapKey, orderId: order.orderId }).catch(() => null);
+          if (
+            check &&
+            check.status.toLowerCase() === 'success' &&
+            (check.amount === null || check.amount >= order.expectedAmountInr)
+          ) {
+            const paid = authService.markBillingOrderPaid(order.orderId, {
+              txnId: check.txnId,
+              utr: check.utr,
+              paidAmount: check.amount ?? order.expectedAmountInr,
+            });
+            service?.alerts?.recordAlert?.({
+              type: 'payment_success',
+              severity: 'info',
+              userId: order.userId,
+              message: `@${order.username} paid ₹${order.expectedAmountInr} for ${order.planName} (Order ${order.orderId}${check.utr ? `, UTR ${check.utr}` : ''}).`,
+            });
+            return res.json({ status: true, data: { order: paid.order, user: paid.user } });
+          }
+        }
+      }
+
+      const freshUser = authService.resolveRequestUser(req);
+      return res.json({ status: true, data: { order, user: freshUser } });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/api/billing/zapupi/webhook', async (req, res) => {
+    if (!authService) {
+      return res.status(200).json({ status: 'ignored' });
+    }
+    const body = req.body ?? {};
+    const orderId = String(body.order_id || '').trim();
+    const webhookStatus = String(body.status || '').trim();
+    const txnId = String(body.txn_id || '').trim();
+    const utr = String(body.utr || '').trim();
+    const environment = String(body.environment || '').trim().toLowerCase();
+    const amountNum = body.amount !== undefined ? Number(body.amount) : null;
+
+    if (!orderId) {
+      return res.status(200).json({ status: 'ignored' });
+    }
+
+    const zapCfg = authService.getZapUpiConfig();
+    if (zapCfg.enforceWebhookIp && zapCfg.allowedIp) {
+      const clientIp = extractClientIp(req);
+      if (clientIp !== zapCfg.allowedIp) {
+        return res.status(403).json({
+          status: false,
+          error: `Webhook source IP ${clientIp || 'unknown'} is not authorized.`,
+        });
+      }
+    }
+
+    const order = authService.getBillingOrder(orderId);
+    if (!order) {
+      return res.status(200).json({ status: 'ignored' });
+    }
+    if (order.status === 'paid') {
+      return res.status(200).json({ status: 'ok', alreadyProcessed: true });
+    }
+
+    if (webhookStatus.toLowerCase() !== 'success') {
+      authService.saveBillingOrder({
+        ...order,
+        lastWebhookStatus: webhookStatus || 'Failed',
+        updatedAt: new Date().toISOString(),
+      });
+      return res.status(200).json({ status: 'ok' });
+    }
+
+    if (amountNum !== null && (!Number.isFinite(amountNum) || amountNum < order.expectedAmountInr)) {
+      return res.status(400).json({ status: false, error: 'Paid amount is less than expected plan price.' });
+    }
+
+    // In live mode, also confirm via ZapUPI order-status API
+    const isTestOrder = environment === 'test' || order.environment === 'test';
+    if (!isTestOrder && zapCfg.configured) {
+      const verified = await zapUpi.checkOrderStatus({ zapKey: zapCfg.zapKey, orderId }).catch(() => null);
+      if (!verified || verified.status.toLowerCase() !== 'success') {
+        return res.status(400).json({ status: false, error: 'Order status could not be verified with ZapUPI.' });
+      }
+      if (verified.amount !== null && verified.amount < order.expectedAmountInr) {
+        return res.status(400).json({ status: false, error: 'Verified order amount mismatch.' });
+      }
+    }
+
+    const paid = authService.markBillingOrderPaid(orderId, {
+      txnId,
+      utr,
+      paidAmount: amountNum ?? order.expectedAmountInr,
+      environment: environment || order.environment,
+    });
+
+    if (paid && !paid.alreadyPaid) {
+      service?.alerts?.recordAlert?.({
+        type: 'payment_success',
+        severity: 'info',
+        userId: order.userId,
+        message: `@${order.username} paid ₹${order.expectedAmountInr} via ZapUPI (${isTestOrder ? 'test' : 'live'}) for ${order.planName}${utr ? ` · UTR ${utr}` : ''}.`,
+      });
+    }
+
+    return res.status(200).json({ status: 'ok', activated: true });
   });
 
   // Scoped tenant / workspace listing (only caller's workspaces for regular users; full fleet for admin)
@@ -397,6 +585,41 @@ export const createApp = (options = {}) => {
 
   app.delete('/api/admin/alerts', requireAuth, requireAdmin, (_req, res) => {
     res.json({ status: true, data: service?.alerts?.clearAlerts?.() ?? { cleared: true } });
+  });
+
+  app.get('/api/admin/billing', requireAuth, requireAdmin, (_req, res) => {
+    if (!authService) {
+      return res.json({ status: true, data: { configured: false, orders: [] } });
+    }
+    const zap = authService.getZapUpiConfig();
+    return res.json({
+      status: true,
+      data: {
+        configured: zap.configured,
+        zapKeyMasked: zap.zapKeyMasked,
+        allowedIp: zap.allowedIp,
+        enforceWebhookIp: zap.enforceWebhookIp,
+        orders: authService.listBillingOrders(30),
+      },
+    });
+  });
+
+  app.patch('/api/admin/billing', requireAuth, requireAdmin, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth service disabled', 400);
+      const updated = authService.updateZapUpiConfig(req.body ?? {});
+      return res.json({
+        status: true,
+        data: {
+          configured: updated.configured,
+          zapKeyMasked: updated.zapKeyMasked,
+          allowedIp: updated.allowedIp,
+          enforceWebhookIp: updated.enforceWebhookIp,
+        },
+      });
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.use('/api/whatsapp', requireAuth, tenantGuard, createWhatsAppRouter(service));

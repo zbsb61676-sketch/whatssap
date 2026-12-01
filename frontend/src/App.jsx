@@ -140,6 +140,10 @@ export default function App() {
     requestPlanUpgrade,
     fetchAdminAlerts,
     clearAdminAlerts,
+    createZapUpiOrder,
+    checkZapUpiOrder,
+    fetchAdminBilling,
+    updateAdminBilling,
     createCampaign,
     pauseCampaign,
     resumeCampaign,
@@ -673,8 +677,11 @@ export default function App() {
       {showPlansPanel && (
         <PlansPanel
           user={auth.user}
+          zapUpiEnabled={Boolean(auth.zapUpiEnabled)}
           fetchPlans={fetchPlans}
           requestPlanUpgrade={requestPlanUpgrade}
+          createZapUpiOrder={createZapUpiOrder}
+          checkZapUpiOrder={checkZapUpiOrder}
           onClose={() => setShowPlansPanel(false)}
         />
       )}
@@ -688,6 +695,8 @@ export default function App() {
           adminUpdateSettings={adminUpdateSettings}
           fetchAdminAlerts={fetchAdminAlerts}
           clearAdminAlerts={clearAdminAlerts}
+          fetchAdminBilling={fetchAdminBilling}
+          updateAdminBilling={updateAdminBilling}
           onSelectTenant={(tid) => {
             handleSwitchTenant(tid);
             setShowAdminPanel(false);

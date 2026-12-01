@@ -8,11 +8,17 @@ export default function AdminPanel({
   adminUpdateSettings,
   fetchAdminAlerts,
   clearAdminAlerts,
+  fetchAdminBilling,
+  updateAdminBilling,
   onSelectTenant,
   onClose,
 }) {
   const [data, setData] = useState(null);
   const [alertsData, setAlertsData] = useState({ alerts: [], runtime: null });
+  const [billingData, setBillingData] = useState(null);
+  const [zapKeyInput, setZapKeyInput] = useState('');
+  const [zapIpInput, setZapIpInput] = useState('72.61.225.127');
+  const [zapEnforceIp, setZapEnforceIp] = useState(true);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -33,14 +39,22 @@ export default function AdminPanel({
     setLoading(true);
     setError(null);
     try {
-      const [res, alertsRes] = await Promise.all([
+      const [res, alertsRes, billRes] = await Promise.all([
         fetchAdminUsers(),
         fetchAdminAlerts
           ? fetchAdminAlerts().catch(() => ({ alerts: [], runtime: null }))
           : Promise.resolve({ alerts: [], runtime: null }),
+        fetchAdminBilling
+          ? fetchAdminBilling().catch(() => null)
+          : Promise.resolve(null),
       ]);
       setData(res);
       setAlertsData(alertsRes || { alerts: [], runtime: null });
+      if (billRes) {
+        setBillingData(billRes);
+        setZapIpInput(billRes.allowedIp || '72.61.225.127');
+        setZapEnforceIp(billRes.enforceWebhookIp !== false);
+      }
       const nextDrafts = {};
       for (const u of res.users || []) {
         nextDrafts[u.id] = {
@@ -58,7 +72,7 @@ export default function AdminPanel({
     } finally {
       setLoading(false);
     }
-  }, [fetchAdminUsers, fetchAdminAlerts]);
+  }, [fetchAdminUsers, fetchAdminAlerts, fetchAdminBilling]);
 
   useEffect(() => {
     load();
@@ -194,6 +208,85 @@ export default function AdminPanel({
               )}
             </div>
           </div>
+
+          <form
+            className="admin-create-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              runAdminAction(
+                'save-zapupi',
+                async () => {
+                  await updateAdminBilling({
+                    ...(zapKeyInput.trim() ? { zapKey: zapKeyInput.trim() } : {}),
+                    allowedIp: zapIpInput.trim() || '72.61.225.127',
+                    enforceWebhookIp: zapEnforceIp,
+                  });
+                  setZapKeyInput('');
+                },
+                'Saved ZapUPI payment gateway settings.'
+              );
+            }}
+          >
+            <div className="admin-user-top">
+              <h4>
+                ZapUPI Payment Gateway{' '}
+                {billingData?.configured ? (
+                  <span className="mini-pill mini-polite">Configured ({billingData.zapKeyMasked})</span>
+                ) : (
+                  <span className="mini-pill mini-paused">Not Configured</span>
+                )}
+              </h4>
+              <span className="muted">
+                Webhook URL: <code>{typeof window !== 'undefined' ? `${window.location.origin}/api/billing/zapupi/webhook` : '/api/billing/zapupi/webhook'}</code>
+              </span>
+            </div>
+            <div className="split-inputs">
+              <div>
+                <label className="label">Zap Key</label>
+                <input
+                  type="password"
+                  value={zapKeyInput}
+                  onChange={(e) => setZapKeyInput(e.target.value)}
+                  placeholder={billingData?.configured ? 'Leave blank to keep saved Zap Key' : 'Paste zap... API key'}
+                />
+              </div>
+              <div>
+                <label className="label">Allowed Gateway IP (ZapUPI)</label>
+                <input
+                  type="text"
+                  value={zapIpInput}
+                  onChange={(e) => setZapIpInput(e.target.value)}
+                  placeholder="72.61.225.127"
+                />
+              </div>
+            </div>
+            <div className="btn-row" style={{ alignItems: 'center', marginTop: 6 }}>
+              <label className="checkbox-row" style={{ marginRight: 'auto' }}>
+                <input
+                  type="checkbox"
+                  checked={zapEnforceIp}
+                  onChange={(e) => setZapEnforceIp(e.target.checked)}
+                />
+                <span>Verify Webhook Source IP ({zapIpInput || '72.61.225.127'})</span>
+              </label>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={busyId === 'save-zapupi'}>
+                {busyId === 'save-zapupi' ? 'Saving...' : 'Save ZapUPI Settings'}
+              </button>
+            </div>
+            {(billingData?.orders || []).length > 0 && (
+              <div className="digest-list" style={{ maxHeight: 120, marginTop: 8 }}>
+                {billingData.orders.map((o) => (
+                  <div key={o.orderId} className="digest-item">
+                    <code>{o.orderId}</code> · @{o.username} · {o.planName} · ₹{o.expectedAmountInr} ·{' '}
+                    <span className={`mini-pill ${o.status === 'paid' ? 'mini-polite' : 'mini-paused'}`}>
+                      {o.status}
+                    </span>
+                    {o.utr ? ` · UTR ${o.utr}` : ''}
+                  </div>
+                ))}
+              </div>
+            )}
+          </form>
 
           <form className="admin-create-form" onSubmit={handleCreateUser}>
             <h4>Create User Account</h4>

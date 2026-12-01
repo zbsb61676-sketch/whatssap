@@ -1,8 +1,18 @@
 import { useEffect, useState } from 'react';
 
-export default function PlansPanel({ user, fetchPlans, requestPlanUpgrade, onClose }) {
+export default function PlansPanel({
+  user,
+  zapUpiEnabled = false,
+  fetchPlans,
+  requestPlanUpgrade,
+  createZapUpiOrder,
+  checkZapUpiOrder,
+  onClose,
+}) {
   const [plans, setPlans] = useState([]);
+  const [mobile, setMobile] = useState('');
   const [note, setNote] = useState('');
+  const [activeOrder, setActiveOrder] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const [message, setMessage] = useState(null);
   const [error, setError] = useState(null);
@@ -12,6 +22,62 @@ export default function PlansPanel({ user, fetchPlans, requestPlanUpgrade, onClo
       .then((list) => setPlans(Array.isArray(list) ? list : []))
       .catch((err) => setError(err.message));
   }, [fetchPlans]);
+
+  // Auto-check order status if user returned from ZapUPI checkout (?order_id=...)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !checkZapUpiOrder) return;
+    const params = new URLSearchParams(window.location.search);
+    const returnedOrderId = params.get('order_id');
+    if (returnedOrderId) {
+      checkZapUpiOrder(returnedOrderId)
+        .then((res) => {
+          setActiveOrder(res.order);
+          if (res.order?.status === 'paid') {
+            setMessage(`Payment confirmed! ${res.order.planName} is now active.`);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [checkZapUpiOrder]);
+
+  const handleZapPay = async (planId) => {
+    setBusyId(`zap-${planId}`);
+    setError(null);
+    setMessage(null);
+    try {
+      const order = await createZapUpiOrder({ planId, customerMobile: mobile });
+      setActiveOrder(order);
+      if (order.paymentUrl) {
+        window.open(order.paymentUrl, '_blank', 'noopener,noreferrer');
+      }
+      setMessage(
+        `ZapUPI order ${order.orderId} created (${order.environment} mode). Complete payment in the opened tab, then click "Verify Payment".`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleVerifyOrder = async () => {
+    if (!activeOrder?.orderId) return;
+    setBusyId('verify-order');
+    setError(null);
+    try {
+      const res = await checkZapUpiOrder(activeOrder.orderId);
+      setActiveOrder(res.order);
+      if (res.order?.status === 'paid') {
+        setMessage(`Payment verified! ${res.order.planName} is active now.`);
+      } else {
+        setMessage(`Order ${res.order.orderId} is currently "${res.order.status}". Waiting for ZapUPI confirmation.`);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleRequest = async (planId) => {
     setBusyId(planId);
@@ -56,15 +122,50 @@ export default function PlansPanel({ user, fetchPlans, requestPlanUpgrade, onClo
       {error && <div className="alert alert-error">{error}</div>}
       {message && <div className="alert alert-success">{message}</div>}
 
+      {activeOrder && activeOrder.status !== 'paid' && (
+        <div className="digest-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+          <span>
+            Order <code>{activeOrder.orderId}</code> · ₹{activeOrder.amountInr ?? activeOrder.expectedAmountInr} ·{' '}
+            <strong>{activeOrder.status || 'pending'}</strong>
+          </span>
+          <div className="btn-row">
+            {activeOrder.paymentUrl && (
+              <a className="btn btn-secondary btn-sm" href={activeOrder.paymentUrl} target="_blank" rel="noreferrer">
+                Open Pay Page
+              </a>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busyId === 'verify-order'}
+              onClick={handleVerifyOrder}
+            >
+              {busyId === 'verify-order' ? 'Checking...' : 'Verify Payment'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {user?.role !== 'admin' && (
-        <div style={{ marginBottom: 12 }}>
-          <label className="label">Optional Payment Ref / Contact Note for Admin Approval</label>
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="e.g. UPI Ref 123456 or +91 9876543210"
-          />
+        <div className="split-inputs" style={{ marginBottom: 10 }}>
+          <div>
+            <label className="label">UPI Mobile (optional, 10 digits)</label>
+            <input
+              type="tel"
+              value={mobile}
+              onChange={(e) => setMobile(e.target.value)}
+              placeholder="9876543210"
+            />
+          </div>
+          <div>
+            <label className="label">Or Manual Note for Admin Approval</label>
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Optional UPI ref / contact note"
+            />
+          </div>
         </div>
       )}
 
@@ -95,18 +196,26 @@ export default function PlansPanel({ user, fetchPlans, requestPlanUpgrade, onClo
                 ))}
               </ul>
               {user?.role !== 'admin' && p.id !== 'free' && (
-                <button
-                  type="button"
-                  className={`btn btn-sm ${isCurrent ? 'btn-secondary' : 'btn-primary'}`}
-                  disabled={busyId === p.id}
-                  onClick={() => handleRequest(p.id)}
-                >
-                  {busyId === p.id
-                    ? 'Sending...'
-                    : isCurrent
-                    ? `Renew ${p.billingCycle}`
-                    : `Request ${p.name}`}
-                </button>
+                <div className="btn-row">
+                  {zapUpiEnabled && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={busyId === `zap-${p.id}`}
+                      onClick={() => handleZapPay(p.id)}
+                    >
+                      {busyId === `zap-${p.id}` ? 'Opening...' : `Pay ₹${p.priceInr} (ZapUPI)`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${zapUpiEnabled ? 'btn-secondary' : isCurrent ? 'btn-secondary' : 'btn-primary'}`}
+                    disabled={busyId === p.id}
+                    onClick={() => handleRequest(p.id)}
+                  >
+                    {busyId === p.id ? 'Sending...' : zapUpiEnabled ? 'Request Manual' : isCurrent ? `Renew ${p.billingCycle}` : `Request ${p.name}`}
+                  </button>
+                </div>
               )}
               {isCurrent && p.id === 'free' && (
                 <span className="muted" style={{ fontSize: 12 }}>Active Base Tier</span>

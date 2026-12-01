@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sessionSyncStore } from './session.sync.js';
 import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
+import { ZAPUPI_DEFAULT_GATEWAY_IP } from './zapupi.service.js';
 
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export const AUTH_COOKIE_NAME = 'wa_owner_session';
@@ -227,6 +228,8 @@ export class OwnerAuthService {
       users: raw.users && typeof raw.users === 'object' ? { ...raw.users } : {},
       tenantOwners: raw.tenantOwners && typeof raw.tenantOwners === 'object' ? { ...raw.tenantOwners } : {},
       tenantLabels: raw.tenantLabels && typeof raw.tenantLabels === 'object' ? { ...raw.tenantLabels } : {},
+      billingOrders: raw.billingOrders && typeof raw.billingOrders === 'object' ? { ...raw.billingOrders } : {},
+      zapUpiConfig: raw.zapUpiConfig && typeof raw.zapUpiConfig === 'object' ? { ...raw.zapUpiConfig } : {},
     };
   }
 
@@ -864,13 +867,112 @@ export class OwnerAuthService {
     };
   }
 
+  getZapUpiConfig() {
+    const state = this.ensureStateShape();
+    const cfg = state.zapUpiConfig || {};
+    const zapKey = String(cfg.zapKey || process.env.ZAPUPI_KEY || '').trim();
+    const allowedIp = String(cfg.allowedIp || process.env.ZAPUPI_WEBHOOK_IP || ZAPUPI_DEFAULT_GATEWAY_IP).trim();
+    const enforceWebhookIp =
+      cfg.enforceWebhookIp !== undefined
+        ? Boolean(cfg.enforceWebhookIp)
+        : process.env.ZAPUPI_ENFORCE_IP !== 'false';
+    return {
+      zapKey,
+      configured: Boolean(zapKey),
+      zapKeyMasked: zapKey ? `${zapKey.slice(0, 6)}••••${zapKey.slice(-4)}` : '',
+      allowedIp,
+      enforceWebhookIp,
+    };
+  }
+
+  updateZapUpiConfig(updates = {}) {
+    const state = this.ensureStateShape();
+    const current = state.zapUpiConfig || {};
+    const next = { ...current };
+    if (updates.clearZapKey === true) {
+      next.zapKey = '';
+    } else if (typeof updates.zapKey === 'string' && updates.zapKey.trim()) {
+      next.zapKey = updates.zapKey.trim();
+    }
+    if (typeof updates.allowedIp === 'string' && updates.allowedIp.trim()) {
+      next.allowedIp = updates.allowedIp.trim();
+    }
+    if (typeof updates.enforceWebhookIp === 'boolean') {
+      next.enforceWebhookIp = updates.enforceWebhookIp;
+    }
+    state.zapUpiConfig = next;
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return this.getZapUpiConfig();
+  }
+
+  saveBillingOrder(order) {
+    const state = this.ensureStateShape();
+    state.billingOrders[order.orderId] = order;
+    // Keep last 200 orders cleanly
+    const keys = Object.keys(state.billingOrders);
+    if (keys.length > 200) {
+      for (const oldKey of keys.slice(0, keys.length - 200)) {
+        delete state.billingOrders[oldKey];
+      }
+    }
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return order;
+  }
+
+  getBillingOrder(orderId) {
+    const state = this.ensureStateShape();
+    return state.billingOrders?.[String(orderId || '').trim()] || null;
+  }
+
+  listBillingOrders(limit = 30) {
+    const state = this.ensureStateShape();
+    return Object.values(state.billingOrders || {})
+      .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
+      .slice(0, limit);
+  }
+
+  markBillingOrderPaid(orderId, { txnId = '', utr = '', paidAmount = null, environment = 'live' } = {}) {
+    const state = this.ensureStateShape();
+    const order = state.billingOrders?.[orderId];
+    if (!order) return null;
+    if (order.status === 'paid') {
+      const userRecord = state.users?.[order.userId];
+      return {
+        alreadyPaid: true,
+        order,
+        user: userRecord ? this.toPublicUser(userRecord) : null,
+      };
+    }
+
+    order.status = 'paid';
+    order.txnId = txnId || order.txnId || '';
+    order.utr = utr || '';
+    order.paidAmount = paidAmount ?? order.expectedAmountInr;
+    order.environment = environment || order.environment;
+    order.paidAt = new Date().toISOString();
+    state.billingOrders[orderId] = order;
+    state.updatedAt = order.paidAt;
+    this.persistStoredAuth(state);
+
+    const updatedUser = this.adminUpdateUser(order.userId, { planId: order.planId });
+    return {
+      alreadyPaid: false,
+      order,
+      user: updatedUser,
+    };
+  }
+
   getPublicStatus(req) {
     const user = this.resolveRequestUser(req);
+    const zap = this.getZapUpiConfig();
     return {
       configured: this.isConfigured(),
       authenticated: Boolean(user),
       source: this.getSource(),
       signupEnabled: this.isSignupEnabled(),
+      zapUpiEnabled: zap.configured,
       user: user || null,
     };
   }
