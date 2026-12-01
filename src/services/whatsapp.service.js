@@ -53,6 +53,7 @@ import {
 } from './postgres.auth.js';
 import { parseReminderInput, ReminderService, reminderService } from './reminder.service.js';
 import { sessionSyncStore } from './session.sync.js';
+import { TemplateService, templateService } from './template.service.js';
 import { ttsService } from './tts.service.js';
 import { WebhookService, webhookService } from './webhook.service.js';
 
@@ -201,6 +202,15 @@ export class WhatsAppService {
             onStateMutated: this.onStateMutated,
           })
         : webhookService);
+    this.templates =
+      options.templates ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new TemplateService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+            onStateMutated: this.onStateMutated,
+          })
+        : templateService);
     this.logger = options.logger ?? pino({ level: 'silent' });
     this.qrcodeLib = options.qrcodeLib ?? qrcode;
 
@@ -276,6 +286,7 @@ export class WhatsAppService {
     this.reminders.deleteTenant(cleanTenantId);
     this.campaigns.deleteTenant(cleanTenantId);
     this.webhooks.deleteTenant(cleanTenantId);
+    this.templates.deleteTenant(cleanTenantId);
     this.pacer.clearTenant(cleanTenantId);
     this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
       tenantId: cleanTenantId,
@@ -403,6 +414,58 @@ export class WhatsAppService {
       { test: true, status: this.getStatus(cleanId).status },
       { force: true }
     );
+  }
+
+  listTemplates(tenantId) {
+    return this.templates.listTemplates(sanitizeTenantId(tenantId));
+  }
+
+  createTemplate(tenantId, payload = {}) {
+    return this.templates.createTemplate(sanitizeTenantId(tenantId), payload);
+  }
+
+  deleteTemplate(tenantId, templateId) {
+    return this.templates.deleteTemplate(sanitizeTenantId(tenantId), templateId);
+  }
+
+  async captureInboundLead(tenantId, { phone, name = '', source = 'webhook', stage = 'new', welcomeMessage = '' } = {}) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const jid = toWhatsAppChatId(phone);
+    const cleanName = String(name ?? '').trim();
+    const tagRes = this.nemotron.setContactTag(cleanId, jid, stage || 'new');
+
+    let welcomeResult = null;
+    const rawWelcome = String(welcomeMessage ?? '').trim();
+    if (rawWelcome) {
+      const rendered = rawWelcome
+        .replace(/\{\{?\s*name\s*\}\}?/gi, cleanName || 'there')
+        .replace(/\{\{?\s*source\s*\}\}?/gi, String(source || 'website'));
+      welcomeResult = await this.sendMessage(cleanId, {
+        phone,
+        message: rendered,
+      });
+    }
+
+    this.webhooks
+      .dispatchEvent(cleanId, 'lead_captured', {
+        jid,
+        phone: extractPhoneFromJid(jid),
+        name: cleanName || null,
+        source: String(source || 'webhook'),
+        leadStage: tagRes.leadStage,
+        welcomeSent: Boolean(welcomeResult),
+      })
+      .catch(() => {});
+
+    this.emitStatus(cleanId);
+    return {
+      jid,
+      name: cleanName || null,
+      source: String(source || 'webhook'),
+      leadStage: tagRes.leadStage,
+      welcomeSent: Boolean(welcomeResult),
+      messageId: welcomeResult?.messageId || null,
+    };
   }
 
   exportContactsCsv(tenantId) {
@@ -2398,6 +2461,16 @@ export class WhatsAppService {
         model: payload.model,
         replyFormat: payload.replyFormat,
       }).catch(() => {});
+      if (!isSelfChat) {
+        const qual = this.nemotron.autoQualifyContact(cleanTenantId, safeJid, combinedText, aiResult.replyText);
+        if (qual?.updated) {
+          this.webhooks.dispatchEvent(cleanTenantId, 'lead_qualified', {
+            jid: qual.jid,
+            leadStage: qual.leadStage,
+            triggerText: combinedText.slice(0, 200),
+          }).catch(() => {});
+        }
+      }
       this.emitStatus(cleanTenantId);
       this.onStateMutated?.();
       return { replied: true, ...payload };

@@ -93,6 +93,7 @@ export default function App() {
   const [aiMaxTokens, setAiMaxTokens] = useState(1024);
   const [aiSkipQuietHours, setAiSkipQuietHours] = useState(false);
   const [aiAdaptiveTone, setAiAdaptiveTone] = useState(true);
+  const [aiAutoQualify, setAiAutoQualify] = useState(false);
   const [aiMediaRepliesEnabled, setAiMediaRepliesEnabled] = useState(true);
   const [aiVisionModel, setAiVisionModel] = useState('nvidia/nemotron-3.5-super-vl-120b-a12b');
   const [aiAudioModel, setAiAudioModel] = useState('nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
@@ -143,6 +144,8 @@ export default function App() {
   const [leadFilter, setLeadFilter] = useState('all');
   const [followUpWhen, setFollowUpWhen] = useState('24h');
   const [followUpMessage, setFollowUpMessage] = useState('');
+  const [templates, setTemplates] = useState([]);
+  const [newTemplateName, setNewTemplateName] = useState('');
 
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [authUsername, setAuthUsername] = useState('');
@@ -208,6 +211,12 @@ export default function App() {
     clearCatchupDigest,
     createReminder,
     deleteReminder,
+    listTemplates,
+    createTemplate,
+    deleteTemplate,
+    listTenantSeats,
+    addTenantSeat,
+    removeTenantSeat,
     testVoice,
     generateImagePreview,
     refreshStatus,
@@ -229,6 +238,7 @@ export default function App() {
     setAiMaxTokens(session.ai.maxTokens ?? 1024);
     setAiSkipQuietHours(Boolean(session.ai.skipQuietHours));
     setAiAdaptiveTone(session.ai.adaptiveTone !== false);
+    setAiAutoQualify(Boolean(session.ai.autoQualifyLeads));
     setAiMediaRepliesEnabled(session.ai.mediaRepliesEnabled !== false);
     setAiVisionModel(session.ai.visionModel || 'nvidia/nemotron-3.5-super-vl-120b-a12b');
     setAiAudioModel(session.ai.audioModel || 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning');
@@ -416,6 +426,7 @@ export default function App() {
     maxTokens: Number(aiMaxTokens),
     skipQuietHours: aiSkipQuietHours,
     adaptiveTone: aiAdaptiveTone,
+    autoQualifyLeads: aiAutoQualify,
     mediaRepliesEnabled: aiMediaRepliesEnabled,
     visionModel: aiVisionModel,
     audioModel: aiAudioModel,
@@ -445,6 +456,11 @@ export default function App() {
     humanTakeoverEnabled,
     humanTakeoverMinutes: Number(humanTakeoverMinutes),
   });
+
+  useEffect(() => {
+    if (!auth.authenticated || !tenantId) return;
+    listTemplates().then((list) => setTemplates(Array.isArray(list) ? list : [])).catch(() => {});
+  }, [auth.authenticated, tenantId, listTemplates]);
 
   const handleSaveAiConfig = async (e) => {
     e.preventDefault();
@@ -1222,13 +1238,59 @@ export default function App() {
               required
             />
 
-            <label className="label">Message Text</label>
+            <div className="template-row">
+              <label className="label" style={{ margin: 0 }}>Message Text</label>
+              <div className="btn-row">
+                {templates.length > 0 && (
+                  <select
+                    className="tone-select"
+                    defaultValue=""
+                    onChange={(e) => {
+                      const tpl = templates.find((t) => t.id === e.target.value);
+                      if (tpl) setMessageText(tpl.body);
+                      e.target.value = '';
+                    }}
+                  >
+                    <option value="">Insert template...</option>
+                    {templates.map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}</option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
             <textarea
               rows={4}
               placeholder="Write your WhatsApp message..."
               value={messageText}
               onChange={(e) => setMessageText(e.target.value)}
             />
+            {messageText.trim() && (
+              <div className="template-row">
+                <input
+                  type="text"
+                  placeholder="Save as template name..."
+                  value={newTemplateName}
+                  onChange={(e) => setNewTemplateName(e.target.value)}
+                  style={{ flex: 1, minWidth: 160 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={!newTemplateName.trim() || busyAction === 'save-tpl'}
+                  onClick={() =>
+                    runAction('save-tpl', async () => {
+                      const saved = await createTemplate({ name: newTemplateName.trim(), body: messageText });
+                      setTemplates((prev) => [saved, ...prev]);
+                      setNewTemplateName('');
+                      setFeedback({ type: 'success', text: `Saved template "${saved.name}".` });
+                    })
+                  }
+                >
+                  Save Template
+                </button>
+              </div>
+            )}
 
             <label className="label">Optional Attachments (Images: png/jpg/webp; Others: PDF)</label>
             <div className="attachment-inputs">
@@ -1312,6 +1374,7 @@ export default function App() {
         <Suspense fallback={<div className="card">Loading campaigns...</div>}>
           <CampaignsPanel
             campaigns={session.campaigns || []}
+            templates={templates}
             isConnected={isConnected}
             maxRecipients={auth.user?.campaignMaxRecipients ?? 25}
             createCampaign={createCampaign}
@@ -1334,6 +1397,9 @@ export default function App() {
             revokeDeveloperApiKey={revokeDeveloperApiKey}
             updateDeveloperWebhook={updateDeveloperWebhook}
             testDeveloperWebhook={testDeveloperWebhook}
+            listTenantSeats={listTenantSeats}
+            addTenantSeat={addTenantSeat}
+            removeTenantSeat={removeTenantSeat}
             runAction={runAction}
             busyAction={busyAction}
             setFeedback={setFeedback}
@@ -1388,6 +1454,15 @@ export default function App() {
                 onChange={(e) => setAiAdaptiveTone(e.target.checked)}
               />
               <span>Adaptive Vibe &amp; Savage Mode (match tone &amp; clap back at slang)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiAutoQualify}
+                onChange={(e) => setAiAutoQualify(e.target.checked)}
+              />
+              <span>AI Auto-Qualify Leads (auto-tag New / Interested / Follow-Up / Converted &amp; fire webhook)</span>
             </label>
 
             <label className="checkbox-row">
@@ -2348,6 +2423,31 @@ export default function App() {
             </strong>
           </div>
         </div>
+
+        {contacts.length > 0 && (
+          <div className="funnel-grid">
+            {[
+              { id: 'new', label: 'New Leads' },
+              { id: 'interested', label: 'Interested' },
+              { id: 'follow_up', label: 'Follow-Up' },
+              { id: 'converted', label: 'Converted' },
+            ].map((stage) => {
+              const count = contacts.filter((c) => c.leadStage === stage.id).length;
+              const pct = Math.round((count / contacts.length) * 100);
+              return (
+                <div key={stage.id} className="funnel-tile">
+                  <div className="funnel-tile-top">
+                    <span>{stage.label}</span>
+                    <span>{count} ({pct}%)</span>
+                  </div>
+                  <div className="funnel-bar-track">
+                    <div className="funnel-bar-fill" style={{ width: `${pct}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
 
         <div className="chat-viewer-grid">
           <div className="chat-list-pane">

@@ -35,6 +35,10 @@ export const createWhatsAppRouter = (service) => {
   router.post('/reminders', ctrl.createReminder);
   router.delete('/reminders/:id', ctrl.cancelReminder);
 
+  router.get('/templates', ctrl.listTemplates);
+  router.post('/templates', ctrl.createTemplate);
+  router.delete('/templates/:id', ctrl.deleteTemplate);
+
   router.post('/voice-test', ctrl.testVoice);
   router.post('/image-generate', ctrl.generateImage);
 

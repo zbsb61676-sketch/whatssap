@@ -235,6 +235,27 @@ export const createWhatsAppController = (service = defaultService) => ({
     return res.json({ status: true, data: result });
   },
 
+  listTemplates: (req, res) => {
+    return res.json({
+      status: true,
+      data: service.listTemplates(req.tenantId),
+    });
+  },
+
+  createTemplate: (req, res, next) => {
+    try {
+      const entry = service.createTemplate(req.tenantId, req.body ?? {});
+      return res.status(201).json({ status: true, data: entry });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  deleteTemplate: (req, res) => {
+    const result = service.deleteTemplate(req.tenantId, req.params.id);
+    return res.json({ status: true, data: result });
+  },
+
   testVoice: async (req, res, next) => {
     try {
       const { text, voice, autoLanguageVoice, isVip } = req.body ?? {};

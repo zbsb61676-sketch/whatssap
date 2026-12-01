@@ -298,6 +298,7 @@ export class NemotronService {
       humanTakeoverEnabled: true,
       humanTakeoverMinutes: DEFAULT_HUMAN_TAKEOVER_MINUTES,
       adaptiveTone: true,
+      autoQualifyLeads: false,
       mediaRepliesEnabled: process.env.NEMOTRON_MEDIA_ENABLED !== 'false',
       visionModel: (process.env.NEMOTRON_VISION_MODEL || NEMOTRON_DEFAULT_VISION_MODEL).trim(),
       audioModel: (process.env.NEMOTRON_AUDIO_MODEL || NEMOTRON_DEFAULT_AUDIO_MODEL).trim(),
@@ -643,6 +644,10 @@ export class NemotronService {
         updates.adaptiveTone !== undefined
           ? Boolean(updates.adaptiveTone)
           : current.adaptiveTone !== false,
+      autoQualifyLeads:
+        updates.autoQualifyLeads !== undefined
+          ? Boolean(updates.autoQualifyLeads)
+          : Boolean(current.autoQualifyLeads),
       mediaRepliesEnabled:
         updates.mediaRepliesEnabled !== undefined
           ? Boolean(updates.mediaRepliesEnabled)
@@ -1090,6 +1095,48 @@ export class NemotronService {
     return { jid: canonical, leadStage: normalizedStage };
   }
 
+  classifyLeadIntent(userText = '', replyText = '') {
+    const combined = `${userText} ${replyText}`.toLowerCase();
+    if (/\b(paid|payment done|transferred|sent money|upi done|confirmed|order placed|purchased)\b/.test(combined)) {
+      return 'converted';
+    }
+    if (/\b(later|tomorrow|next week|call me|send details|brochure|let me think|follow up)\b/.test(combined)) {
+      return 'follow_up';
+    }
+    if (/\b(price|pricing|cost|plan|buy|demo|quote|book|order|trial|subscribe|how much|fees|charge)\b/.test(combined)) {
+      return 'interested';
+    }
+    if (String(userText).trim().length > 0) {
+      return 'new';
+    }
+    return '';
+  }
+
+  autoQualifyContact(tenantId, target, userText = '', replyText = '') {
+    const config = this.getConfig(tenantId);
+    if (!config.autoQualifyLeads) return { updated: false, leadStage: '' };
+
+    const canonical = normalizeContactIdentifier(target);
+    const { cleanTenantId, tagsMap } = this.ensureTenantStorageLoaded(tenantId);
+    const currentStage = tagsMap.get(canonical)?.stage || '';
+    if (currentStage === 'converted' || currentStage === 'archived') {
+      return { updated: false, leadStage: currentStage };
+    }
+
+    const detected = this.classifyLeadIntent(userText, replyText);
+    const rank = { '': 0, new: 1, follow_up: 2, interested: 3, converted: 4 };
+    if (!detected || (rank[detected] ?? 0) <= (rank[currentStage] ?? 0)) {
+      return { updated: false, leadStage: currentStage };
+    }
+
+    tagsMap.set(canonical, {
+      stage: detected,
+      updatedAt: new Date().toISOString(),
+    });
+    this.persistTenantStorage(cleanTenantId);
+    return { updated: true, jid: canonical, leadStage: detected };
+  }
+
   resolveContactTonePreference(config, senderJid, altJid = null) {
     const overrides =
       config.contactToneOverrides && typeof config.contactToneOverrides === 'object'
@@ -1186,9 +1233,27 @@ export class NemotronService {
   getChatDashboard(tenantId) {
     const { cleanTenantId, statsObj, catchupList } = this.ensureTenantStorageLoaded(tenantId);
     const config = this.getConfig(cleanTenantId);
+    const contacts = this.listContacts(cleanTenantId);
+    const leadFunnel = {
+      total: contacts.length,
+      new: 0,
+      interested: 0,
+      follow_up: 0,
+      converted: 0,
+      archived: 0,
+      untagged: 0,
+    };
+    for (const c of contacts) {
+      if (c.leadStage && Object.prototype.hasOwnProperty.call(leadFunnel, c.leadStage)) {
+        leadFunnel[c.leadStage] += 1;
+      } else {
+        leadFunnel.untagged += 1;
+      }
+    }
     return {
       stats: { ...this.defaultStats(), ...statsObj },
-      contacts: this.listContacts(cleanTenantId),
+      leadFunnel,
+      contacts,
       catchupDigest: [...catchupList].reverse(),
       busyMode: {
         enabled: Boolean(config.busyModeEnabled),

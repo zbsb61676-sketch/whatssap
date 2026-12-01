@@ -228,6 +228,7 @@ export class OwnerAuthService {
       users: raw.users && typeof raw.users === 'object' ? { ...raw.users } : {},
       tenantOwners: raw.tenantOwners && typeof raw.tenantOwners === 'object' ? { ...raw.tenantOwners } : {},
       tenantLabels: raw.tenantLabels && typeof raw.tenantLabels === 'object' ? { ...raw.tenantLabels } : {},
+      tenantSeats: raw.tenantSeats && typeof raw.tenantSeats === 'object' ? { ...raw.tenantSeats } : {},
       billingOrders: raw.billingOrders && typeof raw.billingOrders === 'object' ? { ...raw.billingOrders } : {},
       zapUpiConfig: raw.zapUpiConfig && typeof raw.zapUpiConfig === 'object' ? { ...raw.zapUpiConfig } : {},
     };
@@ -649,19 +650,26 @@ export class OwnerAuthService {
     const cleanId = sanitizeTenantId(tenantId);
     if (user.role === 'admin') return true;
     const state = this.ensureStateShape();
-    return state.tenantOwners?.[cleanId] === user.id;
+    if (state.tenantOwners?.[cleanId] === user.id) return true;
+    const seats = state.tenantSeats?.[cleanId];
+    return Array.isArray(seats) && seats.some((s) => s.username === user.id);
   }
 
   listOwnedTenantIds(user) {
     if (!user) return [];
     const state = this.ensureStateShape();
-    const result = [];
+    const result = new Set();
     for (const [tid, ownerId] of Object.entries(state.tenantOwners || {})) {
       if (ownerId === user.id) {
-        result.push(tid);
+        result.add(tid);
       }
     }
-    return result.sort();
+    for (const [tid, seats] of Object.entries(state.tenantSeats || {})) {
+      if (Array.isArray(seats) && seats.some((s) => s.username === user.id)) {
+        result.add(tid);
+      }
+    }
+    return Array.from(result).sort();
   }
 
   getQuotaForTenant(tenantId) {
@@ -754,9 +762,76 @@ export class OwnerAuthService {
     const state = this.ensureStateShape();
     delete state.tenantOwners[cleanId];
     delete state.tenantLabels[cleanId];
+    delete state.tenantSeats[cleanId];
     state.updatedAt = new Date().toISOString();
     this.persistStoredAuth(state);
     return { deleted: true, tenantId: cleanId };
+  }
+
+  listTenantSeats(user, tenantId) {
+    const cleanId = sanitizeTenantId(tenantId);
+    if (!this.canAccessTenant(user, cleanId)) {
+      throw new ValidationError('Access denied for this workspace.', 403);
+    }
+    const state = this.ensureStateShape();
+    return Array.isArray(state.tenantSeats?.[cleanId]) ? state.tenantSeats[cleanId] : [];
+  }
+
+  addTenantSeat(user, tenantId, { username = '', role = 'agent' } = {}) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const state = this.ensureStateShape();
+    const ownerId = state.tenantOwners?.[cleanId] || 'owner';
+    if (user.role !== 'admin' && ownerId !== user.id) {
+      throw new ValidationError('Only the workspace owner or admin can manage team seats.', 403);
+    }
+
+    const targetUsername = normalizeUsername(username);
+    if (!targetUsername || !state.users?.[targetUsername]) {
+      throw new ValidationError('User account not found. Ask your teammate to create an account first.', 404);
+    }
+    if (targetUsername === ownerId) {
+      throw new ValidationError('Workspace owner already has full access.', 400);
+    }
+
+    const seats = Array.isArray(state.tenantSeats?.[cleanId]) ? [...state.tenantSeats[cleanId]] : [];
+    const seatRole = role === 'manager' ? 'manager' : 'agent';
+    const maxSeats = user.role === 'admin' ? 25 : Math.max(1, Number(user.maxTenants ?? 3) * 2);
+
+    const existingIdx = seats.findIndex((s) => s.username === targetUsername);
+    if (existingIdx >= 0) {
+      seats[existingIdx] = { ...seats[existingIdx], role: seatRole };
+    } else {
+      if (seats.length >= maxSeats) {
+        throw new ValidationError(`Team seat limit reached (${maxSeats}) for your current plan.`, 403);
+      }
+      seats.push({
+        username: targetUsername,
+        displayName: state.users[targetUsername].displayName || targetUsername,
+        role: seatRole,
+        addedAt: new Date().toISOString(),
+      });
+    }
+
+    state.tenantSeats[cleanId] = seats;
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return seats;
+  }
+
+  removeTenantSeat(user, tenantId, targetUsername) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const state = this.ensureStateShape();
+    const ownerId = state.tenantOwners?.[cleanId] || 'owner';
+    if (user.role !== 'admin' && ownerId !== user.id) {
+      throw new ValidationError('Only the workspace owner or admin can remove team seats.', 403);
+    }
+    const cleanUser = normalizeUsername(targetUsername);
+    const seats = Array.isArray(state.tenantSeats?.[cleanId]) ? state.tenantSeats[cleanId] : [];
+    const next = seats.filter((s) => s.username !== cleanUser);
+    state.tenantSeats[cleanId] = next;
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return next;
   }
 
   listUsers() {

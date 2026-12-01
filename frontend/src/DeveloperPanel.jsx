@@ -7,6 +7,9 @@ export default function DeveloperPanel({
   revokeDeveloperApiKey,
   updateDeveloperWebhook,
   testDeveloperWebhook,
+  listTenantSeats,
+  addTenantSeat,
+  removeTenantSeat,
   runAction,
   busyAction,
   setFeedback,
@@ -17,6 +20,9 @@ export default function DeveloperPanel({
   const [webhookSecret, setWebhookSecret] = useState('');
   const [enabled, setEnabled] = useState(false);
   const [events, setEvents] = useState(['incoming_message', 'autoreply_sent', 'session_status']);
+  const [seats, setSeats] = useState([]);
+  const [seatUser, setSeatUser] = useState('');
+  const [seatRole, setSeatRole] = useState('agent');
 
   const load = useCallback(async () => {
     if (!tenantId) return;
@@ -26,10 +32,14 @@ export default function DeveloperPanel({
       setWebhookUrl(data.webhookUrl || '');
       setEnabled(Boolean(data.enabled));
       setEvents(Array.isArray(data.events) ? data.events : ['incoming_message', 'autoreply_sent', 'session_status']);
+      if (listTenantSeats) {
+        const seatList = await listTenantSeats(tenantId).catch(() => []);
+        setSeats(Array.isArray(seatList) ? seatList : []);
+      }
     } catch {
       // Ignore initial load error
     }
-  }, [tenantId, getDeveloperConfig]);
+  }, [tenantId, getDeveloperConfig, listTenantSeats]);
 
   useEffect(() => {
     setFreshKey('');
@@ -153,7 +163,7 @@ export default function DeveloperPanel({
           />
 
           <div className="btn-row">
-            {['incoming_message', 'autoreply_sent', 'session_status'].map((ev) => (
+            {['incoming_message', 'autoreply_sent', 'session_status', 'lead_captured', 'lead_qualified'].map((ev) => (
               <label key={ev} className="checkbox-row" style={{ fontSize: 12 }}>
                 <input
                   type="checkbox"
@@ -195,6 +205,78 @@ export default function DeveloperPanel({
             </button>
           </div>
         </form>
+      </div>
+
+      <div className="seats-box">
+        <div>
+          <h3>Inbound Lead Capture Webhook (Forms / Shopify / Zapier)</h3>
+          <p className="muted">
+            POST leads to automatically tag them in CRM and send a paced welcome message.
+          </p>
+          <pre className="code-snippet">{`curl -X POST ${apiOrigin}/api/v1/leads/capture \\
+  -H "Authorization: Bearer YOUR_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"phone":"9876543210","name":"Asha","source":"website","welcomeMessage":"Hi {{name}}, thanks for reaching out!"}'`}</pre>
+        </div>
+
+        {addTenantSeat && (
+          <div>
+            <h3>Workspace Team Seats</h3>
+            <p className="muted">
+              Invite teammates (who have signed up) to share access to <code>{tenantId}</code>.
+            </p>
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!seatUser.trim()) return;
+                runAction('seat-add', async () => {
+                  const next = await addTenantSeat(tenantId, { username: seatUser.trim(), role: seatRole });
+                  setSeats(Array.isArray(next) ? next : []);
+                  setSeatUser('');
+                  setFeedback({ type: 'success', text: `Added @${seatUser.trim()} to ${tenantId}.` });
+                });
+              }}
+            >
+              <input
+                type="text"
+                placeholder="Teammate username"
+                value={seatUser}
+                onChange={(e) => setSeatUser(e.target.value)}
+              />
+              <select className="tone-select" value={seatRole} onChange={(e) => setSeatRole(e.target.value)}>
+                <option value="agent">Agent</option>
+                <option value="manager">Manager</option>
+              </select>
+              <button type="submit" className="btn btn-primary btn-sm" disabled={busyAction === 'seat-add'}>
+                Invite Seat
+              </button>
+            </form>
+            {seats.length > 0 && (
+              <div className="followup-list">
+                {seats.map((s) => (
+                  <div key={s.username} className="followup-item">
+                    <span>
+                      <strong>@{s.username}</strong> ({s.role})
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        runAction(`seat-del-${s.username}`, async () => {
+                          const next = await removeTenantSeat(tenantId, s.username);
+                          setSeats(Array.isArray(next) ? next : []);
+                        })
+                      }
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

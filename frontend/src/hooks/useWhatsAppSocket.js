@@ -822,6 +822,59 @@ export function useWhatsAppSocket(tenantId) {
     [callApi, appendLog]
   );
 
+  const listTemplates = useCallback(async () => {
+    return callApi('/templates', { method: 'GET' });
+  }, [callApi]);
+
+  const createTemplate = useCallback(
+    async ({ name, category, body }) => {
+      const data = await callApi('/templates', { body: { name, category, body } });
+      appendLog('POST /templates', `Saved template "${data.name}"`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const deleteTemplate = useCallback(
+    async (id) => {
+      const data = await callApi(`/templates/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      appendLog('DELETE /templates', `Removed template #${id}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
+  const listTenantSeats = useCallback(
+    async (tid = tenantId) => {
+      return callRootApi(`/api/tenants/${encodeURIComponent(tid)}/seats`, { method: 'GET' });
+    },
+    [callRootApi, tenantId]
+  );
+
+  const addTenantSeat = useCallback(
+    async (tid, { username, role }) => {
+      const data = await callRootApi(`/api/tenants/${encodeURIComponent(tid)}/seats`, {
+        method: 'POST',
+        body: { username, role },
+      });
+      appendLog('POST /seats', `Added @${username} (${role})`);
+      return data;
+    },
+    [callRootApi, appendLog]
+  );
+
+  const removeTenantSeat = useCallback(
+    async (tid, username) => {
+      const data = await callRootApi(
+        `/api/tenants/${encodeURIComponent(tid)}/seats/${encodeURIComponent(username)}`,
+        { method: 'DELETE' }
+      );
+      appendLog('DELETE /seats', `Removed @${username}`);
+      return data;
+    },
+    [callRootApi, appendLog]
+  );
+
   const testVoice = useCallback(
     async ({ text, voice, autoLanguageVoice, isVip }) => {
       const data = await callApi('/voice-test', {
@@ -900,6 +953,12 @@ export function useWhatsAppSocket(tenantId) {
     clearCatchupDigest,
     createReminder,
     deleteReminder,
+    listTemplates,
+    createTemplate,
+    deleteTemplate,
+    listTenantSeats,
+    addTenantSeat,
+    removeTenantSeat,
     testVoice,
     generateImagePreview,
     refreshStatus: fetchStatus,

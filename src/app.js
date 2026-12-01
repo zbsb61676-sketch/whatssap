@@ -474,6 +474,39 @@ export const createApp = (options = {}) => {
     }
   });
 
+  // Workspace Team Seats (Invite / List / Remove Agents)
+  app.get('/api/tenants/:tenantId/seats', requireAuth, (req, res, next) => {
+    try {
+      const cleanId = sanitizeTenantId(req.params.tenantId);
+      const data = authService ? authService.listTenantSeats(req.user, cleanId) : [];
+      return res.json({ status: true, data });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/api/tenants/:tenantId/seats', requireAuth, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Team seats require authentication enabled.', 400);
+      const cleanId = sanitizeTenantId(req.params.tenantId);
+      const data = authService.addTenantSeat(req.user, cleanId, req.body ?? {});
+      return res.status(201).json({ status: true, data });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.delete('/api/tenants/:tenantId/seats/:username', requireAuth, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Team seats require authentication enabled.', 400);
+      const cleanId = sanitizeTenantId(req.params.tenantId);
+      const data = authService.removeTenantSeat(req.user, cleanId, req.params.username);
+      return res.json({ status: true, data });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   // Administrator User Management & Quota Routes
   app.get('/api/admin/users', requireAuth, requireAdmin, (_req, res) => {
     if (!authService) {
@@ -687,6 +720,15 @@ export const createApp = (options = {}) => {
 
   app.get('/api/v1/contacts', requireWorkspaceApiKey, (req, res) => {
     res.json({ status: true, data: service.getChatDashboard(req.tenantId).contacts });
+  });
+
+  app.post('/api/v1/leads/capture', requireWorkspaceApiKey, async (req, res, next) => {
+    try {
+      const result = await service.captureInboundLead(req.tenantId, req.body ?? {});
+      return res.status(201).json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
   });
 
   const frontendDist = path.join(process.cwd(), 'frontend', 'dist');

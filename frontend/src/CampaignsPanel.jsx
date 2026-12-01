@@ -2,6 +2,7 @@ import { useState } from 'react';
 
 export default function CampaignsPanel({
   campaigns = [],
+  templates = [],
   isConnected,
   maxRecipients = 25,
   createCampaign,
@@ -112,7 +113,25 @@ export default function CampaignsPanel({
           required
         />
 
-        <label className="label">Message Template (supports <code>{'{name}'}</code>)</label>
+        <div className="template-row">
+          <label className="label" style={{ margin: 0 }}>Message Template (supports <code>{'{name}'}</code>)</label>
+          {templates.length > 0 && (
+            <select
+              className="tone-select"
+              defaultValue=""
+              onChange={(e) => {
+                const tpl = templates.find((t) => t.id === e.target.value);
+                if (tpl) setMessageText(tpl.body);
+                e.target.value = '';
+              }}
+            >
+              <option value="">Insert saved template...</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </select>
+          )}
+        </div>
         <textarea
           rows={2}
           value={messageText}
