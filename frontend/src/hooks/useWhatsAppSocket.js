@@ -670,6 +670,20 @@ export function useWhatsAppSocket(tenantId) {
     [callApi, appendLog, fetchAllTenants]
   );
 
+  // Fallback status poller while connecting or awaiting QR in case a Socket.IO frame is delayed
+  useEffect(() => {
+    if (!auth.authenticated || !tenantId) return undefined;
+    const needsPoll =
+      session.status === 'INITIALIZING' ||
+      session.status === 'AUTHENTICATING' ||
+      (session.status === 'QR_READY' && !session.qrCode);
+    if (!needsPoll) return undefined;
+    const timer = setInterval(() => {
+      fetchStatus().catch(() => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [auth.authenticated, tenantId, session.status, session.qrCode, fetchStatus]);
+
   const requestPairingCode = useCallback(
     async (phoneNumber) => {
       const data = await callApi('/pair-code', { body: { phoneNumber } });

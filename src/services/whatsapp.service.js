@@ -1319,6 +1319,9 @@ export class WhatsAppService {
     if (forceNew && fs.existsSync(sessionPath) && !hasValidSavedCreds(sessionPath)) {
       fs.rmSync(sessionPath, { recursive: true, force: true });
     }
+    if (forceNew && this.pgAuthPool && !this.hasCustomMultiFileAuth && !existing?.phoneNumber) {
+      await deletePostgresAuthState(this.pgAuthPool, cleanTenantId).catch(() => {});
+    }
 
     fs.mkdirSync(sessionPath, { recursive: true });
 

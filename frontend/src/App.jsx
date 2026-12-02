@@ -1022,6 +1022,14 @@ export default function App() {
               </div>
             )}
 
+            {session.status === 'QR_READY' && !session.qrCode && (
+              <div className="stage-center">
+                <div className="spinner" />
+                <p className="stage-title">Generating QR code...</p>
+                <p className="muted">Waiting for QR payload from WhatsApp...</p>
+              </div>
+            )}
+
             {session.status === 'CODE_READY' && session.pairingCode && (
               <div className="stage-center">
                 <div className="pairing-code">{session.pairingCode}</div>
