@@ -998,7 +998,7 @@ export default function App() {
                   type="button"
                   className="btn btn-primary"
                   disabled={busyAction !== null}
-                  onClick={() => runAction('connect', () => connect(false))}
+                  onClick={() => runAction('connect', () => connect(Boolean(session.error)))}
                 >
                   {busyAction === 'connect' ? 'Starting...' : 'Connect WhatsApp'}
                 </button>

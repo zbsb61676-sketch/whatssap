@@ -74,6 +74,26 @@ export const SESSION_STATUS = Object.freeze({
   FAILED: 'FAILED',
 });
 
+/**
+ * Normalizes WA_PROXY_URL from standard URLs, quoted strings, or Webshare `host:port:user:pass` lines.
+ */
+export function normalizeProxyUrl(rawValue) {
+  const cleaned = String(rawValue ?? '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+  if (!cleaned) return '';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(cleaned)) {
+    return cleaned;
+  }
+  const webshareMatch = cleaned.match(/^([^:\s]+):(\d+):([^:\s]+):(.+)$/);
+  if (webshareMatch) {
+    const [, host, port, user, pass] = webshareMatch;
+    return `http://${encodeURIComponent(user)}:${encodeURIComponent(pass)}@${host}:${port}`;
+  }
+  return `http://${cleaned}`;
+}
+
 const WATCHDOG_TIMEOUT_MS = Number(process.env.WA_WATCHDOG_TIMEOUT_MS ?? 45000);
 const RECONNECT_DELAY_MS = Number(process.env.WA_RECONNECT_DELAY_MS ?? 1000);
 const VERSION_FETCH_TIMEOUT_MS = Number(process.env.WA_VERSION_TIMEOUT_MS ?? 8000);
@@ -117,7 +137,7 @@ export class WhatsAppService {
     this.maxActiveSessions = options.maxActiveSessions ?? Number(process.env.WA_MAX_ACTIVE_SESSIONS ?? 50);
     this.reconnectConcurrency = options.reconnectConcurrency ?? Number(process.env.WA_RECONNECT_CONCURRENCY ?? 3);
     this.reconnectStaggerMs = options.reconnectStaggerMs ?? Number(process.env.WA_RECONNECT_STAGGER_MS ?? 200);
-    this.proxyUrl = String(options.proxyUrl ?? process.env.WA_PROXY_URL ?? '').trim();
+    this.proxyUrl = normalizeProxyUrl(options.proxyUrl ?? process.env.WA_PROXY_URL ?? '');
     this.quotaResolver = options.quotaResolver ?? null;
     this.hasCustomMultiFileAuth = Boolean(options.useMultiFileAuthState);
     this.pgAuthPool =
