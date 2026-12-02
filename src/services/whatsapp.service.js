@@ -1333,12 +1333,14 @@ export class WhatsAppService {
       this.closeSocketQuietly(oldSock);
     }
 
-    // 4. If forceNew is used and saved login is incomplete, delete it for a fresh start
-    if (forceNew && fs.existsSync(sessionPath) && !hasValidSavedCreds(sessionPath)) {
-      fs.rmSync(sessionPath, { recursive: true, force: true });
-    }
-    if (forceNew && this.pgAuthPool && !this.hasCustomMultiFileAuth && !existing?.phoneNumber) {
-      await deletePostgresAuthState(this.pgAuthPool, cleanTenantId).catch(() => {});
+    // 4. If forceNew is used (and not already CONNECTED), wipe stale creds on disk & Postgres for a guaranteed fresh QR
+    if (forceNew) {
+      if (fs.existsSync(sessionPath)) {
+        fs.rmSync(sessionPath, { recursive: true, force: true });
+      }
+      if (this.pgAuthPool && !this.hasCustomMultiFileAuth) {
+        await deletePostgresAuthState(this.pgAuthPool, cleanTenantId).catch(() => {});
+      }
     }
 
     fs.mkdirSync(sessionPath, { recursive: true });
@@ -1350,8 +1352,8 @@ export class WhatsAppService {
       status: keepAuthenticating ? SESSION_STATUS.AUTHENTICATING : SESSION_STATUS.INITIALIZING,
       qrCode: null,
       pairingCode: null,
-      phoneNumber: existing?.phoneNumber ?? null,
-      name: existing?.name ?? null,
+      phoneNumber: forceNew ? null : existing?.phoneNumber ?? null,
+      name: forceNew ? null : existing?.name ?? null,
       error: null,
       updatedAt: this.formatTimestamp(),
       watchdogTimer: null,
