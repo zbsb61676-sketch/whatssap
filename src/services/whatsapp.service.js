@@ -8,6 +8,7 @@ import makeWASocket, {
   DEFAULT_CONNECTION_CONFIG,
   DisconnectReason,
   downloadMediaMessage,
+  fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   makeCacheableSignalKeyStore,
   useMultiFileAuthState,
@@ -73,7 +74,8 @@ export const SESSION_STATUS = Object.freeze({
 
 const WATCHDOG_TIMEOUT_MS = Number(process.env.WA_WATCHDOG_TIMEOUT_MS ?? 45000);
 const RECONNECT_DELAY_MS = Number(process.env.WA_RECONNECT_DELAY_MS ?? 1000);
-const VERSION_FETCH_TIMEOUT_MS = Number(process.env.WA_VERSION_TIMEOUT_MS ?? 5000);
+const VERSION_FETCH_TIMEOUT_MS = Number(process.env.WA_VERSION_TIMEOUT_MS ?? 8000);
+const FALLBACK_WA_VERSION = [2, 3000, 1056942037];
 
 /**
  * Determine whether persisted `creds.json` belongs to a linked WhatsApp account.
@@ -256,15 +258,17 @@ export class WhatsAppService {
     this.logger = options.logger ?? pino({ level: 'silent' });
     this.qrcodeLib = options.qrcodeLib ?? qrcode;
 
+    this.hasCustomDefaultVersion = Boolean(options.defaultVersion);
     this.baileys = {
       makeWASocket: options.makeWASocket ?? makeWASocket,
       useMultiFileAuthState: options.useMultiFileAuthState ?? useMultiFileAuthState,
       makeCacheableSignalKeyStore: options.makeCacheableSignalKeyStore ?? makeCacheableSignalKeyStore,
       fetchLatestWaWebVersion: options.fetchLatestWaWebVersion ?? fetchLatestWaWebVersion,
+      fetchLatestBaileysVersion: options.fetchLatestBaileysVersion ?? fetchLatestBaileysVersion,
       downloadMediaMessage: options.downloadMediaMessage ?? downloadMediaMessage,
       Browsers: options.Browsers ?? Browsers,
       DisconnectReason: options.DisconnectReason ?? DisconnectReason,
-      defaultVersion: options.defaultVersion ?? DEFAULT_CONNECTION_CONFIG.version,
+      defaultVersion: options.defaultVersion ?? FALLBACK_WA_VERSION ?? DEFAULT_CONNECTION_CONFIG.version,
     };
   }
 
@@ -1211,9 +1215,23 @@ export class WhatsAppService {
         return result.version;
       }
     } catch {
-      // Fall back to Baileys default version after timeout or network error
+      // Try Baileys GitHub/CDN version next
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+
+    if (typeof this.baileys.fetchLatestBaileysVersion === 'function' && !this.hasCustomDefaultVersion) {
+      try {
+        const fallbackRes = await Promise.race([
+          this.baileys.fetchLatestBaileysVersion(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000)),
+        ]);
+        if (Array.isArray(fallbackRes?.version) && fallbackRes.version.length === 3) {
+          return fallbackRes.version;
+        }
+      } catch {
+        // Fall through to defaultVersion
+      }
     }
 
     return this.baileys.defaultVersion;
@@ -1562,6 +1580,38 @@ export class WhatsAppService {
             this.baileys.DisconnectReason.connectionReplaced &&
             statusCode === this.baileys.DisconnectReason.connectionReplaced;
           const isLinked = isCredsLinked(state.creds) || hasValidSavedCreds(sessionPath);
+
+          if (
+            !isReplaced &&
+            !isLinked &&
+            (statusCode === 405 || /connection failure/i.test(errorMessage)) &&
+            session.reconnectAttempts < 2
+          ) {
+            session.reconnectAttempts += 1;
+            fs.rmSync(sessionPath, { recursive: true, force: true });
+            if (this.pgAuthPool && !this.hasCustomMultiFileAuth) {
+              deletePostgresAuthState(this.pgAuthPool, cleanTenantId).catch(() => {});
+            }
+            session.sock = null;
+            session.status = SESSION_STATUS.INITIALIZING;
+            session.awaitingReconnect = true;
+            session.qrCode = null;
+            session.pairingCode = null;
+            session.error = `Retrying WhatsApp handshake (${errorMessage})...`;
+            session.updatedAt = this.formatTimestamp();
+            this.emitStatus(cleanTenantId);
+
+            session.reconnectTimer = setTimeout(() => {
+              const latest = this.sessions.get(cleanTenantId);
+              if (!latest || latest.generation !== activeGeneration) return;
+              latest.awaitingReconnect = false;
+              this.initializeSession(cleanTenantId, false, { isReconnect: true }).catch(() => {});
+            }, 1200);
+            if (typeof session.reconnectTimer.unref === 'function') {
+              session.reconnectTimer.unref();
+            }
+            return;
+          }
 
           if (!isReplaced && isLinked && session.reconnectAttempts < 10) {
             session.reconnectAttempts += 1;
