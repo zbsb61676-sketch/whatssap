@@ -74,6 +74,7 @@ export const createApp = (options = {}) => {
       service: 'whatsapp-multi-tenant',
       uptimeSec: Math.round(process.uptime()),
       postgresAuth: Boolean(service?.pgAuthPool),
+      proxyEnabled: Boolean(service?.proxyUrl),
     });
   });
 

@@ -19,10 +19,12 @@
     "cors": "^2.8.5",
     "dayjs": "^1.11.10",
     "express": "^4.21.2",
+    "https-proxy-agent": "^9.1.0",
     "pg": "^8.23.1",
     "pino": "^10.4.0",
     "qrcode": "^1.5.4",
     "socket.io": "^4.8.4",
+    "socks-proxy-agent": "^10.1.0",
     "unpdf": "^2.2.3"
   }
 }

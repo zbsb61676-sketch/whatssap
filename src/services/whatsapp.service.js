@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import dayjs from 'dayjs';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import pino from 'pino';
 import qrcode from 'qrcode';
+import { SocksProxyAgent } from 'socks-proxy-agent';
 import makeWASocket, {
   Browsers,
   DEFAULT_CONNECTION_CONFIG,
@@ -115,6 +117,7 @@ export class WhatsAppService {
     this.maxActiveSessions = options.maxActiveSessions ?? Number(process.env.WA_MAX_ACTIVE_SESSIONS ?? 50);
     this.reconnectConcurrency = options.reconnectConcurrency ?? Number(process.env.WA_RECONNECT_CONCURRENCY ?? 3);
     this.reconnectStaggerMs = options.reconnectStaggerMs ?? Number(process.env.WA_RECONNECT_STAGGER_MS ?? 200);
+    this.proxyUrl = String(options.proxyUrl ?? process.env.WA_PROXY_URL ?? '').trim();
     this.quotaResolver = options.quotaResolver ?? null;
     this.hasCustomMultiFileAuth = Boolean(options.useMultiFileAuthState);
     this.pgAuthPool =
@@ -1195,7 +1198,16 @@ export class WhatsAppService {
     }
   }
 
+  createProxyAgent() {
+    if (!this.proxyUrl) return null;
+    if (/^socks/i.test(this.proxyUrl)) {
+      return new SocksProxyAgent(this.proxyUrl);
+    }
+    return new HttpsProxyAgent(this.proxyUrl);
+  }
+
   async resolveWebVersion() {
+    const agent = this.createProxyAgent();
     let timeoutHandle = null;
     try {
       const controller = new AbortController();
@@ -1207,7 +1219,10 @@ export class WhatsAppService {
       });
 
       const result = await Promise.race([
-        this.baileys.fetchLatestWaWebVersion({ signal: controller.signal }),
+        this.baileys.fetchLatestWaWebVersion({
+          signal: controller.signal,
+          ...(agent ? { agent } : {}),
+        }),
         timeoutPromise,
       ]);
 
@@ -1395,6 +1410,7 @@ export class WhatsAppService {
         this.baileys.Browsers.windows?.('Chrome'),
       ].filter(Boolean);
       const selectedBrowser = browserChoices[(session.reconnectAttempts || 0) % Math.max(1, browserChoices.length)] || ['Mac OS', 'Chrome', '14.0'];
+      const proxyAgent = this.createProxyAgent();
 
       const sock = this.baileys.makeWASocket({
         version,
@@ -1405,6 +1421,7 @@ export class WhatsAppService {
         logger: this.logger,
         printQRInTerminal: false,
         browser: selectedBrowser,
+        ...(proxyAgent ? { agent: proxyAgent, fetchAgent: proxyAgent } : {}),
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => true,
         markOnlineOnConnect: true,
