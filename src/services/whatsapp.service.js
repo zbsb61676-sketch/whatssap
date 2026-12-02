@@ -1389,6 +1389,13 @@ export class WhatsAppService {
       }
 
       // 6. Create the WhatsApp socket and start listening for events
+      const browserChoices = [
+        this.baileys.Browsers.macOS?.('Chrome'),
+        this.baileys.Browsers.ubuntu?.('Chrome'),
+        this.baileys.Browsers.windows?.('Chrome'),
+      ].filter(Boolean);
+      const selectedBrowser = browserChoices[(session.reconnectAttempts || 0) % Math.max(1, browserChoices.length)] || ['Mac OS', 'Chrome', '14.0'];
+
       const sock = this.baileys.makeWASocket({
         version,
         auth: {
@@ -1397,7 +1404,7 @@ export class WhatsAppService {
         },
         logger: this.logger,
         printQRInTerminal: false,
-        browser: this.baileys.Browsers.macOS('Chrome'),
+        browser: selectedBrowser,
         syncFullHistory: false,
         shouldSyncHistoryMessage: () => true,
         markOnlineOnConnect: true,
@@ -1522,7 +1529,8 @@ export class WhatsAppService {
           const statusCode =
             update.lastDisconnect?.error?.output?.statusCode ??
             update.lastDisconnect?.error?.statusCode;
-          const errorMessage = update.lastDisconnect?.error?.message || 'Connection closed';
+          const rawMsg = update.lastDisconnect?.error?.message || 'Connection closed';
+          const errorMessage = statusCode ? `${rawMsg} (code ${statusCode})` : rawMsg;
 
           if (statusCode === this.baileys.DisconnectReason.loggedOut) {
             session.sock = null;
