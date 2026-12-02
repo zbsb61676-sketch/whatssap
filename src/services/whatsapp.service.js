@@ -1636,9 +1636,10 @@ export class WhatsAppService {
           ) {
             session.reconnectAttempts += 1;
             fs.rmSync(sessionPath, { recursive: true, force: true });
-            if (this.pgAuthPool && !this.hasCustomMultiFileAuth) {
-              deletePostgresAuthState(this.pgAuthPool, cleanTenantId).catch(() => {});
-            }
+            const wipePromise =
+              this.pgAuthPool && !this.hasCustomMultiFileAuth
+                ? deletePostgresAuthState(this.pgAuthPool, cleanTenantId).catch(() => {})
+                : Promise.resolve();
             session.sock = null;
             session.status = SESSION_STATUS.INITIALIZING;
             session.awaitingReconnect = true;
@@ -1648,7 +1649,8 @@ export class WhatsAppService {
             session.updatedAt = this.formatTimestamp();
             this.emitStatus(cleanTenantId);
 
-            session.reconnectTimer = setTimeout(() => {
+            session.reconnectTimer = setTimeout(async () => {
+              await wipePromise;
               const latest = this.sessions.get(cleanTenantId);
               if (!latest || latest.generation !== activeGeneration) return;
               latest.awaitingReconnect = false;

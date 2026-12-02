@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import cors from 'cors';
 import express from 'express';
@@ -68,7 +69,7 @@ export const createApp = (options = {}) => {
     ? (_req, _res, next) => next()
     : createAuthRateLimiter({ maxAttempts: options.authRateLimitMax ?? 40 });
 
-  app.get('/api/health', (_req, res) => {
+  app.get('/api/health', async (req, res) => {
     let proxyHost = null;
     if (service?.proxyUrl) {
       try {
@@ -77,6 +78,38 @@ export const createApp = (options = {}) => {
         proxyHost = 'invalid';
       }
     }
+    let proxyProbe = undefined;
+    if (req.query?.probe === '1' && service?.proxyUrl) {
+      proxyProbe = await new Promise((resolve) => {
+        try {
+          const agent = service.createProxyAgent();
+          const request = https.get(
+            'https://api.ipify.org?format=json',
+            { agent, timeout: 4000 },
+            (resp) => {
+              let body = '';
+              resp.on('data', (c) => (body += c));
+              resp.on('end', () => {
+                try {
+                  const parsed = JSON.parse(body);
+                  resolve({ ok: resp.statusCode === 200, statusCode: resp.statusCode, ip: parsed.ip || null });
+                } catch {
+                  resolve({ ok: false, statusCode: resp.statusCode, error: body.slice(0, 120) });
+                }
+              });
+            }
+          );
+          request.on('timeout', () => {
+            request.destroy(new Error('timeout'));
+          });
+          request.on('error', (err) => {
+            resolve({ ok: false, error: err?.message || 'Proxy request failed' });
+          });
+        } catch (err) {
+          resolve({ ok: false, error: err?.message || 'Proxy agent error' });
+        }
+      });
+    }
     res.json({
       status: true,
       service: 'whatsapp-multi-tenant',
@@ -84,6 +117,7 @@ export const createApp = (options = {}) => {
       postgresAuth: Boolean(service?.pgAuthPool),
       proxyEnabled: Boolean(service?.proxyUrl),
       proxyHost,
+      ...(proxyProbe !== undefined ? { proxyProbe } : {}),
     });
   });
 
