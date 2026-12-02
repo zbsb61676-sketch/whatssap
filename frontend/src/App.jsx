@@ -553,6 +553,12 @@ export default function App() {
     listCatalog().then((list) => setCatalogProducts(Array.isArray(list) ? list : [])).catch(() => {});
   }, [auth.authenticated, tenantId, listTemplates, getBookings, listCatalog]);
 
+  useEffect(() => {
+    if (!feedback || feedback.type === 'error') return;
+    const t = setTimeout(() => setFeedback(null), 5000);
+    return () => clearTimeout(t);
+  }, [feedback]);
+
   const handleSaveAiConfig = async (e) => {
     e.preventDefault();
     await runAction('save-ai', async () => {
@@ -893,8 +899,16 @@ export default function App() {
         <div className="saas-content">
 
       {feedback && (
-        <div className={`alert ${feedback.type === 'error' ? 'alert-error' : 'alert-success'}`}>
-          {feedback.text}
+        <div className={`alert toast-banner ${feedback.type === 'error' ? 'alert-error' : 'alert-success'}`}>
+          <span>{feedback.text}</span>
+          <button
+            type="button"
+            className="toast-close"
+            onClick={() => setFeedback(null)}
+            aria-label="Dismiss notification"
+          >
+            ×
+          </button>
         </div>
       )}
 

@@ -430,25 +430,39 @@ select:focus {
 }
 
 .ai-toggles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 10px 14px;
+  align-items: start;
 }
 
 .checkbox-row {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 14px;
+  gap: 10px;
+  font-size: 13.5px;
   font-weight: 500;
-  color: #1e293b;
+  color: var(--text);
   cursor: pointer;
+}
+
+.ai-toggles > .checkbox-row {
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  transition: border-color 0.14s ease;
+}
+
+.ai-toggles > .checkbox-row:hover {
+  border-color: var(--accent);
 }
 
 .checkbox-row input[type='checkbox'] {
   width: 16px;
   height: 16px;
-  accent-color: #0f766e;
+  flex-shrink: 0;
+  accent-color: var(--accent);
 }
 
 .ai-grid {
@@ -1681,9 +1695,23 @@ input, textarea, select {
   }
 
   .sidebar-nav {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
     gap: 6px;
+    padding-bottom: 4px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .sidebar-nav .sidebar-label {
+    display: none;
+  }
+
+  .sidebar-nav .nav-item {
+    width: auto;
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 7px 12px;
   }
 
   .workspace-header {
@@ -2012,6 +2040,66 @@ input, textarea, select {
 [data-theme="dark"] .btn-secondary:hover {
   background: #334155;
   color: #ffffff;
+}
+
+[data-theme="dark"] .stage-box {
+  background: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+[data-theme="dark"] .tab {
+  color: var(--muted);
+}
+
+[data-theme="dark"] .tab-active {
+  background: var(--accent-soft);
+  color: #34d399;
+}
+
+[data-theme="dark"] .badge-neutral {
+  background: #1e293b;
+  color: #cbd5e1;
+}
+
+[data-theme="dark"] .pairing-code {
+  background: rgba(16, 185, 129, 0.14);
+  color: #34d399;
+}
+
+.toast-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  animation: fadeSlideIn 0.18s ease-out;
+}
+
+.toast-close {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  opacity: 0.75;
+}
+
+.toast-close:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.08);
+}
+
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .lp-hero-section {
