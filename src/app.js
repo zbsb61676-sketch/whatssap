@@ -69,12 +69,21 @@ export const createApp = (options = {}) => {
     : createAuthRateLimiter({ maxAttempts: options.authRateLimitMax ?? 40 });
 
   app.get('/api/health', (_req, res) => {
+    let proxyHost = null;
+    if (service?.proxyUrl) {
+      try {
+        proxyHost = new URL(service.proxyUrl).host || 'invalid';
+      } catch {
+        proxyHost = 'invalid';
+      }
+    }
     res.json({
       status: true,
       service: 'whatsapp-multi-tenant',
       uptimeSec: Math.round(process.uptime()),
       postgresAuth: Boolean(service?.pgAuthPool),
       proxyEnabled: Boolean(service?.proxyUrl),
+      proxyHost,
     });
   });
 

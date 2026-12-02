@@ -177,7 +177,7 @@ export function useWhatsAppSocket(tenantId) {
     socket.on('whatsapp:status', (data) => {
       if (data?.tenantId && data.tenantId !== tenantRef.current) return;
       setSession((prev) => ({ ...prev, ...data }));
-      appendLog('whatsapp:status', `Status -> ${data?.status}`);
+      appendLog('whatsapp:status', data?.error ? `Status -> ${data?.status} (${data.error})` : `Status -> ${data?.status}`);
       fetchAllTenants();
     });
 

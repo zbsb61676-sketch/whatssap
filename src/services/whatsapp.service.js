@@ -1389,7 +1389,7 @@ export class WhatsAppService {
       pairingCode: null,
       phoneNumber: forceNew ? null : existing?.phoneNumber ?? null,
       name: forceNew ? null : existing?.name ?? null,
-      error: null,
+      error: isReconnect ? (existing?.error ?? null) : null,
       updatedAt: this.formatTimestamp(),
       watchdogTimer: null,
       reconnectTimer: null,
