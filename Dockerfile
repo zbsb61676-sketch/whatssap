@@ -7,8 +7,9 @@ RUN apt-get update && \
 
 WORKDIR /app
 
-# Install backend dependencies
+# Install backend dependencies (copy scripts/ first so postinstall runs cleanly)
 COPY package*.json ./
+COPY scripts ./scripts
 RUN npm ci --omit=dev
 
 # Install and build frontend bundle
