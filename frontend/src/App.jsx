@@ -5,6 +5,7 @@ const CampaignsPanel = lazy(() => import('./CampaignsPanel.jsx'));
 const DeveloperPanel = lazy(() => import('./DeveloperPanel.jsx'));
 const LegalModal = lazy(() => import('./LegalModal.jsx'));
 const PlansPanel = lazy(() => import('./PlansPanel.jsx'));
+const WorkflowBuilder = lazy(() => import('./WorkflowBuilder.jsx'));
 import {
   BotIcon,
   ChatIcon,
@@ -707,6 +708,7 @@ export default function App() {
   const navItems = [
     { id: 'overview', label: 'Device & Messaging', Icon: DeviceIcon },
     { id: 'ai', label: 'AI & Automation', Icon: BotIcon },
+    { id: 'workflows', label: 'Flow Builder', Icon: ZapIcon },
     { id: 'campaigns', label: 'Campaigns', Icon: MegaphoneIcon },
     { id: 'chats', label: 'Chats & Leads', badge: contacts.length > 0 ? contacts.length : null, Icon: ChatIcon },
     { id: 'developer', label: 'API & Webhooks', Icon: CodeIcon },
@@ -1413,6 +1415,21 @@ export default function App() {
             removeTenantSeat={removeTenantSeat}
             exportBackup={exportBackup}
             importBackup={importBackup}
+            runAction={runAction}
+            busyAction={busyAction}
+            setFeedback={setFeedback}
+          />
+        </Suspense>
+      )}
+
+      {activeTab === 'workflows' && (
+        <Suspense fallback={<div className="card">Loading visual flow builder...</div>}>
+          <WorkflowBuilder
+            tenantId={tenantId}
+            listWorkflows={listWorkflows}
+            saveWorkflow={saveWorkflow}
+            deleteWorkflow={deleteWorkflow}
+            testWorkflow={testWorkflow}
             runAction={runAction}
             busyAction={busyAction}
             setFeedback={setFeedback}

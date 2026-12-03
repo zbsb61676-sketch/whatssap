@@ -640,6 +640,26 @@ export function useWhatsAppSocket(tenantId) {
     [callApi]
   );
 
+  const listWorkflows = useCallback(
+    () => callApi('/workflows', { method: 'GET' }),
+    [callApi]
+  );
+
+  const saveWorkflow = useCallback(
+    (payload) => callApi('/workflows', { method: 'POST', body: payload }),
+    [callApi]
+  );
+
+  const deleteWorkflow = useCallback(
+    (id) => callApi(`/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    [callApi]
+  );
+
+  const testWorkflow = useCallback(
+    (id, payload = {}) => callApi(`/workflows/${encodeURIComponent(id)}/test`, { method: 'POST', body: payload }),
+    [callApi]
+  );
+
   const exportContactsCsv = useCallback(async () => {
     const res = await fetch(`${API_BASE}/api/whatsapp/contacts/export.csv`, {
       credentials: 'include',
@@ -1090,6 +1110,10 @@ export function useWhatsAppSocket(tenantId) {
     revokeDeveloperApiKey,
     updateDeveloperWebhook,
     testDeveloperWebhook,
+    listWorkflows,
+    saveWorkflow,
+    deleteWorkflow,
+    testWorkflow,
     exportContactsCsv,
     connect,
     requestPairingCode,

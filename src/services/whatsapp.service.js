@@ -63,6 +63,7 @@ import { sessionSyncStore } from './session.sync.js';
 import { TemplateService, templateService } from './template.service.js';
 import { ttsService } from './tts.service.js';
 import { WebhookService, webhookService } from './webhook.service.js';
+import { WORKFLOW_NODE_CATALOG, WorkflowService, workflowService } from './workflow.service.js';
 
 export const SESSION_STATUS = Object.freeze({
   DISCONNECTED: 'DISCONNECTED',
@@ -258,6 +259,14 @@ export class WhatsAppService {
     if (!options.disableReminderScheduler && !options.disableSequenceScheduler) {
       this.sequences.startScheduler((due) => this.handleDueSequenceStep(due));
     }
+    this.workflows =
+      options.workflows ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new WorkflowService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            onStateMutated: this.onStateMutated,
+          })
+        : workflowService);
     this.bookings =
       options.bookings ??
       (options.sessionsBaseDir || options.sessionsDirName
@@ -514,6 +523,101 @@ export class WhatsAppService {
 
   deleteSequence(tenantId, sequenceId) {
     return this.sequences.deleteSequence(sanitizeTenantId(tenantId), sequenceId);
+  }
+
+  getWorkflowCatalog() {
+    return WORKFLOW_NODE_CATALOG;
+  }
+
+  listWorkflows(tenantId) {
+    return this.workflows.listWorkflows(sanitizeTenantId(tenantId));
+  }
+
+  saveWorkflow(tenantId, payload = {}) {
+    return this.workflows.saveWorkflow(sanitizeTenantId(tenantId), payload);
+  }
+
+  deleteWorkflow(tenantId, workflowId) {
+    return this.workflows.deleteWorkflow(sanitizeTenantId(tenantId), workflowId);
+  }
+
+  buildWorkflowHandlers(cleanTenantId, { canonicalRemote, targetKey } = {}) {
+    return {
+      generateAiReply: async (ctx, nodeConfig = {}) => {
+        const res = await this.nemotron.generateReply(cleanTenantId, {
+          remoteJid: canonicalRemote || `${ctx.sender}@s.whatsapp.net`,
+          senderName: ctx.name,
+          incomingText: ctx.message,
+          systemPromptOverride: nodeConfig.systemPrompt || undefined,
+        });
+        return res?.replyText || res?.text || '';
+      },
+      sendMessage: async (_ctx, text) => {
+        if (!canonicalRemote) return;
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(canonicalRemote),
+          targetKey,
+          replyText: text,
+        });
+      },
+      sendVoiceNote: async (_ctx, text) => {
+        if (!canonicalRemote) return;
+        const safeJid = assertDirectChatJid(canonicalRemote);
+        const session = this.sessions.get(cleanTenantId);
+        if (session?.sock && this.tts?.synthesize) {
+          const audio = await this.tts.synthesize(text).catch(() => null);
+          if (audio?.buffer) {
+            await session.sock.sendMessage(safeJid, {
+              audio: audio.buffer,
+              mimetype: audio.mimetype || 'audio/ogg; codecs=opus',
+              ptt: true,
+            });
+            return;
+          }
+        }
+        await this.dispatchWhatsAppReply(cleanTenantId, { safeJid, targetKey, replyText: text });
+      },
+      generateAiImage: async (_ctx, prompt) => {
+        if (!canonicalRemote || !this.images?.generateImage) return;
+        const safeJid = assertDirectChatJid(canonicalRemote);
+        const session = this.sessions.get(cleanTenantId);
+        const img = await this.images.generateImage(prompt).catch(() => null);
+        if (session?.sock && img?.buffer) {
+          await session.sock.sendMessage(safeJid, { image: img.buffer, caption: prompt.slice(0, 120) });
+        }
+      },
+      tagLead: async (_ctx, stage) => {
+        if (!canonicalRemote) return;
+        this.setContactTag(cleanTenantId, { target: canonicalRemote, leadStage: stage });
+      },
+      recordAlert: async (_ctx, message) => {
+        this.alerts?.recordAlert?.({
+          type: 'workflow_alert',
+          severity: 'warn',
+          tenantId: cleanTenantId,
+          message,
+        });
+      },
+    };
+  }
+
+  async testWorkflow(tenantId, workflowId, payload = {}) {
+    const cleanId = sanitizeTenantId(tenantId);
+    const wf = this.workflows.getWorkflow(cleanId, workflowId);
+    if (!wf) {
+      throw new ValidationError('Workflow not found.');
+    }
+    const event = {
+      manual: true,
+      dryRun: payload.dryRun !== false,
+      message: String(payload.message || 'Hello! What is your price?'),
+      sender: String(payload.sender || '919876543210'),
+      name: String(payload.name || 'Test Lead'),
+      isNewLead: Boolean(payload.isNewLead),
+      hour: payload.hour,
+    };
+    const handlers = this.buildWorkflowHandlers(cleanId, {});
+    return this.workflows.executeWorkflow(cleanId, wf, event, handlers);
   }
 
   enrollSequence(tenantId, sequenceId, { target, contactName = '' } = {}) {
@@ -2161,6 +2265,30 @@ export class WhatsAppService {
       }
       if ((mediaInfo.kind === 'image' || mediaInfo.kind === 'audio') && !aiPublic.mediaRepliesEnabled) {
         return { skipped: true, reason: 'media_replies_disabled', remoteJid };
+      }
+    }
+
+    if (!isSelfChat && !isDirectCommand && this.workflows.listWorkflows(cleanTenantId).some((w) => w.enabled)) {
+      const wfRun = await this.workflows
+        .runMatchingWorkflows(
+          cleanTenantId,
+          {
+            message: incomingText || previewText,
+            sender: extractPhoneFromJid(canonicalRemote) || canonicalRemote,
+            name: msg.pushName || 'Customer',
+            isNewLead: false,
+          },
+          this.buildWorkflowHandlers(cleanTenantId, { canonicalRemote, targetKey: msg.key })
+        )
+        .catch(() => ({ handledReply: false, runs: [] }));
+      if (wfRun.runs?.length) {
+        this.emitToTenant(cleanTenantId, 'whatsapp:workflow_run', {
+          tenantId: cleanTenantId,
+          runs: wfRun.runs.map((r) => ({ workflowId: r.workflowId, name: r.name, handledReply: r.handledReply })),
+        });
+      }
+      if (wfRun.handledReply) {
+        return { handledByWorkflow: true, runs: wfRun.runs, remoteJid };
       }
     }
 

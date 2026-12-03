@@ -1,0 +1,514 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
+
+const MAX_NODES_PER_WORKFLOW = 40;
+const MAX_EXECUTION_STEPS = 25;
+
+export const WORKFLOW_NODE_CATALOG = Object.freeze([
+  {
+    type: 'trigger_message',
+    category: 'trigger',
+    label: 'WhatsApp Message',
+    description: 'Triggers on incoming 1-on-1 WhatsApp messages.',
+    outputs: ['out'],
+    defaultConfig: { matchType: 'any', keyword: '' },
+  },
+  {
+    type: 'trigger_new_lead',
+    category: 'trigger',
+    label: 'New Lead',
+    description: 'Triggers when a contact messages for the first time.',
+    outputs: ['out'],
+    defaultConfig: {},
+  },
+  {
+    type: 'trigger_manual',
+    category: 'trigger',
+    label: 'Manual / Test',
+    description: 'Run manually from the Flow Builder.',
+    outputs: ['out'],
+    defaultConfig: {},
+  },
+  {
+    type: 'condition_if',
+    category: 'logic',
+    label: 'IF Condition',
+    description: 'Branch flow based on message text.',
+    outputs: ['true', 'false'],
+    defaultConfig: { operator: 'contains', value: 'price' },
+  },
+  {
+    type: 'condition_hours',
+    category: 'logic',
+    label: 'Business Hours',
+    description: 'Branch based on open vs closed hours.',
+    outputs: ['open', 'closed'],
+    defaultConfig: { startHour: 9, endHour: 19 },
+  },
+  {
+    type: 'action_delay',
+    category: 'logic',
+    label: 'Wait / Delay',
+    description: 'Pause execution for N seconds (max 30s).',
+    outputs: ['out'],
+    defaultConfig: { seconds: 2 },
+  },
+  {
+    type: 'ai_reply',
+    category: 'ai',
+    label: 'Nemotron AI Reply',
+    description: 'Generate an AI response and save to {{aiReply}}.',
+    outputs: ['out'],
+    defaultConfig: {
+      systemPrompt: 'You are a helpful WhatsApp sales & support assistant. Reply concisely.',
+    },
+  },
+  {
+    type: 'ai_image',
+    category: 'ai',
+    label: 'AI Image Gen',
+    description: 'Generate & send an AI image from prompt.',
+    outputs: ['out'],
+    defaultConfig: { prompt: '{{message}}' },
+  },
+  {
+    type: 'action_send_message',
+    category: 'action',
+    label: 'Send WhatsApp',
+    description: 'Send a WhatsApp text message to the contact.',
+    outputs: ['out'],
+    defaultConfig: { text: '{{aiReply}}' },
+  },
+  {
+    type: 'action_tts',
+    category: 'action',
+    label: 'Send Voice Note',
+    description: 'Convert text / {{aiReply}} to a voice note.',
+    outputs: ['out'],
+    defaultConfig: { text: '{{aiReply}}' },
+  },
+  {
+    type: 'action_tag_lead',
+    category: 'action',
+    label: 'Tag CRM Lead',
+    description: 'Update the contact lead stage in CRM.',
+    outputs: ['out'],
+    defaultConfig: { stage: 'qualified' },
+  },
+  {
+    type: 'action_http',
+    category: 'action',
+    label: 'HTTP Request',
+    description: 'Call an external webhook/API (saves {{httpResponse}}).',
+    outputs: ['out'],
+    defaultConfig: { method: 'POST', url: '', body: '{"sender":"{{sender}}","message":"{{message}}"}' },
+  },
+  {
+    type: 'action_alert',
+    category: 'action',
+    label: 'Admin Alert',
+    description: 'Create an urgent alert in the Admin Console.',
+    outputs: ['out'],
+    defaultConfig: { message: 'Lead alert from {{sender}}: {{message}}' },
+  },
+]);
+
+const NODE_TYPE_SET = new Set(WORKFLOW_NODE_CATALOG.map((n) => n.type));
+
+function interpolateTemplate(template, ctx) {
+  return String(template ?? '').replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, key) => {
+    const val = ctx[key];
+    return val === undefined || val === null ? '' : String(val);
+  });
+}
+
+function isSafeExternalUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      host.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function matchCondition(text, operator, value) {
+  const hay = String(text ?? '');
+  const needle = String(value ?? '');
+  const hayLower = hay.toLowerCase();
+  const needleLower = needle.toLowerCase();
+  switch (operator) {
+    case 'equals':
+      return hayLower.trim() === needleLower.trim();
+    case 'startsWith':
+      return hayLower.trim().startsWith(needleLower.trim());
+    case 'notContains':
+      return !hayLower.includes(needleLower);
+    case 'regex':
+      try {
+        return new RegExp(needle, 'i').test(hay);
+      } catch {
+        return false;
+      }
+    case 'contains':
+    default:
+      return needleLower ? hayLower.includes(needleLower) : true;
+  }
+}
+
+export class WorkflowService {
+  constructor(options = {}) {
+    this.sessionsBaseDir = options.sessionsBaseDir ? path.resolve(options.sessionsBaseDir) : null;
+    this.onStateMutated = options.onStateMutated ?? null;
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  }
+
+  getFilePath(tenantId) {
+    const clean = sanitizeTenantId(tenantId);
+    const root = this.sessionsBaseDir || getSessionsRoot();
+    fs.mkdirSync(root, { recursive: true });
+    return path.join(root, `workflows_${clean}.json`);
+  }
+
+  readAll(tenantId) {
+    const filePath = this.getFilePath(tenantId);
+    if (!fs.existsSync(filePath)) return [];
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  writeAll(tenantId, workflows) {
+    const filePath = this.getFilePath(tenantId);
+    fs.writeFileSync(filePath, JSON.stringify(workflows, null, 2), 'utf8');
+    this.onStateMutated?.();
+  }
+
+  listWorkflows(tenantId) {
+    return this.readAll(tenantId);
+  }
+
+  getWorkflow(tenantId, workflowId) {
+    const list = this.readAll(tenantId);
+    return list.find((w) => w.id === workflowId) || null;
+  }
+
+  normalizeGraph(payload = {}) {
+    const rawNodes = Array.isArray(payload.nodes) ? payload.nodes : [];
+    if (rawNodes.length > MAX_NODES_PER_WORKFLOW) {
+      throw new ValidationError(`Workflow cannot exceed ${MAX_NODES_PER_WORKFLOW} nodes.`);
+    }
+
+    const nodeIds = new Set();
+    const nodes = rawNodes.map((n, idx) => {
+      const id = String(n?.id || `node_${idx + 1}`).trim();
+      const type = String(n?.type || '').trim();
+      if (!NODE_TYPE_SET.has(type)) {
+        throw new ValidationError(`Unsupported workflow node type: ${type || 'empty'}`);
+      }
+      if (nodeIds.has(id)) {
+        throw new ValidationError(`Duplicate node id: ${id}`);
+      }
+      nodeIds.add(id);
+      const spec = WORKFLOW_NODE_CATALOG.find((c) => c.type === type);
+      return {
+        id,
+        type,
+        label: String(n?.label || spec?.label || type).trim().slice(0, 60),
+        x: Number.isFinite(Number(n?.x)) ? Math.round(Number(n.x)) : 80 + idx * 240,
+        y: Number.isFinite(Number(n?.y)) ? Math.round(Number(n.y)) : 120,
+        config: n?.config && typeof n.config === 'object' ? { ...(spec?.defaultConfig || {}), ...n.config } : { ...(spec?.defaultConfig || {}) },
+      };
+    });
+
+    const rawEdges = Array.isArray(payload.edges) ? payload.edges : [];
+    const edges = rawEdges
+      .filter((e) => e && nodeIds.has(String(e.source)) && nodeIds.has(String(e.target)) && e.source !== e.target)
+      .map((e, idx) => ({
+        id: String(e.id || `edge_${idx + 1}`),
+        source: String(e.source),
+        sourcePort: String(e.sourcePort || 'out'),
+        target: String(e.target),
+      }));
+
+    return { nodes, edges };
+  }
+
+  saveWorkflow(tenantId, payload = {}) {
+    const list = this.readAll(tenantId);
+    const now = new Date().toISOString();
+    const id = payload.id ? String(payload.id).trim() : `wf_${crypto.randomBytes(5).toString('hex')}`;
+    const name = String(payload.name || 'Untitled Flow').trim().slice(0, 80) || 'Untitled Flow';
+    const enabled = Boolean(payload.enabled);
+    const { nodes, edges } = this.normalizeGraph(payload);
+
+    const existingIdx = list.findIndex((w) => w.id === id);
+    const record = {
+      id,
+      name,
+      enabled,
+      nodes,
+      edges,
+      createdAt: existingIdx >= 0 ? list[existingIdx].createdAt : now,
+      updatedAt: now,
+      lastRunAt: existingIdx >= 0 ? list[existingIdx].lastRunAt || null : null,
+      runCount: existingIdx >= 0 ? list[existingIdx].runCount || 0 : 0,
+    };
+
+    if (existingIdx >= 0) {
+      list[existingIdx] = record;
+    } else {
+      list.unshift(record);
+    }
+    this.writeAll(tenantId, list);
+    return record;
+  }
+
+  deleteWorkflow(tenantId, workflowId) {
+    const list = this.readAll(tenantId);
+    const next = list.filter((w) => w.id !== workflowId);
+    this.writeAll(tenantId, next);
+    return { deleted: next.length !== list.length, id: workflowId };
+  }
+
+  matchesTrigger(triggerNode, event = {}) {
+    if (!triggerNode) return false;
+    if (triggerNode.type === 'trigger_manual') {
+      return Boolean(event.manual);
+    }
+    if (triggerNode.type === 'trigger_new_lead') {
+      return Boolean(event.isNewLead);
+    }
+    if (triggerNode.type === 'trigger_message') {
+      if (event.manual) return true;
+      const matchType = triggerNode.config?.matchType || 'any';
+      const keyword = triggerNode.config?.keyword || '';
+      if (matchType === 'any') return true;
+      return matchCondition(event.message || '', matchType, keyword);
+    }
+    return false;
+  }
+
+  async executeWorkflow(tenantId, workflow, event = {}, handlers = {}) {
+    const nodeMap = new Map((workflow.nodes || []).map((n) => [n.id, n]));
+    const triggerNodes = (workflow.nodes || []).filter(
+      (n) => n.type.startsWith('trigger_') && this.matchesTrigger(n, event)
+    );
+    if (triggerNodes.length === 0) {
+      return { executed: false, reason: 'No matching trigger', trace: [] };
+    }
+
+    const ctx = {
+      tenantId,
+      sender: event.sender || event.phone || '0000000000',
+      name: event.name || 'Customer',
+      message: event.message || '',
+      aiReply: '',
+      httpResponse: '',
+      httpStatus: '',
+      isNewLead: Boolean(event.isNewLead),
+      dryRun: Boolean(event.dryRun),
+    };
+
+    const queue = [triggerNodes[0].id];
+    const visitedCount = new Map();
+    const trace = [];
+    let handledReply = false;
+
+    while (queue.length > 0 && trace.length < MAX_EXECUTION_STEPS) {
+      const nodeId = queue.shift();
+      const seen = (visitedCount.get(nodeId) || 0) + 1;
+      if (seen > 3) continue; // Loop guard
+      visitedCount.set(nodeId, seen);
+
+      const node = nodeMap.get(nodeId);
+      if (!node) continue;
+
+      const t0 = Date.now();
+      let outputPort = 'out';
+      let status = 'ok';
+      let outputSummary = '';
+
+      try {
+        switch (node.type) {
+          case 'trigger_message':
+          case 'trigger_new_lead':
+          case 'trigger_manual': {
+            outputSummary = `Triggered (${ctx.message ? ctx.message.slice(0, 60) : 'manual'})`;
+            break;
+          }
+          case 'condition_if': {
+            const passed = matchCondition(ctx.message, node.config?.operator, node.config?.value);
+            outputPort = passed ? 'true' : 'false';
+            outputSummary = `Branch -> ${outputPort}`;
+            break;
+          }
+          case 'condition_hours': {
+            const hour = Number.isFinite(Number(event.hour)) ? Number(event.hour) : new Date().getHours();
+            const start = Number(node.config?.startHour ?? 9);
+            const end = Number(node.config?.endHour ?? 19);
+            const open = start <= end ? hour >= start && hour < end : hour >= start || hour < end;
+            outputPort = open ? 'open' : 'closed';
+            outputSummary = `Hour ${hour}:00 -> ${outputPort}`;
+            break;
+          }
+          case 'action_delay': {
+            const sec = Math.max(0, Math.min(30, Number(node.config?.seconds ?? 1)));
+            if (!ctx.dryRun && sec > 0) {
+              await new Promise((r) => setTimeout(r, sec * 1000));
+            }
+            outputSummary = ctx.dryRun ? `Simulated ${sec}s delay` : `Waited ${sec}s`;
+            break;
+          }
+          case 'ai_reply': {
+            const prompt = interpolateTemplate(node.config?.systemPrompt || '', ctx);
+            if (typeof handlers.generateAiReply === 'function') {
+              ctx.aiReply = await handlers.generateAiReply(ctx, { ...node.config, systemPrompt: prompt });
+            } else {
+              ctx.aiReply = `[AI Reply] Received: "${ctx.message}"`;
+            }
+            outputSummary = ctx.aiReply.slice(0, 120);
+            break;
+          }
+          case 'ai_image': {
+            const prompt = interpolateTemplate(node.config?.prompt || '{{message}}', ctx);
+            if (!ctx.dryRun && typeof handlers.generateAiImage === 'function') {
+              await handlers.generateAiImage(ctx, prompt);
+            }
+            handledReply = true;
+            outputSummary = `${ctx.dryRun ? '[Dry Run] ' : ''}Image prompt: ${prompt.slice(0, 80)}`;
+            break;
+          }
+          case 'action_send_message': {
+            const text = interpolateTemplate(node.config?.text || '{{aiReply}}', ctx).trim();
+            if (text && !ctx.dryRun && typeof handlers.sendMessage === 'function') {
+              await handlers.sendMessage(ctx, text);
+            }
+            if (text) handledReply = true;
+            outputSummary = text ? `${ctx.dryRun ? '[Dry Run] ' : ''}Sent: ${text.slice(0, 100)}` : 'Skipped empty text';
+            break;
+          }
+          case 'action_tts': {
+            const text = interpolateTemplate(node.config?.text || '{{aiReply}}', ctx).trim();
+            if (text && !ctx.dryRun && typeof handlers.sendVoiceNote === 'function') {
+              await handlers.sendVoiceNote(ctx, text);
+            }
+            if (text) handledReply = true;
+            outputSummary = text ? `${ctx.dryRun ? '[Dry Run] ' : ''}Voice: ${text.slice(0, 90)}` : 'Skipped empty text';
+            break;
+          }
+          case 'action_tag_lead': {
+            const stage = String(node.config?.stage || 'qualified').trim();
+            if (!ctx.dryRun && typeof handlers.tagLead === 'function') {
+              await handlers.tagLead(ctx, stage);
+            }
+            outputSummary = `${ctx.dryRun ? '[Dry Run] ' : ''}Stage -> ${stage}`;
+            break;
+          }
+          case 'action_http': {
+            const url = interpolateTemplate(node.config?.url || '', ctx).trim();
+            const method = String(node.config?.method || 'POST').toUpperCase();
+            if (!isSafeExternalUrl(url)) {
+              throw new Error('Blocked or invalid HTTP URL (must be public http/https).');
+            }
+            if (ctx.dryRun) {
+              ctx.httpStatus = '200';
+              ctx.httpResponse = '{"ok":true,"dryRun":true}';
+              outputSummary = `[Dry Run] ${method} ${url}`;
+            } else if (typeof this.fetchImpl === 'function') {
+              const bodyStr = method === 'GET' || method === 'HEAD' ? undefined : interpolateTemplate(node.config?.body || '', ctx);
+              const resp = await this.fetchImpl(url, {
+                method,
+                headers: bodyStr ? { 'Content-Type': 'application/json' } : undefined,
+                body: bodyStr,
+              });
+              ctx.httpStatus = String(resp.status);
+              ctx.httpResponse = (await resp.text()).slice(0, 1000);
+              outputSummary = `HTTP ${resp.status}`;
+            }
+            break;
+          }
+          case 'action_alert': {
+            const msg = interpolateTemplate(node.config?.message || '', ctx);
+            if (!ctx.dryRun && typeof handlers.recordAlert === 'function') {
+              await handlers.recordAlert(ctx, msg);
+            }
+            outputSummary = `${ctx.dryRun ? '[Dry Run] ' : ''}Alert: ${msg.slice(0, 90)}`;
+            break;
+          }
+          default:
+            outputSummary = 'No-op';
+        }
+      } catch (err) {
+        status = 'error';
+        outputSummary = err?.message || 'Node execution failed';
+      }
+
+      trace.push({
+        nodeId: node.id,
+        type: node.type,
+        label: node.label,
+        status,
+        branch: outputPort,
+        output: outputSummary,
+        durationMs: Date.now() - t0,
+      });
+
+      if (status === 'error') continue;
+
+      const nextEdges = (workflow.edges || []).filter(
+        (e) => e.source === node.id && (e.sourcePort === outputPort || (!e.sourcePort && outputPort === 'out'))
+      );
+      for (const edge of nextEdges) {
+        queue.push(edge.target);
+      }
+    }
+
+    if (!ctx.dryRun) {
+      const list = this.readAll(tenantId);
+      const idx = list.findIndex((w) => w.id === workflow.id);
+      if (idx >= 0) {
+        list[idx].lastRunAt = new Date().toISOString();
+        list[idx].runCount = (list[idx].runCount || 0) + 1;
+        this.writeAll(tenantId, list);
+      }
+    }
+
+    return { executed: true, handledReply, context: ctx, trace };
+  }
+
+  async runMatchingWorkflows(tenantId, event = {}, handlers = {}) {
+    const workflows = this.readAll(tenantId).filter((w) => w.enabled);
+    const results = [];
+    let handledReply = false;
+    for (const wf of workflows) {
+      const res = await this.executeWorkflow(tenantId, wf, event, handlers);
+      if (res.executed) {
+        results.push({ workflowId: wf.id, name: wf.name, ...res });
+        if (res.handledReply) handledReply = true;
+      }
+    }
+    return { handledReply, runs: results };
+  }
+}
+
+export const workflowService = new WorkflowService();

@@ -82,6 +82,13 @@ export const createWhatsAppRouter = (service) => {
   router.put('/developer/webhook', ctrl.updateDeveloperWebhook);
   router.post('/developer/webhook/test', ctrl.testDeveloperWebhook);
 
+  router.get('/workflows/catalog', ctrl.getWorkflowCatalog);
+  router.get('/workflows', ctrl.listWorkflows);
+  router.post('/workflows', ctrl.saveWorkflow);
+  router.put('/workflows/:id', ctrl.saveWorkflow);
+  router.delete('/workflows/:id', ctrl.deleteWorkflow);
+  router.post('/workflows/:id/test', ctrl.testWorkflow);
+
   return router;
 };
 

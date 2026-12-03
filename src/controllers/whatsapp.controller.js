@@ -491,6 +491,38 @@ export const createWhatsAppController = (service = defaultService) => ({
       return next(error);
     }
   },
+
+  getWorkflowCatalog: (_req, res) => {
+    return res.json({ status: true, data: service.getWorkflowCatalog() });
+  },
+
+  listWorkflows: (req, res) => {
+    return res.json({ status: true, data: service.listWorkflows(req.tenantId) });
+  },
+
+  saveWorkflow: (req, res, next) => {
+    try {
+      const payload = { ...(req.body ?? {}) };
+      if (req.params.id && !payload.id) payload.id = req.params.id;
+      const saved = service.saveWorkflow(req.tenantId, payload);
+      return res.json({ status: true, data: saved });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  deleteWorkflow: (req, res) => {
+    return res.json({ status: true, data: service.deleteWorkflow(req.tenantId, req.params.id) });
+  },
+
+  testWorkflow: async (req, res, next) => {
+    try {
+      const result = await service.testWorkflow(req.tenantId, req.params.id, req.body ?? {});
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
 });
 
 export const whatsappController = createWhatsAppController();
