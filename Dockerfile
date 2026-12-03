@@ -1,8 +1,7 @@
 FROM node:22-slim
 
-# Non-root user compatible with Hugging Face Spaces (UID 1000) & standard Docker hosts, plus ffmpeg for WhatsApp OGG/Opus PTT voice notes
-RUN useradd -m -u 1000 appuser && \
-    apt-get update && \
+# Use built-in non-root `node` user (UID 1000, compatible with Hugging Face Spaces & Render Docker), plus ffmpeg for WhatsApp OGG/Opus PTT voice notes
+RUN apt-get update && \
     apt-get install -y --no-install-recommends ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
@@ -18,11 +17,11 @@ RUN npm --prefix frontend ci
 COPY frontend ./frontend
 RUN npm --prefix frontend run build && rm -rf frontend/node_modules
 
-# Copy backend source and create persistent sessions folder owned by appuser
+# Copy backend source and create persistent sessions folder owned by node (UID 1000)
 COPY src ./src
-RUN mkdir -p /app/.wa_sessions && chown -R appuser:appuser /app
+RUN mkdir -p /app/.wa_sessions && chown -R node:node /app
 
-USER appuser
+USER node
 
 VOLUME ["/app/.wa_sessions"]
 
