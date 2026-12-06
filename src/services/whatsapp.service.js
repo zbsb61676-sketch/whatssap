@@ -588,7 +588,7 @@ export class WhatsAppService {
       },
       tagLead: async (_ctx, stage) => {
         if (!canonicalRemote) return;
-        this.setContactTag(cleanTenantId, { target: canonicalRemote, leadStage: stage });
+        this.setContactTag(cleanTenantId, canonicalRemote, stage);
       },
       recordAlert: async (_ctx, message) => {
         this.alerts?.recordAlert?.({
@@ -1102,6 +1102,202 @@ export class WhatsAppService {
 
   getChatHistory(tenantId, target) {
     return this.nemotron.getChatHistory(sanitizeTenantId(tenantId), target);
+  }
+
+  listControllableChats(cleanTenantId) {
+    return this.nemotron
+      .listContacts(cleanTenantId)
+      .filter((c) => c?.jid && !this.isSelfChatTarget(cleanTenantId, c.jid));
+  }
+
+  resolveSelfChatTarget(cleanTenantId, rawTarget, { allowNewPhone = false } = {}) {
+    const query = String(rawTarget ?? '').trim();
+    if (!query) return null;
+    const contacts = this.listControllableChats(cleanTenantId);
+
+    const indexMatch = query.match(/^#?(\d{1,3})$/);
+    if (indexMatch) {
+      const idx = Number(indexMatch[1]) - 1;
+      if (idx >= 0 && idx < contacts.length) {
+        return contacts[idx];
+      }
+      return null;
+    }
+
+    const digits = query.replace(/[^\d]/g, '');
+    if (digits.length >= 7) {
+      const byPhone = contacts.find((c) => {
+        const cDigits = (extractPhoneFromJid(c.jid) || c.jid).replace(/[^\d]/g, '');
+        return cDigits.endsWith(digits) || digits.endsWith(cDigits);
+      });
+      if (byPhone) return byPhone;
+      if (allowNewPhone) {
+        return { jid: toWhatsAppChatId(digits), pushName: `+${digits}` };
+      }
+    }
+
+    const lower = query.toLowerCase();
+    return (
+      contacts.find(
+        (c) =>
+          String(c.pushName || '').toLowerCase().includes(lower) ||
+          String(c.jid || '').toLowerCase().includes(lower)
+      ) || null
+    );
+  }
+
+  async executeSelfChatControlCommand(cleanTenantId, slashCmd) {
+    const contacts = this.listControllableChats(cleanTenantId);
+    const formatContactLabel = (c) => {
+      const phone = extractPhoneFromJid(c.jid) || c.jid;
+      return c.pushName ? `${c.pushName} (+${phone})` : `+${phone}`;
+    };
+
+    if (slashCmd.name === 'chats') {
+      if (contacts.length === 0) {
+        return '📭 No customer chats recorded yet.';
+      }
+      const lines = contacts.slice(0, 15).map((c, i) => {
+        const status = c.paused ? '⏸️ PAUSED' : '🤖 AI ON';
+        const stage = c.leadStage ? ` [${c.leadStage}]` : '';
+        const preview = String(c.lastMessage || '').replace(/\s+/g, ' ').slice(0, 38);
+        return `*#${i + 1}* ${formatContactLabel(c)} — ${status}${stage}${preview ? `\n   _${preview}_` : ''}`;
+      });
+      return [
+        `💬 *Recent Chats (${contacts.length}):*`,
+        ...lines,
+        '',
+        'Tip: Use `/pause #1`, `/resume #1`, `/history #1`, or `/send #1 Hello!`',
+      ].join('\n');
+    }
+
+    if (slashCmd.name === 'chat_history') {
+      const target = this.resolveSelfChatTarget(cleanTenantId, slashCmd.arg);
+      if (!target) {
+        return '❓ Chat not found. Run `/chats` first, then `/history #1` or `/history <name|phone>`.';
+      }
+      const hist = this.nemotron.getChatHistory(cleanTenantId, target.jid);
+      const msgs = (hist?.messages || []).slice(-6);
+      if (msgs.length === 0) {
+        return `📭 No saved messages for *${formatContactLabel(target)}*.`;
+      }
+      const lines = msgs.map((m) => `${m.role === 'user' ? '👤' : '🤖'} ${String(m.content || '').slice(0, 140)}`);
+      return [`📜 *Last ${msgs.length} messages with ${formatContactLabel(target)}:*`, ...lines].join('\n');
+    }
+
+    if (slashCmd.name === 'send_chat') {
+      const arg = String(slashCmd.arg || '').trim();
+      let rawTarget = '';
+      let text = '';
+      if (arg.includes('|')) {
+        const pipeIdx = arg.indexOf('|');
+        rawTarget = arg.slice(0, pipeIdx).trim();
+        text = arg.slice(pipeIdx + 1).trim();
+      } else {
+        const m = arg.match(/^(\S+)\s+([\s\S]+)$/);
+        if (m) {
+          rawTarget = m[1];
+          text = m[2].trim();
+        }
+      }
+      if (!rawTarget || !text) {
+        return 'Usage: `/send #1 Hello!` or `/send John | Hello!` or `/send 919876543210 Hello!`';
+      }
+      const target = this.resolveSelfChatTarget(cleanTenantId, rawTarget, { allowNewPhone: true });
+      if (!target) {
+        return `❓ Could not find chat "${rawTarget}". Run \`/chats\` or use \`/send <phone> <message>\`.`;
+      }
+      const sent = await this.sendMessage(cleanTenantId, {
+        phone: extractPhoneFromJid(target.jid) || target.jid,
+        message: text,
+        skipQuietHours: true,
+      });
+      return `✅ *Sent to ${formatContactLabel(target)}:*\n"${text}"${sent?.queued ? ' (paced queue)' : ''}`;
+    }
+
+    if (slashCmd.name === 'pause_chat') {
+      const parts = String(slashCmd.arg || '').trim().split(/\s+/).filter(Boolean);
+      if (parts.length === 0) return 'Usage: `/pause #1 [minutes]` or `/pause <name|phone> [minutes]`';
+      const maybeMins = parts.length > 1 && /^\d+$/.test(parts[parts.length - 1]) ? Number(parts.pop()) : 60;
+      const target = this.resolveSelfChatTarget(cleanTenantId, parts.join(' '));
+      if (!target) return '❓ Chat not found. Run `/chats` first.';
+      this.pauseContact(cleanTenantId, target.jid, { durationMinutes: Math.max(1, maybeMins), reason: 'self_chat' });
+      return `⏸️ *AI Paused* for *${formatContactLabel(target)}* (${maybeMins}m). Use \`/resume ${parts.join(' ')}\` anytime.`;
+    }
+
+    if (slashCmd.name === 'resume_chat') {
+      const target = this.resolveSelfChatTarget(cleanTenantId, slashCmd.arg);
+      if (!target) return '❓ Chat not found. Run `/chats` first.';
+      this.resumeContact(cleanTenantId, target.jid);
+      return `▶️ *AI Resumed* for *${formatContactLabel(target)}*.`;
+    }
+
+    if (slashCmd.name === 'tone_chat') {
+      const parts = String(slashCmd.arg || '').trim().split(/\s+/).filter(Boolean);
+      const mode = (parts.pop() || '').toLowerCase();
+      if (!['normal', 'polite', 'savage'].includes(mode) || parts.length === 0) {
+        return 'Usage: `/tone #1 <normal|polite|savage>`';
+      }
+      const target = this.resolveSelfChatTarget(cleanTenantId, parts.join(' '));
+      if (!target) return '❓ Chat not found. Run `/chats` first.';
+      this.setContactTone(cleanTenantId, target.jid, mode);
+      return `🎭 *Tone updated* for *${formatContactLabel(target)}* → \`${mode}\`.`;
+    }
+
+    if (slashCmd.name === 'tag_chat') {
+      const parts = String(slashCmd.arg || '').trim().split(/\s+/).filter(Boolean);
+      const stage = (parts.pop() || '').toLowerCase();
+      const allowedStages = ['new', 'interested', 'follow_up', 'converted', 'archived'];
+      if (!allowedStages.includes(stage) || parts.length === 0) {
+        return 'Usage: `/tag #1 <new|interested|follow_up|converted|archived>`';
+      }
+      const target = this.resolveSelfChatTarget(cleanTenantId, parts.join(' '));
+      if (!target) return '❓ Chat not found. Run `/chats` first.';
+      this.setContactTag(cleanTenantId, target.jid, stage);
+      return `🏷️ *CRM Stage updated* for *${formatContactLabel(target)}* → \`${stage}\`.`;
+    }
+
+    if (slashCmd.name === 'ai_toggle') {
+      const mode = String(slashCmd.arg || '').trim().toLowerCase();
+      if (mode === 'on' || mode === 'enable') {
+        this.updateAiConfig(cleanTenantId, { enabled: true });
+        return '🤖 *AI Auto-Reply is now ON* for this workspace.';
+      }
+      if (mode === 'off' || mode === 'disable') {
+        this.updateAiConfig(cleanTenantId, { enabled: false });
+        return '🛑 *AI Auto-Reply is now OFF* for this workspace.';
+      }
+      const cfg = this.nemotron.getPublicConfig(cleanTenantId);
+      return `🤖 AI Auto-Reply is currently *${cfg.enabled ? 'ON' : 'OFF'}* (${cfg.model}). Use \`/ai on\` or \`/ai off\`.`;
+    }
+
+    if (slashCmd.name === 'flows_ctrl') {
+      const flows = this.workflows.listWorkflows(cleanTenantId);
+      const parts = String(slashCmd.arg || '').trim().split(/\s+/).filter(Boolean);
+      if (parts.length >= 2) {
+        const action = parts.pop().toLowerCase();
+        const query = parts.join(' ');
+        const idxMatch = query.match(/^#?(\d+)$/);
+        const targetFlow = idxMatch
+          ? flows[Number(idxMatch[1]) - 1]
+          : flows.find((f) => f.id === query || f.name.toLowerCase().includes(query.toLowerCase()));
+        if (!targetFlow) return '❓ Workflow not found. Send `/flows` to list them.';
+        const enabled = action === 'on' || action === 'enable' || action === 'start';
+        const updated = this.workflows.saveWorkflow(cleanTenantId, { ...targetFlow, enabled });
+        return `⚡ Workflow *${updated.name}* is now *${updated.enabled ? 'ACTIVE' : 'PAUSED'}*.`;
+      }
+      if (flows.length === 0) {
+        return '📭 No Flow Builder workflows saved yet. Create one in the *Flow Builder* tab.';
+      }
+      return [
+        `⚡ *Flow Builder Workflows (${flows.length}):*`,
+        ...flows.map((f, i) => `*#${i + 1}* ${f.name} — ${f.enabled ? '🟢 ACTIVE' : '⏸️ PAUSED'} (${f.nodes?.length || 0} nodes)`),
+        '',
+        'Tip: `/flow #1 on` or `/flow #1 off`',
+      ].join('\n');
+    }
+
+    return SLASH_HELP_TEXT;
   }
 
   setBusyMode(tenantId, opts = {}) {
@@ -2189,9 +2385,25 @@ export class WhatsAppService {
 
     const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
     const slashCmd = aiPublic.slashCommandsEnabled ? parseSlashCommand(incomingText) : null;
-    const ownerOnlyCommands = new Set(['busy', 'back', 'catchup', 'remind', 'reminders']);
+    const ownerOnlyCommands = new Set([
+      'busy',
+      'back',
+      'catchup',
+      'remind',
+      'reminders',
+      'chats',
+      'chat_history',
+      'send_chat',
+      'pause_chat',
+      'resume_chat',
+      'tone_chat',
+      'tag_chat',
+      'ai_toggle',
+      'flows_ctrl',
+    ]);
     const isDirectCommand =
-      slashCmd && ['help', 'voice', 'busy', 'back', 'catchup', 'remind', 'reminders'].includes(slashCmd.name);
+      slashCmd &&
+      (slashCmd.name === 'help' || slashCmd.name === 'voice' || ownerOnlyCommands.has(slashCmd.name));
 
     if (!isSelfChat && slashCmd && ownerOnlyCommands.has(slashCmd.name)) {
       return { skipped: true, reason: 'owner_command_only', remoteJid };
@@ -2819,6 +3031,20 @@ export class WhatsAppService {
             ...pending.slice(0, 10).map((r) => `• *#${r.id}* (${dayjs(r.dueAtMs).format('MMM D HH:mm')}): ${r.message}`),
           ].join('\n');
         }
+      } else if (
+        [
+          'chats',
+          'chat_history',
+          'send_chat',
+          'pause_chat',
+          'resume_chat',
+          'tone_chat',
+          'tag_chat',
+          'ai_toggle',
+          'flows_ctrl',
+        ].includes(slashCmd.name)
+      ) {
+        replyText = await this.executeSelfChatControlCommand(cleanTenantId, slashCmd);
       }
 
       const replyFormat = voiceAudio?.buffer

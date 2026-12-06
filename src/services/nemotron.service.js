@@ -111,7 +111,7 @@ export const parseSlashCommand = (rawText) => {
   const rawCmd = match[1].toLowerCase();
   const arg = String(match[2] ?? '').trim();
 
-  if (rawCmd === 'help' || rawCmd === 'ai' || rawCmd === 'commands') {
+  if (rawCmd === 'help' || rawCmd === 'commands') {
     return { name: 'help', arg };
   }
   if (rawCmd === 'voice' || rawCmd === 'speak' || rawCmd === 'say') {
@@ -157,6 +157,36 @@ export const parseSlashCommand = (rawText) => {
   if (rawCmd === 'meme') {
     return { name: 'meme', arg };
   }
+  if (rawCmd === 'chats' || rawCmd === 'contacts' || rawCmd === 'list') {
+    return { name: 'chats', arg };
+  }
+  if (rawCmd === 'history' || (rawCmd === 'chat' && arg)) {
+    return { name: 'chat_history', arg };
+  }
+  if (rawCmd === 'send' || rawCmd === 'msg' || rawCmd === 'dm') {
+    return { name: 'send_chat', arg };
+  }
+  if (rawCmd === 'pause' || rawCmd === 'takeover' || rawCmd === 'mute') {
+    return { name: 'pause_chat', arg };
+  }
+  if (rawCmd === 'resume' || rawCmd === 'unpause' || rawCmd === 'unmute') {
+    return { name: 'resume_chat', arg };
+  }
+  if (rawCmd === 'tone') {
+    return { name: 'tone_chat', arg };
+  }
+  if (rawCmd === 'tag' || rawCmd === 'stage') {
+    return { name: 'tag_chat', arg };
+  }
+  if (rawCmd === 'ai' || rawCmd === 'autoreply') {
+    if (arg) {
+      return { name: 'ai_toggle', arg };
+    }
+    return { name: 'help', arg };
+  }
+  if (rawCmd === 'flows' || rawCmd === 'flow' || rawCmd === 'workflows') {
+    return { name: 'flows_ctrl', arg };
+  }
 
   return null;
 };
@@ -170,12 +200,22 @@ export const SLASH_HELP_TEXT = [
   '• */tldr* <text/URL or reply> — Crisp 3-bullet summary',
   '• */translate* <lang> <text> — Natural translation (e.g. /translate hindi ...)',
   '• */ask* <question> — Direct answer from Nemotron 3 Ultra',
-  '• */busy* [sleeping|meeting|driving|note] — Toggle Away Mode (Self-Chat)',
-  '• */back* — Exit Busy Mode & view Catch-Up summary (Self-Chat)',
-  '• */catchup* [clear] — View/clear missed messages while busy (Self-Chat)',
-  '• */remind* <10m|21:30> <note> — Set WhatsApp reminder (Self-Chat)',
-  '• */reminders* — List pending scheduled reminders (Self-Chat)',
-  '• Share any *YouTube/URL, PDF, photo, voice note, or sticker* and AI will inspect it!',
+  '',
+  '🎛️ *Self-Chat Remote Control (Control Any Chat):*',
+  '• */chats* — List recent chats numbered #1, #2, #3...',
+  '• */history* <#1 | name | phone> — View recent messages in a chat',
+  '• */send* <#1 | phone> <message> (or `name | message`) — Send a message to any chat',
+  '• */pause* <#1 | name | phone> [mins] — Pause AI auto-reply on a chat',
+  '• */resume* <#1 | name | phone> — Resume AI auto-reply on a chat',
+  '• */tone* <#1 | name | phone> <normal|polite|savage> — Set chat AI tone',
+  '• */tag* <#1 | name | phone> <new|interested|follow_up|converted|archived> — Set CRM stage',
+  '• */ai* <on|off|status> — Toggle AI auto-reply for this workspace',
+  '• */flows* [number on|off] — List or toggle your Flow Builder workflows',
+  '• */busy* [sleeping|meeting|driving|note] — Toggle Away Mode',
+  '• */back* — Exit Busy Mode & view Catch-Up summary',
+  '• */catchup* [clear] — View/clear missed messages while busy',
+  '• */remind* <10m|21:30> <note> — Set WhatsApp reminder',
+  '• */reminders* — List pending scheduled reminders',
 ].join('\n');
 
 /**
