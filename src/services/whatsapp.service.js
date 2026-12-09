@@ -567,9 +567,8 @@ export class WhatsAppService {
       },
       sendPoll: async (_ctx, { question, options, mode, selectableCount }) => {
         if (!canonicalRemote) return;
-        const phone = extractPhoneFromJid(canonicalRemote) || canonicalRemote;
         await this.sendPoll(cleanTenantId, {
-          phone,
+          jid: canonicalRemote,
           question,
           options,
           mode,
@@ -1225,7 +1224,7 @@ export class WhatsAppService {
         return `❓ Could not find chat "${rawTarget}". Run \`/chats\` or use \`/send <phone> <message>\`.`;
       }
       const sent = await this.sendMessage(cleanTenantId, {
-        phone: extractPhoneFromJid(target.jid) || target.jid,
+        jid: target.jid,
         message: text,
         skipQuietHours: true,
       });
@@ -2118,7 +2117,7 @@ export class WhatsAppService {
   /**
    * Send a WhatsApp text message and optional attachments with production pacing.
    */
-  async sendMessage(tenantId, { phone, message = '', attachments = [], skipQuietHours = false } = {}) {
+  async sendMessage(tenantId, { phone, jid, message = '', attachments = [], skipQuietHours = false } = {}) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const quota = this.assertNotSuspended(cleanTenantId);
     const session = this.sessions.get(cleanTenantId);
@@ -2127,7 +2126,10 @@ export class WhatsAppService {
       throw new ValidationError('WhatsApp is not connected. Please link your device first.', 409);
     }
 
-    const chatId = assertDirectChatJid(toWhatsAppChatId(phone));
+    const rawTarget = String(jid || phone || '').trim();
+    const chatId = rawTarget.includes('@')
+      ? assertDirectChatJid(stripDeviceFromJid(rawTarget))
+      : assertDirectChatJid(toWhatsAppChatId(rawTarget));
     const trimmedMessage = String(message ?? '').trim();
     const attachmentList = Array.isArray(attachments) ? attachments : [];
 
@@ -2190,7 +2192,7 @@ export class WhatsAppService {
         return {
           tenantId: cleanTenantId,
           chatId,
-          phone: cleanPhoneNumber(phone),
+          phone: extractPhoneFromJid(chatId),
           textSent,
           attachmentsSent,
           sentAt: this.formatTimestamp(),
@@ -2212,7 +2214,7 @@ export class WhatsAppService {
 
   async sendPoll(
     tenantId,
-    { phone, question = '', options = [], mode = 'poll', selectableCount = 1, skipQuietHours = false } = {}
+    { phone, jid, question = '', options = [], mode = 'poll', selectableCount = 1, skipQuietHours = false } = {}
   ) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const quota = this.assertNotSuspended(cleanTenantId);
@@ -2222,7 +2224,10 @@ export class WhatsAppService {
       throw new ValidationError('WhatsApp is not connected. Please link your device first.', 409);
     }
 
-    const chatId = assertDirectChatJid(toWhatsAppChatId(phone));
+    const rawTarget = String(jid || phone || '').trim();
+    const chatId = rawTarget.includes('@')
+      ? assertDirectChatJid(stripDeviceFromJid(rawTarget))
+      : assertDirectChatJid(toWhatsAppChatId(rawTarget));
     const cleanQuestion = String(question ?? '').trim().slice(0, 255);
     const cleanOptions = (Array.isArray(options) ? options : String(options ?? '').split(/[\n,]+/))
       .map((o) => String(o ?? '').trim())
@@ -2269,7 +2274,7 @@ export class WhatsAppService {
         return {
           tenantId: cleanTenantId,
           chatId,
-          phone: cleanPhoneNumber(phone),
+          phone: extractPhoneFromJid(chatId),
           mode: normalizedMode,
           question: cleanQuestion,
           options: cleanOptions,

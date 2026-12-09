@@ -105,6 +105,31 @@ test('WhatsAppService.sendPoll sends native polls & quick menus and WorkflowServ
     await wfSvc.executeWorkflow('tenant-poll', wf, { message: 'hi' }, handlers);
     assert.equal(delivered.at(-1).type, 'poll');
     assert.equal(delivered.at(-1).options.length, 3);
+
+    // End-to-end @lid incoming DM through WhatsAppService triggers Quick Menu workflow
+    svc.workflows.saveWorkflow('tenant-poll', {
+      name: 'LID Quick Menu Flow',
+      enabled: true,
+      nodes: [
+        { id: 't1', type: 'trigger_message', x: 0, y: 0, config: { matchType: 'any' } },
+        { id: 'm1', type: 'condition_menu', x: 200, y: 0, config: { opt1: 'Pricing', opt2: 'Book Demo', opt3: 'Support' } },
+        { id: 'p1', type: 'action_poll', x: 400, y: 0, config: { mode: 'menu', question: 'Pick one', options: 'Pricing, Book Demo, Support' } },
+      ],
+      edges: [
+        { id: 'e1', source: 't1', sourcePort: 'out', target: 'm1' },
+        { id: 'e2', source: 'm1', sourcePort: 'other', target: 'p1' },
+      ],
+    });
+    const lidRes = await svc.handleIncomingMessage('tenant-poll', {
+      key: { id: 'lid_msg_1', fromMe: false, remoteJid: '172839102938475@lid' },
+      pushName: 'Maaaa',
+      message: { conversation: 'menu' },
+    });
+    assert.equal(lidRes?.handledByWorkflow, true);
+    const lidMenuMsg = sentPayloads.find(
+      (p) => p.jid === '172839102938475@lid' && /1️⃣ Pricing/.test(p.payload?.text || '')
+    );
+    assert.ok(lidMenuMsg, 'Expected Quick Menu to be delivered to @lid JID');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
