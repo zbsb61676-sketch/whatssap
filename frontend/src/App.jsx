@@ -89,10 +89,14 @@ export default function App() {
     return 'overview';
   });
   const [theme, setTheme] = useState(() => {
-    if (typeof window === 'undefined') return 'light';
-    return window.localStorage.getItem('wa_studio_theme') || 'light';
+    if (typeof window === 'undefined') return 'dark';
+    return window.localStorage.getItem('wa_studio_theme') || 'dark';
   });
   const [showNewWorkspace, setShowNewWorkspace] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(true);
+  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState('');
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -100,6 +104,21 @@ export default function App() {
       window.localStorage.setItem('wa_studio_theme', theme);
     }
   }, [theme]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdQuery('');
+        setCmdPaletteOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setCmdPaletteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const [publicPlans, setPublicPlans] = useState([]);
   const [linkMethod, setLinkMethod] = useState('qr');
   const [pairingPhone, setPairingPhone] = useState('');
@@ -722,89 +741,175 @@ export default function App() {
   const activeNav = navItems.find((item) => item.id === activeTab) || navItems[0];
   const activeWorkspace = tenantFleet.find((t) => t.tenantId === tenantId);
 
+  const filteredCommands = [
+    ...navItems.map((item) => ({
+      id: `nav:${item.id}`,
+      label: `Open ${item.label}`,
+      hint: 'Editor Tab',
+      run: () => setActiveTab(item.id),
+    })),
+    ...tenantFleet.map((t) => ({
+      id: `ws:${t.tenantId}`,
+      label: `Switch to ${t.label || t.tenantId}`,
+      hint: t.status === 'CONNECTED' ? 'Connected' : 'Workspace',
+      run: () => handleSwitchTenant(t.tenantId),
+    })),
+  ].filter((c) => !cmdQuery.trim() || c.label.toLowerCase().includes(cmdQuery.trim().toLowerCase()));
+
   return (
-    <div className="saas-layout">
-      <aside className="saas-sidebar">
-        <div className="sidebar-brand">
-          <div className="brand-badge">
-            <LogoMark size={20} />
+    <div className="win-shell">
+      {/* Windows Studio Titlebar */}
+      <header className="win-titlebar">
+        <div className="win-titlebar-left">
+          <div className="win-app-badge">
+            <LogoMark size={15} />
           </div>
-          <div className="brand-copy">
-            <strong>WhatsApp Studio</strong>
-            <span>Nemotron 3 Ultra</span>
-          </div>
-        </div>
-
-        <div className="sidebar-section">
-          <div className="sidebar-label-row">
-            <span className="sidebar-label">
-              Workspace ({tenantFleet.length}/{auth.user?.maxTenants ?? 3})
+          <span className="win-app-name">WhatsApp AI Studio</span>
+          <span className="win-app-tag">Desktop Edition</span>
+          {activeWorkspace && (
+            <span className="pill" style={{ padding: '2px 8px', fontSize: 11.5 }}>
+              <span className={`fleet-dot ${activeWorkspace.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
+              {activeWorkspace.label || activeWorkspace.tenantId}
             </span>
-            <button
-              type="button"
-              className="icon-btn"
-              title="New workspace"
-              disabled={!isAdmin && tenantFleet.length >= (auth.user?.maxTenants ?? 3)}
-              onClick={() => setShowNewWorkspace((prev) => !prev)}
-            >
-              <PlusIcon />
-            </button>
-          </div>
-
-          <div className="workspace-list">
-            {tenantFleet.map((t) => (
-              <button
-                key={t.tenantId}
-                type="button"
-                className={`workspace-item ${tenantId === t.tenantId ? 'workspace-item-active' : ''}`}
-                onClick={() => handleSwitchTenant(t.tenantId)}
-              >
-                <span className={`fleet-dot ${t.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
-                <span className="workspace-name">
-                  {t.label && t.label !== t.tenantId ? t.label : t.tenantId}
-                </span>
-                {t.aiEnabled && <span className="ws-tag">AI</span>}
-              </button>
-            ))}
-          </div>
-
-          {showNewWorkspace && (
-            <form
-              className="sidebar-new-ws"
-              onSubmit={(e) => {
-                handleCreateWorkspace(e);
-                setShowNewWorkspace(false);
-              }}
-            >
-              <input
-                type="text"
-                placeholder="Name (e.g. Support)"
-                value={newWorkspaceLabel}
-                onChange={(e) => setNewWorkspaceLabel(e.target.value)}
-                autoFocus
-              />
-              <button type="submit" className="btn btn-primary btn-sm" disabled={busyAction === 'create-ws'}>
-                Add
-              </button>
-            </form>
           )}
         </div>
 
-        <nav className="sidebar-nav" aria-label="Workspace sections">
-          <span className="sidebar-label">Navigation</span>
-          {navItems.map(({ id, label, badge, Icon }) => (
+        <button
+          type="button"
+          className="win-cmd-trigger"
+          onClick={() => {
+            setCmdQuery('');
+            setCmdPaletteOpen(true);
+          }}
+        >
+          <span>Search tabs, flows, or workspaces...</span>
+          <kbd>Ctrl+K</kbd>
+        </button>
+
+        <div className="win-titlebar-right">
+          {session.pacing && (
+            <span className="pill" style={{ padding: '2px 8px', fontSize: 11.5 }}>
+              Msgs {session.pacing.dailySent}/{session.pacing.dailyCap}
+            </span>
+          )}
+          <div className={`pill ${socketConnected ? 'pill-live' : 'pill-offline'}`} style={{ padding: '2px 8px', fontSize: 11.5 }}>
+            <span className="dot" />
+            {socketConnected ? 'Live' : 'Syncing'}
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+            title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+          >
+            {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+          </button>
+          <span className="win-caption-dots" aria-hidden="true">─ □ ×</span>
+        </div>
+      </header>
+
+      <div className="win-body">
+        {/* Far-left Activity Icon Rail */}
+        <nav className="win-rail" aria-label="Activity bar">
+          <div className="win-rail-top">
+            {navItems.map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                title={label}
+                className={`win-rail-btn ${activeTab === id ? 'win-rail-btn-active' : ''}`}
+                onClick={() => setActiveTab(id)}
+              >
+                <Icon />
+              </button>
+            ))}
+          </div>
+          <div className="win-rail-bottom">
             <button
-              key={id}
               type="button"
-              className={`nav-item ${activeTab === id ? 'nav-item-active' : ''}`}
-              onClick={() => setActiveTab(id)}
+              title={explorerOpen ? 'Hide Explorer' : 'Show Explorer'}
+              className={`win-rail-btn ${explorerOpen ? 'win-rail-btn-active' : ''}`}
+              onClick={() => setExplorerOpen((prev) => !prev)}
             >
-              <Icon />
-              <span className="nav-item-label">{label}</span>
-              {badge !== null && badge !== undefined && <span className="nav-badge">{badge}</span>}
+              <CodeIcon />
             </button>
-          ))}
+          </div>
         </nav>
+
+        {/* Collapsible Explorer Sidebar */}
+        <aside className={`win-explorer ${explorerOpen ? '' : 'win-explorer-collapsed'}`}>
+          <div>
+            <div className="sidebar-section" style={{ marginBottom: 14 }}>
+              <div className="sidebar-section-head">
+                <span className="sidebar-label">
+                  Workspaces ({tenantFleet.length}/{isAdmin ? '∞' : auth.user?.maxTenants ?? 3})
+                </span>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title="New workspace"
+                  disabled={!isAdmin && tenantFleet.length >= (auth.user?.maxTenants ?? 3)}
+                  onClick={() => setShowNewWorkspace((prev) => !prev)}
+                >
+                  <PlusIcon />
+                </button>
+              </div>
+
+              <div className="workspace-list">
+                {tenantFleet.map((t) => (
+                  <button
+                    key={t.tenantId}
+                    type="button"
+                    className={`workspace-item ${tenantId === t.tenantId ? 'workspace-item-active' : ''}`}
+                    onClick={() => handleSwitchTenant(t.tenantId)}
+                  >
+                    <span className={`fleet-dot ${t.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
+                    <span className="workspace-name">
+                      {t.label && t.label !== t.tenantId ? t.label : t.tenantId}
+                    </span>
+                    {t.aiEnabled && <span className="ws-tag">AI</span>}
+                  </button>
+                ))}
+              </div>
+
+              {showNewWorkspace && (
+                <form
+                  className="sidebar-new-ws"
+                  onSubmit={(e) => {
+                    handleCreateWorkspace(e);
+                    setShowNewWorkspace(false);
+                  }}
+                >
+                  <input
+                    type="text"
+                    placeholder="Name (e.g. Support)"
+                    value={newWorkspaceLabel}
+                    onChange={(e) => setNewWorkspaceLabel(e.target.value)}
+                    autoFocus
+                  />
+                  <button type="submit" className="btn btn-primary btn-sm" disabled={busyAction === 'create-ws'}>
+                    Add
+                  </button>
+                </form>
+              )}
+            </div>
+
+            <nav className="sidebar-nav" aria-label="Workspace sections">
+              <span className="sidebar-label">Studio Editors</span>
+              {navItems.map(({ id, label, badge, Icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={`nav-item ${activeTab === id ? 'nav-item-active' : ''}`}
+                  onClick={() => setActiveTab(id)}
+                >
+                  <Icon />
+                  <span className="nav-item-label">{label}</span>
+                  {badge !== null && badge !== undefined && <span className="nav-badge">{badge}</span>}
+                </button>
+              ))}
+            </nav>
+          </div>
 
         <div className="sidebar-footer">
           <div className="user-card">
@@ -849,8 +954,26 @@ export default function App() {
         </div>
       </aside>
 
-      <div className="saas-main">
-        <header className="workspace-header">
+      <div className="win-main">
+        {/* Windows Studio Editor Tab Strip */}
+        <div className="win-tabstrip" role="tablist">
+          {navItems.map(({ id, label, badge, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === id}
+              className={`win-editor-tab ${activeTab === id ? 'win-editor-tab-active' : ''}`}
+              onClick={() => setActiveTab(id)}
+            >
+              <Icon />
+              <span>{label}</span>
+              {badge !== null && badge !== undefined && <span className="nav-badge">{badge}</span>}
+            </button>
+          ))}
+        </div>
+
+        <header className="workspace-header" style={{ padding: '10px 18px', borderBottom: '1px solid var(--border)' }}>
           <div className="workspace-header-left">
             <div className="workspace-title-row">
               <h1>{activeNav.label}</h1>
@@ -865,15 +988,6 @@ export default function App() {
           </div>
 
           <div className="workspace-header-right">
-            {session.pacing && (
-              <div className="pill">
-                Msgs {session.pacing.dailySent}/{session.pacing.dailyCap} · Imgs {session.pacing.dailyImages ?? 0}/{session.pacing.dailyImageCap ?? 20}
-              </div>
-            )}
-            <div className={`pill ${socketConnected ? 'pill-live' : 'pill-offline'}`}>
-              <span className="dot" />
-              {socketConnected ? 'Realtime Live' : 'Reconnecting'}
-            </div>
             {tenantId && (
               <form className="header-ws-tools" onSubmit={handleRenameWorkspace}>
                 <input
@@ -902,7 +1016,7 @@ export default function App() {
           </div>
         </header>
 
-        <div className="saas-content">
+        <div className="win-editor-scroll">
 
       {feedback && (
         <div className={`alert toast-banner ${feedback.type === 'error' ? 'alert-error' : 'alert-success'}`}>
@@ -3176,7 +3290,89 @@ export default function App() {
         </>
       )}
         </div>
+
+        {/* Collapsible Studio Output Console */}
+        {consoleOpen && (
+          <div className="win-console-drawer">
+            <div className="win-console-head">
+              <span>Output · Live Socket.IO &amp; API Events ({tenantId})</span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setConsoleOpen(false)}>
+                Hide
+              </button>
+            </div>
+            <div className="win-console-body">
+              <div className="logs-list">
+                {logs.length === 0 ? (
+                  <p className="muted">Waiting for Socket.IO events...</p>
+                ) : (
+                  logs.map((item) => (
+                    <div key={item.id} className="log-row">
+                      <span className="log-time">{item.time}</span>
+                      <span className="log-event">{item.event}</span>
+                      <span className="log-detail">{item.detail}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Windows Studio Bottom Statusbar */}
+        <footer className="win-statusbar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <span>Workspace: <strong>{tenantId || 'none'}</strong></span>
+            <span>WhatsApp: <strong>{meta.label}</strong></span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              className="win-statusbar-btn"
+              onClick={() => setConsoleOpen((prev) => !prev)}
+            >
+              <span>Output Console ({logs.length})</span>
+            </button>
+            <span>Theme: {theme === 'dark' ? 'Dark' : 'Light'}</span>
+          </div>
+        </footer>
       </div>
+      </div>
+
+      {cmdPaletteOpen && (
+        <div className="win-palette-backdrop" onClick={() => setCmdPaletteOpen(false)}>
+          <div className="win-palette-box" onClick={(e) => e.stopPropagation()}>
+            <input
+              type="text"
+              className="win-palette-input"
+              placeholder="Type a tab or workspace name..."
+              value={cmdQuery}
+              onChange={(e) => setCmdQuery(e.target.value)}
+              autoFocus
+            />
+            <div className="win-palette-list">
+              {filteredCommands.length === 0 ? (
+                <p className="muted" style={{ padding: '10px 12px', margin: 0 }}>No matching commands.</p>
+              ) : (
+                filteredCommands.map((cmd) => (
+                  <button
+                    key={cmd.id}
+                    type="button"
+                    className="win-palette-item"
+                    onClick={() => {
+                      cmd.run();
+                      setCmdPaletteOpen(false);
+                    }}
+                  >
+                    <span>{cmd.label}</span>
+                    <span className="muted" style={{ fontSize: 11.5 }}>{cmd.hint}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <Suspense fallback={null}>
         <LegalModal docKey={legalDoc} onClose={() => setLegalDoc(null)} />
       </Suspense>

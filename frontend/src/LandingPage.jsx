@@ -77,7 +77,7 @@ export default function LandingPage({
             </div>
             <div>
               <strong>WhatsApp AI Studio</strong>
-              <span>Nemotron 3 Ultra</span>
+              <span>Desktop Studio Edition · Nemotron 3 Ultra</span>
             </div>
           </div>
 
@@ -118,16 +118,16 @@ export default function LandingPage({
         <div className="lp-hero-grid">
           {auth.configured && (
             <div className="lp-hero-copy">
-              <span className="lp-eyebrow">Enterprise Multi-User SaaS · Nemotron 3 Ultra</span>
-              <h1>Automate WhatsApp Support, Leads &amp; Bookings on Autopilot</h1>
+              <span className="lp-eyebrow">Windows Studio Interface · Visual Flow Builder &amp; Self-Chat Control</span>
+              <h1>Edit WhatsApp Flows, AI Agents &amp; Live Chats Like a Desktop Studio</h1>
               <p className="lp-subtitle">
-                Link multiple private WhatsApp numbers in seconds. Reply with Multimodal AI (Vision, Voice Notes, PDFs, Image Gen), qualify leads into your CRM, book calls, look up live orders, and scale with paced campaigns.
+                Link private WhatsApp numbers in seconds. Build n8n-style node automations, control any customer chat from Self-Chat (`/chats`, `/send`, `/pause`), reply with Multimodal AI, and scale with paced campaigns.
               </p>
 
               <div className="lp-cta-row">
                 {canRegister && (
                   <button type="button" className="btn btn-primary" onClick={() => jumpToAuth('register')}>
-                    Create Free Workspace
+                    Launch Studio Free
                   </button>
                 )}
                 <a href="#pricing" className="btn btn-secondary">
@@ -136,24 +136,30 @@ export default function LandingPage({
               </div>
 
               <div className="lp-trust-row">
+                <span><CheckIcon /> n8n-Style Flow Builder</span>
+                <span><CheckIcon /> Self-Chat Remote Control</span>
                 <span><CheckIcon /> Anti-Ban Pacer &amp; Quiet Hours</span>
-                <span><CheckIcon /> Strict Group Blocking</span>
-                <span><CheckIcon /> Instant ZapUPI Activation</span>
               </div>
 
-              {/* Realistic AI Preview Card */}
-              <div className="lp-preview-card">
-                <div className="lp-preview-head">
-                  <span className="dot" style={{ color: '#10b981' }} />
-                  <strong>Live AI Assistant Preview</strong>
-                  <span className="mini-pill mini-polite">Order Lookup + Booking</span>
+              {/* Windows Studio Framed Preview */}
+              <div className="lp-win-frame">
+                <div className="lp-win-bar">
+                  <span>WhatsApp AI Studio · Flow Builder &amp; Self-Chat</span>
+                  <span aria-hidden="true">─ □ ×</span>
                 </div>
-                <div className="lp-preview-chat">
-                  <div className="lp-bubble lp-bubble-in">
-                    Hi! Where is my order #1042? Also can I book a demo tomorrow at 11:00?
+                <div className="lp-preview-card" style={{ border: 'none', borderRadius: 0, boxShadow: 'none' }}>
+                  <div className="lp-preview-head">
+                    <span className="dot" style={{ color: '#10b981' }} />
+                    <strong>Live Studio Pipeline</strong>
+                    <span className="mini-pill mini-polite">Flow + Self-Chat</span>
                   </div>
-                  <div className="lp-bubble lp-bubble-out">
-                    Your Order #1042 is <strong>Shipped</strong> (Tracking: TRK-9988, ETA Tomorrow). Confirmed your <strong>Product Demo</strong> for tomorrow at <strong>11:00</strong>!
+                  <div className="lp-preview-chat">
+                    <div className="lp-bubble lp-bubble-in">
+                      <strong>Self-Chat:</strong> <code>/chats</code> → <code>/send #1 Confirmed for tomorrow 11:00!</code>
+                    </div>
+                    <div className="lp-bubble lp-bubble-out">
+                      <strong>Flow Engine:</strong> Trigger → IF &quot;price&quot; → Tag Hot Lead → Nemotron AI Reply delivered.
+                    </div>
                   </div>
                 </div>
               </div>
