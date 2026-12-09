@@ -287,7 +287,7 @@ export default function WorkflowBuilder({
   const loadList = useCallback(async () => {
     try {
       const res = await listWorkflows();
-      const items = Array.isArray(res?.data) ? res.data : [];
+      const items = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
       setWorkflows(items);
       if (items.length > 0 && !draft.id) {
         setDraft(items[0]);
@@ -460,20 +460,21 @@ export default function WorkflowBuilder({
   const handleSave = () =>
     runAction('wf-save', async () => {
       const res = await saveWorkflow(draft);
-      if (res?.data) {
-        setDraft(res.data);
+      const savedWf = res?.data || res;
+      if (savedWf?.id) {
+        setDraft(savedWf);
         await loadList();
-        setFeedback?.({ type: 'success', text: `Saved workflow "${res.data.name}".` });
+        setFeedback?.({ type: 'success', text: `Saved workflow "${savedWf.name}".` });
       }
     });
 
   const handleTestRun = () =>
     runAction('wf-test', async () => {
       const saved = await saveWorkflow(draft);
-      const wf = saved?.data || draft;
-      if (saved?.data) setDraft(saved.data);
+      const wf = saved?.data || (saved?.id ? saved : draft);
+      if (wf?.id) setDraft(wf);
       const res = await testWorkflow(wf.id, { message: testInput, dryRun: true });
-      const trace = res?.data?.trace || [];
+      const trace = res?.data?.trace || res?.trace || [];
       const map = {};
       for (const step of trace) {
         map[step.nodeId] = step;
@@ -495,7 +496,7 @@ export default function WorkflowBuilder({
     runAction('wf-delete', async () => {
       await deleteWorkflow(draft.id);
       const res = await listWorkflows();
-      const items = Array.isArray(res?.data) ? res.data : [];
+      const items = Array.isArray(res) ? res : Array.isArray(res?.data) ? res.data : [];
       setWorkflows(items);
       setDraft(items[0] || createStarterWorkflow());
       setTraceMap({});
