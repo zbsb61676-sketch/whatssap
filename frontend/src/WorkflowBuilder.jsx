@@ -211,6 +211,76 @@ function createStarterWorkflow() {
   };
 }
 
+function createMenuWorkflow() {
+  return {
+    id: '',
+    name: 'Quick Menu Auto-Responder',
+    enabled: true,
+    nodes: [
+      {
+        id: 'm_trigger',
+        type: 'trigger_message',
+        label: 'WhatsApp Message',
+        x: 60,
+        y: 180,
+        config: { matchType: 'any', keyword: '' },
+      },
+      {
+        id: 'm_router',
+        type: 'condition_menu',
+        label: 'Menu / Poll Router',
+        x: 340,
+        y: 160,
+        config: { opt1: 'Pricing', opt2: 'Book Demo', opt3: 'Support' },
+      },
+      {
+        id: 'm_opt1',
+        type: 'action_send_message',
+        label: '1. Pricing Reply',
+        x: 660,
+        y: 20,
+        config: { text: 'Hi {{name}}! Weekly plan is Rs 99 and Monthly is Rs 299.' },
+      },
+      {
+        id: 'm_opt2',
+        type: 'action_send_message',
+        label: '2. Demo Reply',
+        x: 660,
+        y: 130,
+        config: { text: 'Great! Share your preferred date & time for a quick demo.' },
+      },
+      {
+        id: 'm_opt3',
+        type: 'action_send_message',
+        label: '3. Support Reply',
+        x: 660,
+        y: 240,
+        config: { text: 'Our support team is reviewing your message and will reply shortly.' },
+      },
+      {
+        id: 'm_send_menu',
+        type: 'action_poll',
+        label: 'Send Quick Menu',
+        x: 660,
+        y: 350,
+        config: {
+          mode: 'menu',
+          question: 'Hi {{name}}! How can we help you today?',
+          options: 'Pricing, Book Demo, Support',
+          selectableCount: 1,
+        },
+      },
+    ],
+    edges: [
+      { id: 'me1', source: 'm_trigger', sourcePort: 'out', target: 'm_router' },
+      { id: 'me2', source: 'm_router', sourcePort: 'opt1', target: 'm_opt1' },
+      { id: 'me3', source: 'm_router', sourcePort: 'opt2', target: 'm_opt2' },
+      { id: 'me4', source: 'm_router', sourcePort: 'opt3', target: 'm_opt3' },
+      { id: 'me5', source: 'm_router', sourcePort: 'other', target: 'm_send_menu' },
+    ],
+  };
+}
+
 function getPortPosition(node, kind, portId = 'out') {
   const spec = SPEC_MAP.get(node.type);
   const outputs = spec?.outputs || [{ id: 'out', label: 'Out' }];
@@ -582,6 +652,19 @@ export default function WorkflowBuilder({
             }}
           >
             Starter Template
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              const menuFlow = createMenuWorkflow();
+              setDraft(menuFlow);
+              setSelectedNodeId('m_send_menu');
+              setTraceMap({});
+              setLastTrace([]);
+            }}
+          >
+            Menu Template
           </button>
           <button
             type="button"
