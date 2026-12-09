@@ -9,6 +9,7 @@ export const createWhatsAppRouter = (service) => {
   router.post('/connect', ctrl.connect);
   router.post('/pair-code', ctrl.requestPairingCode);
   router.post('/send', ctrl.sendMessage);
+  router.post('/send-poll', ctrl.sendPoll);
   router.post('/disconnect', ctrl.disconnect);
 
   router.get('/ai-config', ctrl.getAiConfig);

@@ -54,6 +54,26 @@ export const createWhatsAppController = (service = defaultService) => ({
     }
   },
 
+  sendPoll: async (req, res, next) => {
+    try {
+      const { phone, question, options, mode, selectableCount, skipQuietHours } = req.body ?? {};
+      const result = await service.sendPoll(req.tenantId, {
+        phone,
+        question,
+        options,
+        mode,
+        selectableCount,
+        skipQuietHours: skipQuietHours === true,
+      });
+      return res.json({
+        status: true,
+        data: result,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   disconnect: async (req, res, next) => {
     try {
       const wipeAuth = req.body?.wipeAuth === true;

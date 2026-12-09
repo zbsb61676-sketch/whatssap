@@ -124,6 +124,9 @@ export default function App() {
   const [pairingPhone, setPairingPhone] = useState('');
 
   const [recipientPhone, setRecipientPhone] = useState('');
+  const [composerMode, setComposerMode] = useState('text');
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOptions, setPollOptions] = useState('Pricing, Book Demo, Support');
   const [messageText, setMessageText] = useState('');
   const [attachments, setAttachments] = useState([]);
   const [attachmentUrl, setAttachmentUrl] = useState('');
@@ -276,6 +279,7 @@ export default function App() {
     connect,
     requestPairingCode,
     sendMessage,
+    sendPoll,
     disconnect,
     saveAiConfig,
     testAiConnection,
@@ -501,6 +505,20 @@ export default function App() {
   const handleSend = async (e) => {
     e.preventDefault();
     await runAction('send', async () => {
+      if (composerMode === 'poll' || composerMode === 'menu') {
+        const res = await sendPoll({
+          phone: recipientPhone,
+          question: pollQuestion,
+          options: pollOptions,
+          mode: composerMode,
+        });
+        setFeedback({
+          type: 'success',
+          text: `Sent ${res.mode} to ${res.chatId} at ${res.sentAt}`,
+        });
+        setPollQuestion('');
+        return;
+      }
       const res = await sendMessage({
         phone: recipientPhone,
         message: messageText,
@@ -1301,6 +1319,30 @@ export default function App() {
           )}
 
           <form className="send-form" onSubmit={handleSend}>
+            <div className="tabs" style={{ marginBottom: 4 }}>
+              <button
+                type="button"
+                className={`tab ${composerMode === 'text' ? 'tab-active' : ''}`}
+                onClick={() => setComposerMode('text')}
+              >
+                Text / Media
+              </button>
+              <button
+                type="button"
+                className={`tab ${composerMode === 'poll' ? 'tab-active' : ''}`}
+                onClick={() => setComposerMode('poll')}
+              >
+                WhatsApp Poll
+              </button>
+              <button
+                type="button"
+                className={`tab ${composerMode === 'menu' ? 'tab-active' : ''}`}
+                onClick={() => setComposerMode('menu')}
+              >
+                Quick Menu
+              </button>
+            </div>
+
             <label className="label">Recipient Phone Number</label>
             <input
               type="text"
@@ -1309,6 +1351,32 @@ export default function App() {
               onChange={(e) => setRecipientPhone(e.target.value)}
               required
             />
+
+            {(composerMode === 'poll' || composerMode === 'menu') && (
+              <>
+                <label className="label">
+                  {composerMode === 'poll' ? 'Poll Question' : 'Menu Prompt'}
+                </label>
+                <input
+                  type="text"
+                  placeholder="How can we help you today?"
+                  value={pollQuestion}
+                  onChange={(e) => setPollQuestion(e.target.value)}
+                  required
+                />
+                <label className="label">Options (comma or newline separated, 2–12 choices)</label>
+                <textarea
+                  rows={3}
+                  placeholder="Pricing, Book Demo, Talk to Support"
+                  value={pollOptions}
+                  onChange={(e) => setPollOptions(e.target.value)}
+                  required
+                />
+              </>
+            )}
+
+            {composerMode === 'text' && (
+              <>
 
             <div className="template-row">
               <label className="label" style={{ margin: 0 }}>Message Text</label>
@@ -1453,6 +1521,8 @@ export default function App() {
                 ))}
               </ul>
             )}
+              </>
+            )}
 
             <div className="btn-row">
               <button
@@ -1460,7 +1530,13 @@ export default function App() {
                 className="btn btn-primary"
                 disabled={!isConnected || busyAction !== null}
               >
-                {busyAction === 'send' ? 'Sending...' : 'Send via Gateway'}
+                {busyAction === 'send'
+                  ? 'Sending...'
+                  : composerMode === 'poll'
+                  ? 'Send WhatsApp Poll'
+                  : composerMode === 'menu'
+                  ? 'Send Quick Menu'
+                  : 'Send via Gateway'}
               </button>
 
               {!isConnected && (

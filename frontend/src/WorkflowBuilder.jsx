@@ -51,6 +51,19 @@ const NODE_CATALOG = [
     defaultConfig: { startHour: 9, endHour: 19 },
   },
   {
+    type: 'condition_menu',
+    category: 'logic',
+    label: 'Menu / Poll Router',
+    subtitle: 'Route 1/2/3 replies',
+    outputs: [
+      { id: 'opt1', label: 'Opt 1' },
+      { id: 'opt2', label: 'Opt 2' },
+      { id: 'opt3', label: 'Opt 3' },
+      { id: 'other', label: 'Other' },
+    ],
+    defaultConfig: { opt1: 'Pricing', opt2: 'Book Demo', opt3: 'Support' },
+  },
+  {
     type: 'action_delay',
     category: 'logic',
     label: 'Wait / Delay',
@@ -83,6 +96,19 @@ const NODE_CATALOG = [
     subtitle: 'Reply to contact',
     outputs: [{ id: 'out', label: 'Out' }],
     defaultConfig: { text: '{{aiReply}}' },
+  },
+  {
+    type: 'action_poll',
+    category: 'action',
+    label: 'Send Poll / Menu',
+    subtitle: 'Interactive choices',
+    outputs: [{ id: 'out', label: 'Out' }],
+    defaultConfig: {
+      mode: 'poll',
+      question: 'How can we help you today?',
+      options: 'Pricing, Book Demo, Support',
+      selectableCount: 1,
+    },
   },
   {
     type: 'action_tts',
@@ -213,6 +239,10 @@ function summarizeNode(node) {
       return `${c.operator || 'contains'} "${c.value || ''}"`;
     case 'condition_hours':
       return `${c.startHour ?? 9}:00 - ${c.endHour ?? 19}:00`;
+    case 'condition_menu':
+      return `${c.opt1 || '1'} | ${c.opt2 || '2'} | ${c.opt3 || '3'}`;
+    case 'action_poll':
+      return `${c.mode === 'menu' ? 'Menu' : 'Poll'}: ${String(c.question || '').slice(0, 22)}`;
     case 'action_delay':
       return `Wait ${c.seconds ?? 2}s`;
     case 'action_tag_lead':
@@ -911,6 +941,66 @@ export default function WorkflowBuilder({
                     onChange={(e) => updateSelectedConfig('text', e.target.value)}
                   />
                 </label>
+              )}
+
+              {selectedNode.type === 'condition_menu' && (
+                <>
+                  <label>
+                    <span>Option 1 Match (or &quot;1&quot;)</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.opt1 || ''}
+                      onChange={(e) => updateSelectedConfig('opt1', e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Option 2 Match (or &quot;2&quot;)</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.opt2 || ''}
+                      onChange={(e) => updateSelectedConfig('opt2', e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Option 3 Match (or &quot;3&quot;)</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.opt3 || ''}
+                      onChange={(e) => updateSelectedConfig('opt3', e.target.value)}
+                    />
+                  </label>
+                </>
+              )}
+
+              {selectedNode.type === 'action_poll' && (
+                <>
+                  <label>
+                    <span>Format</span>
+                    <select
+                      value={selectedNode.config?.mode || 'poll'}
+                      onChange={(e) => updateSelectedConfig('mode', e.target.value)}
+                    >
+                      <option value="poll">Native WhatsApp Poll</option>
+                      <option value="menu">Numbered Quick-Reply Menu</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Question</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.question || ''}
+                      onChange={(e) => updateSelectedConfig('question', e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Options (comma or newline separated)</span>
+                    <textarea
+                      rows={3}
+                      value={selectedNode.config?.options || ''}
+                      onChange={(e) => updateSelectedConfig('options', e.target.value)}
+                    />
+                  </label>
+                </>
               )}
 
               {selectedNode.type === 'action_tag_lead' && (

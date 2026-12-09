@@ -176,6 +176,7 @@ export class WhatsAppService {
     this.inflightBotTargets = new Map();
     this.incomingBatches = new Map();
     this.floodTracker = new Map();
+    this.lastMenus = new Map();
     this.presenceControllers = new Set();
     this.subscribedPresenceJids = new Set();
     this.tts = options.tts ?? ttsService;
@@ -558,6 +559,17 @@ export class WhatsAppService {
           safeJid: assertDirectChatJid(canonicalRemote),
           targetKey,
           replyText: text,
+        });
+      },
+      sendPoll: async (_ctx, { question, options, mode, selectableCount }) => {
+        if (!canonicalRemote) return;
+        const phone = extractPhoneFromJid(canonicalRemote) || canonicalRemote;
+        await this.sendPoll(cleanTenantId, {
+          phone,
+          question,
+          options,
+          mode,
+          selectableCount,
         });
       },
       sendVoiceNote: async (_ctx, text) => {
@@ -2176,6 +2188,86 @@ export class WhatsAppService {
           phone: cleanPhoneNumber(phone),
           textSent,
           attachmentsSent,
+          sentAt: this.formatTimestamp(),
+          pacing: this.pacer.getTenantStats(cleanTenantId, quota || {}),
+        };
+      },
+      { skipQuietHours, dailyCap: quota?.dailyMessageCap }
+    ).then((res) => {
+      this.onStateMutated?.();
+      return res;
+    });
+  }
+
+  formatMenuMessage(question, options = []) {
+    const emojis = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
+    const lines = options.map((opt, idx) => `${emojis[idx] || `${idx + 1}.`} ${opt}`);
+    return [`*${question}*`, '', ...lines, '', '_Reply with the option number or name._'].join('\n');
+  }
+
+  async sendPoll(
+    tenantId,
+    { phone, question = '', options = [], mode = 'poll', selectableCount = 1, skipQuietHours = false } = {}
+  ) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const quota = this.assertNotSuspended(cleanTenantId);
+    const session = this.sessions.get(cleanTenantId);
+
+    if (!session || session.status !== SESSION_STATUS.CONNECTED || !session.sock) {
+      throw new ValidationError('WhatsApp is not connected. Please link your device first.', 409);
+    }
+
+    const chatId = assertDirectChatJid(toWhatsAppChatId(phone));
+    const cleanQuestion = String(question ?? '').trim().slice(0, 255);
+    const cleanOptions = (Array.isArray(options) ? options : String(options ?? '').split(/[\n,]+/))
+      .map((o) => String(o ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 12);
+
+    if (!cleanQuestion) {
+      throw new ValidationError('Provide a poll or menu question.');
+    }
+    if (cleanOptions.length < 2) {
+      throw new ValidationError('Provide at least 2 poll/menu options.');
+    }
+
+    const normalizedMode = mode === 'menu' ? 'menu' : 'poll';
+    const count = Math.max(1, Math.min(cleanOptions.length, Number(selectableCount) || 1));
+
+    return this.pacer.scheduleSend(
+      cleanTenantId,
+      async () => {
+        const currentSession = this.sessions.get(cleanTenantId);
+        if (!currentSession || currentSession.status !== SESSION_STATUS.CONNECTED || !currentSession.sock) {
+          throw new ValidationError('WhatsApp disconnected before poll could be sent', 409);
+        }
+
+        const payload =
+          normalizedMode === 'menu'
+            ? { text: this.formatMenuMessage(cleanQuestion, cleanOptions) }
+            : { poll: { name: cleanQuestion, values: cleanOptions, selectableCount: count } };
+
+        const sent = await currentSession.sock.sendMessage(chatId, payload);
+        this.trackBotSentId(sent?.key?.id);
+
+        const canonical = stripDeviceFromJid(chatId);
+        this.lastMenus.set(`${cleanTenantId}:${canonical}`, cleanOptions);
+
+        this.emitToTenant(cleanTenantId, 'whatsapp:sent', {
+          tenantId: cleanTenantId,
+          to: chatId,
+          message: `[${normalizedMode === 'menu' ? 'Menu' : 'Poll'}] ${cleanQuestion}`,
+          timestamp: this.formatTimestamp(),
+        });
+        this.emitStatus(cleanTenantId);
+
+        return {
+          tenantId: cleanTenantId,
+          chatId,
+          phone: cleanPhoneNumber(phone),
+          mode: normalizedMode,
+          question: cleanQuestion,
+          options: cleanOptions,
           sentAt: this.formatTimestamp(),
           pacing: this.pacer.getTenantStats(cleanTenantId, quota || {}),
         };

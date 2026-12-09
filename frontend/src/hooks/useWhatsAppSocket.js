@@ -730,6 +730,21 @@ export function useWhatsAppSocket(tenantId) {
     [callApi, appendLog]
   );
 
+  const sendPoll = useCallback(
+    async ({ phone, question, options, mode = 'poll', selectableCount = 1, skipQuietHours }) => {
+      const data = await callApi('/send-poll', {
+        body: { phone, question, options, mode, selectableCount, skipQuietHours },
+      });
+      setSession((prev) => ({
+        ...prev,
+        pacing: data.pacing ?? prev.pacing,
+      }));
+      appendLog('POST /send-poll', `Sent ${data.mode} to ${data.chatId}`);
+      return data;
+    },
+    [callApi, appendLog]
+  );
+
   const disconnect = useCallback(
     async (wipeAuth = false) => {
       const data = await callApi('/disconnect', { body: { wipeAuth } });
@@ -1118,6 +1133,7 @@ export function useWhatsAppSocket(tenantId) {
     connect,
     requestPairingCode,
     sendMessage,
+    sendPoll,
     disconnect,
     saveAiConfig,
     testAiConnection,

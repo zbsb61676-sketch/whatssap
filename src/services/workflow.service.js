@@ -48,6 +48,14 @@ export const WORKFLOW_NODE_CATALOG = Object.freeze([
     defaultConfig: { startHour: 9, endHour: 19 },
   },
   {
+    type: 'condition_menu',
+    category: 'logic',
+    label: 'Menu / Poll Router',
+    description: 'Route 1/2/3 or option replies to branches.',
+    outputs: ['opt1', 'opt2', 'opt3', 'other'],
+    defaultConfig: { opt1: 'Pricing', opt2: 'Book Demo', opt3: 'Support' },
+  },
+  {
     type: 'action_delay',
     category: 'logic',
     label: 'Wait / Delay',
@@ -80,6 +88,19 @@ export const WORKFLOW_NODE_CATALOG = Object.freeze([
     description: 'Send a WhatsApp text message to the contact.',
     outputs: ['out'],
     defaultConfig: { text: '{{aiReply}}' },
+  },
+  {
+    type: 'action_poll',
+    category: 'action',
+    label: 'Send Poll / Menu',
+    description: 'Send a WhatsApp Poll or numbered quick-reply menu.',
+    outputs: ['out'],
+    defaultConfig: {
+      mode: 'poll',
+      question: 'How can we help you today?',
+      options: 'Pricing, Book Demo, Support',
+      selectableCount: 1,
+    },
   },
   {
     type: 'action_tts',
@@ -371,6 +392,23 @@ export class WorkflowService {
             outputSummary = `Hour ${hour}:00 -> ${outputPort}`;
             break;
           }
+          case 'condition_menu': {
+            const msgRaw = String(ctx.message || '').trim().toLowerCase();
+            const o1 = String(node.config?.opt1 || '').trim().toLowerCase();
+            const o2 = String(node.config?.opt2 || '').trim().toLowerCase();
+            const o3 = String(node.config?.opt3 || '').trim().toLowerCase();
+            if (msgRaw === '1' || (o1 && msgRaw.includes(o1))) {
+              outputPort = 'opt1';
+            } else if (msgRaw === '2' || (o2 && msgRaw.includes(o2))) {
+              outputPort = 'opt2';
+            } else if (msgRaw === '3' || (o3 && msgRaw.includes(o3))) {
+              outputPort = 'opt3';
+            } else {
+              outputPort = 'other';
+            }
+            outputSummary = `Menu match -> ${outputPort}`;
+            break;
+          }
           case 'action_delay': {
             const sec = Math.max(0, Math.min(30, Number(node.config?.seconds ?? 1)));
             if (!ctx.dryRun && sec > 0) {
@@ -405,6 +443,26 @@ export class WorkflowService {
             }
             if (text) handledReply = true;
             outputSummary = text ? `${ctx.dryRun ? '[Dry Run] ' : ''}Sent: ${text.slice(0, 100)}` : 'Skipped empty text';
+            break;
+          }
+          case 'action_poll': {
+            const question = interpolateTemplate(node.config?.question || 'Choose an option:', ctx).trim();
+            const rawOpts = interpolateTemplate(node.config?.options || '', ctx);
+            const options = rawOpts
+              .split(/[\n,]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .slice(0, 12);
+            const mode = node.config?.mode === 'menu' ? 'menu' : 'poll';
+            const selectableCount = Math.max(1, Number(node.config?.selectableCount || 1));
+            if (question && options.length >= 2 && !ctx.dryRun && typeof handlers.sendPoll === 'function') {
+              await handlers.sendPoll(ctx, { question, options, mode, selectableCount });
+            }
+            if (question && options.length >= 2) handledReply = true;
+            outputSummary =
+              question && options.length >= 2
+                ? `${ctx.dryRun ? '[Dry Run] ' : ''}${mode === 'menu' ? 'Menu' : 'Poll'}: ${question.slice(0, 50)} (${options.length} opts)`
+                : 'Skipped invalid poll';
             break;
           }
           case 'action_tts': {
