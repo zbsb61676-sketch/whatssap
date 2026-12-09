@@ -545,12 +545,15 @@ export class WhatsAppService {
   buildWorkflowHandlers(cleanTenantId, { canonicalRemote, targetKey } = {}) {
     return {
       generateAiReply: async (ctx, nodeConfig = {}) => {
-        const res = await this.nemotron.generateReply(cleanTenantId, {
-          remoteJid: canonicalRemote || `${ctx.sender}@s.whatsapp.net`,
-          senderName: ctx.name,
-          incomingText: ctx.message,
-          systemPromptOverride: nodeConfig.systemPrompt || undefined,
-        });
+        const res = await this.nemotron.generateReply(
+          cleanTenantId,
+          canonicalRemote || `${ctx.sender}@s.whatsapp.net`,
+          ctx.message,
+          {
+            pushName: ctx.name,
+            extraSystemPrompt: nodeConfig.systemPrompt || undefined,
+          }
+        );
         return res?.replyText || res?.text || '';
       },
       sendMessage: async (_ctx, text) => {
@@ -559,6 +562,7 @@ export class WhatsAppService {
           safeJid: assertDirectChatJid(canonicalRemote),
           targetKey,
           replyText: text,
+          skipQuietHours: true,
         });
       },
       sendPoll: async (_ctx, { question, options, mode, selectableCount }) => {
@@ -570,6 +574,7 @@ export class WhatsAppService {
           options,
           mode,
           selectableCount,
+          skipQuietHours: true,
         });
       },
       sendVoiceNote: async (_ctx, text) => {
@@ -2501,6 +2506,30 @@ export class WhatsAppService {
       return { skipped: true, reason: 'owner_command_only', remoteJid };
     }
 
+    if (!isSelfChat && !isDirectCommand && this.workflows.listWorkflows(cleanTenantId).some((w) => w.enabled)) {
+      const wfRun = await this.workflows
+        .runMatchingWorkflows(
+          cleanTenantId,
+          {
+            message: incomingText || previewText,
+            sender: extractPhoneFromJid(canonicalRemote) || canonicalRemote,
+            name: msg.pushName || 'Customer',
+            isNewLead: false,
+          },
+          this.buildWorkflowHandlers(cleanTenantId, { canonicalRemote, targetKey: msg.key })
+        )
+        .catch(() => ({ handledReply: false, runs: [] }));
+      if (wfRun.runs?.length) {
+        this.emitToTenant(cleanTenantId, 'whatsapp:workflow_run', {
+          tenantId: cleanTenantId,
+          runs: wfRun.runs.map((r) => ({ workflowId: r.workflowId, name: r.name, handledReply: r.handledReply })),
+        });
+      }
+      if (wfRun.handledReply) {
+        return { handledByWorkflow: true, runs: wfRun.runs, remoteJid };
+      }
+    }
+
     if (!isSelfChat && !aiPublic.enabled) {
       return { skipped: true, reason: 'disabled', remoteJid };
     }
@@ -2569,30 +2598,6 @@ export class WhatsAppService {
       }
       if ((mediaInfo.kind === 'image' || mediaInfo.kind === 'audio') && !aiPublic.mediaRepliesEnabled) {
         return { skipped: true, reason: 'media_replies_disabled', remoteJid };
-      }
-    }
-
-    if (!isSelfChat && !isDirectCommand && this.workflows.listWorkflows(cleanTenantId).some((w) => w.enabled)) {
-      const wfRun = await this.workflows
-        .runMatchingWorkflows(
-          cleanTenantId,
-          {
-            message: incomingText || previewText,
-            sender: extractPhoneFromJid(canonicalRemote) || canonicalRemote,
-            name: msg.pushName || 'Customer',
-            isNewLead: false,
-          },
-          this.buildWorkflowHandlers(cleanTenantId, { canonicalRemote, targetKey: msg.key })
-        )
-        .catch(() => ({ handledReply: false, runs: [] }));
-      if (wfRun.runs?.length) {
-        this.emitToTenant(cleanTenantId, 'whatsapp:workflow_run', {
-          tenantId: cleanTenantId,
-          runs: wfRun.runs.map((r) => ({ workflowId: r.workflowId, name: r.name, handledReply: r.handledReply })),
-        });
-      }
-      if (wfRun.handledReply) {
-        return { handledByWorkflow: true, runs: wfRun.runs, remoteJid };
       }
     }
 
