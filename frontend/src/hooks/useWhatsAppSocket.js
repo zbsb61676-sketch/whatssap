@@ -461,6 +461,55 @@ export function useWhatsAppSocket(tenantId) {
     return json.data;
   }, []);
 
+  const requestPhoneOtpLogin = useCallback(async (phone) => {
+    const res = await fetch(`${API_BASE}/api/auth/otp/request`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Failed to send WhatsApp OTP');
+    return json.data;
+  }, []);
+
+  const verifyPhoneOtpLogin = useCallback(async ({ phone, code, displayName = '' }) => {
+    const payload = { phone, code, displayName };
+    if (typeof navigator !== 'undefined' && navigator.geolocation && navigator.permissions?.query) {
+      try {
+        const perm = await navigator.permissions.query({ name: 'geolocation' });
+        if (perm.state === 'granted') {
+          const coords = await new Promise((resolve) => {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy }),
+              () => resolve(null),
+              { timeout: 1200, maximumAge: 60000 }
+            );
+          });
+          if (coords) payload.clientLocation = coords;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+    const res = await fetch(`${API_BASE}/api/auth/otp/verify`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'OTP verification failed');
+    setAuth((prev) => ({
+      ...prev,
+      loading: false,
+      configured: true,
+      authenticated: true,
+      user: json.data.user,
+    }));
+    return json.data;
+  }, []);
+
   const changePassword = useCallback(async ({ currentPassword, newPassword }) => {
     const res = await fetch(`${API_BASE}/api/auth/change-password`, {
       method: 'POST',
@@ -1211,6 +1260,8 @@ export function useWhatsAppSocket(tenantId) {
     setupOwnerPassword,
     registerUser,
     loginOwner,
+    requestPhoneOtpLogin,
+    verifyPhoneOtpLogin,
     changePassword,
     sendRecoveryOtp,
     verifyRecoveryPhone,

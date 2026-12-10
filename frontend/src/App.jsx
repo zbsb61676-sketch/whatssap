@@ -250,6 +250,8 @@ export default function App() {
     setupOwnerPassword,
     registerUser,
     loginOwner,
+    requestPhoneOtpLogin,
+    verifyPhoneOtpLogin,
     changePassword,
     sendRecoveryOtp,
     verifyRecoveryPhone,
@@ -754,6 +756,8 @@ export default function App() {
           onOpenLegal={setLegalDoc}
           requestPasswordRecovery={requestPasswordRecovery}
           resetPasswordWithRecovery={resetPasswordWithRecovery}
+          requestPhoneOtpLogin={requestPhoneOtpLogin}
+          verifyPhoneOtpLogin={verifyPhoneOtpLogin}
         />
         <Suspense fallback={null}>
           <LegalModal docKey={legalDoc} onClose={() => setLegalDoc(null)} />

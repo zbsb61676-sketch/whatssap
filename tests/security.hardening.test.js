@@ -205,6 +205,46 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
       headers: { Authorization: `Bearer ${tokenDev2}` },
     });
     assert.equal(dev2Check.status, 200);
+
+    // 7. Passwordless WhatsApp Phone + OTP login (existing verified user + new user auto-signup)
+    const otpReqExisting = await fetch(`${base}/api/auth/otp/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '919876543210' }),
+    });
+    assert.equal(otpReqExisting.status, 200);
+    const otpMsg1 = loginAlertsSent.filter((m) => m.jid === '919876543210@s.whatsapp.net').at(-1);
+    const code1 = otpMsg1.text.match(/\*(\d{6})\*/)?.[1];
+    assert.ok(code1, 'Expected 6-digit login OTP on WhatsApp');
+    const otpVerify1 = await fetch(`${base}/api/auth/otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '919876543210', code: code1 }),
+    });
+    const otpVerify1Json = await otpVerify1.json();
+    assert.equal(otpVerify1.status, 200);
+    assert.equal(otpVerify1Json.data.user.username, 'secuser');
+    assert.equal(otpVerify1Json.data.isNewAccount, false);
+
+    // New phone number auto-provisions verified account via OTP
+    const otpReqNew = await fetch(`${base}/api/auth/otp/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '919111222333' }),
+    });
+    assert.equal(otpReqNew.status, 200);
+    const otpMsg2 = loginAlertsSent.filter((m) => m.jid === '919111222333@s.whatsapp.net').at(-1);
+    const code2 = otpMsg2.text.match(/\*(\d{6})\*/)?.[1];
+    assert.ok(code2);
+    const otpVerify2 = await fetch(`${base}/api/auth/otp/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: '919111222333', code: code2, displayName: 'OTP New User' }),
+    });
+    const otpVerify2Json = await otpVerify2.json();
+    assert.equal(otpVerify2.status, 200);
+    assert.equal(otpVerify2Json.data.isNewAccount, true);
+    assert.equal(otpVerify2Json.data.user.phoneVerified, true);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

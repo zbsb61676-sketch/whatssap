@@ -408,6 +408,45 @@ export const createApp = (options = {}) => {
     }
   });
 
+  app.post('/api/auth/otp/request', authRateLimit, async (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth is unavailable.', 400);
+      const { otp, phone, isNewAccount } = authService.createWhatsAppLoginOtp(req.body?.phone);
+      const delivered = await deliverWhatsAppOtp(
+        phone,
+        `🔐 *WhatsApp AI Studio Sign-In*\nYour 6-digit login OTP is: *${otp}*\nValid for 10 minutes. Do not share this code.`
+      ).catch(() => false);
+      if (!delivered) {
+        throw new ValidationError(
+          'WhatsApp gateway is not connected right now to deliver OTP. Use Password login or connect WhatsApp first.',
+          409
+        );
+      }
+      return res.json({
+        status: true,
+        data: {
+          sent: true,
+          isNewAccount,
+          phoneMasked: `+${phone.slice(0, 2)}••••${phone.slice(-4)}`,
+        },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/api/auth/otp/verify', authRateLimit, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth is unavailable.', 400);
+      const { user, token, isNewAccount } = authService.verifyWhatsAppLoginOtp(req.body ?? {});
+      setAuthCookie(req, res, token);
+      void trackAndNotifyLogin(req, user, token, { sendAlert: !isNewAccount });
+      return res.json({ status: true, data: { authenticated: true, token, user, isNewAccount } });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   app.post('/api/auth/logout', (req, res) => {
     if (authService) {
       const u = authService.resolveRequestUser(req);

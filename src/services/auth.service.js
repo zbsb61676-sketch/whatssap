@@ -604,6 +604,97 @@ export class OwnerAuthService {
     return { revokedCount: toRevoke.length };
   }
 
+  findUserByVerifiedPhone(digits) {
+    const state = this.ensureStateShape();
+    const ownerRec = state.users?.owner;
+    if (ownerRec?.phoneVerified && ownerRec.recoveryPhone === digits) {
+      return { userKey: 'owner', record: ownerRec };
+    }
+    for (const [k, rec] of Object.entries(state.users || {})) {
+      if (k === 'owner' || !rec) continue;
+      if (rec.phoneVerified && rec.recoveryPhone === digits) {
+        return { userKey: k, record: rec };
+      }
+    }
+    return null;
+  }
+
+  createWhatsAppLoginOtp(rawPhone) {
+    if (!this.isConfigured()) {
+      throw new ValidationError('Gateway setup is not complete yet.', 401);
+    }
+    const digits = cleanPhoneNumber(rawPhone);
+    const existing = this.findUserByVerifiedPhone(digits);
+    if (!existing && !this.isSignupEnabled()) {
+      throw new ValidationError('No verified account matches this phone and public signup is disabled.', 403);
+    }
+    if (existing?.record?.suspended) {
+      throw new ValidationError('This account has been suspended by the administrator.', 403);
+    }
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    this.pendingOtps.set(`login_phone:${digits}`, {
+      otpHash,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      attempts: 0,
+    });
+    return { otp, phone: digits, isNewAccount: !existing };
+  }
+
+  verifyWhatsAppLoginOtp({ phone = '', code = '', displayName = '' } = {}) {
+    if (!this.isConfigured()) {
+      throw new ValidationError('Gateway setup is not complete yet.', 401);
+    }
+    const digits = cleanPhoneNumber(phone);
+    const key = `login_phone:${digits}`;
+    const entry = this.pendingOtps.get(key);
+    if (!entry || Date.now() > entry.expiresAt) {
+      this.pendingOtps.delete(key);
+      throw new ValidationError('OTP expired or not requested. Click Send OTP first.', 400);
+    }
+    entry.attempts += 1;
+    if (entry.attempts > 5) {
+      this.pendingOtps.delete(key);
+      throw new ValidationError('Too many invalid OTP attempts. Request a new OTP.', 429);
+    }
+    const cleanCode = String(code ?? '').replace(/\s+/g, '');
+    const codeHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+    if (!safeEqualStrings(codeHash, entry.otpHash)) {
+      throw new ValidationError('Invalid WhatsApp OTP.', 400);
+    }
+    this.pendingOtps.delete(key);
+
+    const existing = this.findUserByVerifiedPhone(digits);
+    if (existing) {
+      if (existing.record?.suspended) {
+        throw new ValidationError('This account has been suspended by the administrator.', 403);
+      }
+      const user = this.toPublicUser(existing.userKey === 'owner' ? { id: 'owner' } : existing.record);
+      return { user, token: this.issueToken(user), isNewAccount: false };
+    }
+
+    const state = this.ensureStateShape();
+    let username = `wa_${digits.slice(-8)}`;
+    let suffix = 1;
+    while (state.users?.[username]) {
+      suffix += 1;
+      username = `wa_${digits.slice(-6)}_${suffix}`;
+    }
+    const created = this.createUserRecord({
+      username,
+      password: crypto.randomBytes(18).toString('hex'),
+      displayName: String(displayName || `+${digits}`).trim().slice(0, 48),
+    });
+    const updatedState = this.ensureStateShape();
+    if (updatedState.users?.[username]) {
+      updatedState.users[username].recoveryPhone = digits;
+      updatedState.users[username].phoneVerified = true;
+      this.persistStoredAuth(updatedState);
+    }
+    const user = this.toPublicUser(updatedState.users[username]);
+    return { user, token: this.issueToken(user), defaultTenantId: created.defaultTenantId, isNewAccount: true };
+  }
+
   tenantExistsOnDisk(cleanTenantId) {
     const root = getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName);
     if (!fs.existsSync(root)) return false;

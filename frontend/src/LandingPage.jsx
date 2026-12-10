@@ -54,9 +54,18 @@ export default function LandingPage({
   onOpenLegal,
   requestPasswordRecovery,
   resetPasswordWithRecovery,
+  requestPhoneOtpLogin,
+  verifyPhoneOtpLogin,
 }) {
   const canRegister = auth.configured && auth.signupEnabled !== false;
   const [openFaq, setOpenFaq] = useState(0);
+  const [loginMethod, setLoginMethod] = useState('otp'); // 'otp' | 'password'
+  const [otpPhone, setOtpPhone] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [otpName, setOtpName] = useState('');
+  const [otpSentInfo, setOtpSentInfo] = useState(null);
+  const [otpStatus, setOtpStatus] = useState(null);
+  const [otpBusy, setOtpBusy] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [recUser, setRecUser] = useState('');
   const [recCode, setRecCode] = useState('');
@@ -126,16 +135,23 @@ export default function LandingPage({
         <div className="lp-hero-grid">
           {auth.configured && (
             <div className="lp-hero-copy">
-              <span className="lp-eyebrow">Windows Studio Interface · Visual Flow Builder &amp; Self-Chat Control</span>
-              <h1>Edit WhatsApp Flows, AI Agents &amp; Live Chats Like a Desktop Studio</h1>
+              <span className="lp-eyebrow">Windows Desktop Studio · WhatsApp OTP Sign-In</span>
+              <h1>Visual WhatsApp Flows, AI Agents &amp; Instant OTP Access</h1>
               <p className="lp-subtitle">
-                Link private WhatsApp numbers in seconds. Build n8n-style node automations, control any customer chat from Self-Chat (`/chats`, `/send`, `/pause`), reply with Multimodal AI, and scale with paced campaigns.
+                Sign in with your WhatsApp number in seconds. Build n8n-style node workflows, send Polls &amp; Quick Menus, control any chat from Self-Chat, sync leads to Google Sheets, and protect every login with live IP &amp; device alerts.
               </p>
 
               <div className="lp-cta-row">
                 {canRegister && (
-                  <button type="button" className="btn btn-primary" onClick={() => jumpToAuth('register')}>
-                    Launch Studio Free
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      setLoginMethod('otp');
+                      jumpToAuth('login');
+                    }}
+                  >
+                    Sign In with WhatsApp OTP
                   </button>
                 )}
                 <a href="#pricing" className="btn btn-secondary">
@@ -144,29 +160,29 @@ export default function LandingPage({
               </div>
 
               <div className="lp-trust-row">
-                <span><CheckIcon /> n8n-Style Flow Builder</span>
-                <span><CheckIcon /> Self-Chat Remote Control</span>
-                <span><CheckIcon /> Anti-Ban Pacer &amp; Quiet Hours</span>
+                <span><CheckIcon /> Passwordless WhatsApp OTP</span>
+                <span><CheckIcon /> Flow Builder &amp; Quick Menus</span>
+                <span><CheckIcon /> Live IP &amp; Device Login Alerts</span>
               </div>
 
               {/* Windows Studio Framed Preview */}
               <div className="lp-win-frame">
                 <div className="lp-win-bar">
-                  <span>WhatsApp AI Studio · Flow Builder &amp; Self-Chat</span>
+                  <span>WhatsApp AI Studio · Desktop Edition</span>
                   <span aria-hidden="true">─ □ ×</span>
                 </div>
                 <div className="lp-preview-card" style={{ border: 'none', borderRadius: 0, boxShadow: 'none' }}>
                   <div className="lp-preview-head">
                     <span className="dot" style={{ color: '#10b981' }} />
-                    <strong>Live Studio Pipeline</strong>
-                    <span className="mini-pill mini-polite">Flow + Self-Chat</span>
+                    <strong>Flow Builder + Self-Chat + Security</strong>
+                    <span className="mini-pill mini-polite">Realtime Live</span>
                   </div>
                   <div className="lp-preview-chat">
                     <div className="lp-bubble lp-bubble-in">
-                      <strong>Self-Chat:</strong> <code>/chats</code> → <code>/send #1 Confirmed for tomorrow 11:00!</code>
+                      <strong>Customer:</strong> <code>hi</code> → <strong>Quick Menu:</strong> 1️⃣ Pricing · 2️⃣ Book Demo · 3️⃣ Support
                     </div>
                     <div className="lp-bubble lp-bubble-out">
-                      <strong>Flow Engine:</strong> Trigger → IF &quot;price&quot; → Tag Hot Lead → Nemotron AI Reply delivered.
+                      <strong>Security &amp; Sync:</strong> Row appended to Google Sheets · Login alert sent with exact IP &amp; Map link.
                     </div>
                   </div>
                 </div>
@@ -186,31 +202,135 @@ export default function LandingPage({
                 : 'Sign in to manage your private WhatsApp workspaces and AI assistant.'}
             </p>
 
-            {canRegister && (
+            {auth.configured && (
               <div className="auth-tabs">
                 <button
                   type="button"
-                  className={`chip ${authMode === 'login' ? 'chip-active' : ''}`}
+                  className={`chip ${authMode === 'login' && loginMethod === 'otp' ? 'chip-active' : ''}`}
                   onClick={() => {
                     setAuthMode('login');
+                    setLoginMethod('otp');
                     setAuthError(null);
                   }}
                 >
-                  Sign In
+                  WhatsApp OTP
                 </button>
                 <button
                   type="button"
-                  className={`chip ${authMode === 'register' ? 'chip-active' : ''}`}
+                  className={`chip ${authMode === 'login' && loginMethod === 'password' ? 'chip-active' : ''}`}
                   onClick={() => {
-                    setAuthMode('register');
+                    setAuthMode('login');
+                    setLoginMethod('password');
                     setAuthError(null);
                   }}
                 >
-                  Create Account
+                  Password
                 </button>
+                {canRegister && (
+                  <button
+                    type="button"
+                    className={`chip ${authMode === 'register' ? 'chip-active' : ''}`}
+                    onClick={() => {
+                      setAuthMode('register');
+                      setAuthError(null);
+                    }}
+                  >
+                    Create Account
+                  </button>
+                )}
               </div>
             )}
 
+            {auth.configured && authMode === 'login' && loginMethod === 'otp' ? (
+              <div className="send-form">
+                {otpStatus && (
+                  <div className={`alert ${otpStatus.type === 'error' ? 'alert-error' : 'alert-success'}`}>
+                    {otpStatus.text}
+                  </div>
+                )}
+
+                <label className="label">WhatsApp Number (with country code)</label>
+                <div className="btn-row">
+                  <input
+                    type="text"
+                    value={otpPhone}
+                    onChange={(e) => setOtpPhone(e.target.value)}
+                    placeholder="919876543210"
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={otpBusy || !otpPhone.trim()}
+                    onClick={async () => {
+                      setOtpBusy(true);
+                      setOtpStatus(null);
+                      try {
+                        const r = await requestPhoneOtpLogin?.(otpPhone);
+                        setOtpSentInfo(r);
+                        setOtpStatus({
+                          type: 'success',
+                          text: `6-digit OTP sent to ${r?.phoneMasked || otpPhone} on WhatsApp.`,
+                        });
+                      } catch (err) {
+                        setOtpStatus({ type: 'error', text: err.message });
+                      } finally {
+                        setOtpBusy(false);
+                      }
+                    }}
+                  >
+                    {otpBusy ? 'Sending...' : otpSentInfo ? 'Resend OTP' : 'Send OTP'}
+                  </button>
+                </div>
+
+                {otpSentInfo?.isNewAccount && (
+                  <>
+                    <label className="label">Your Name (new account)</label>
+                    <input
+                      type="text"
+                      value={otpName}
+                      onChange={(e) => setOtpName(e.target.value)}
+                      placeholder="Your name or business"
+                    />
+                  </>
+                )}
+
+                <label className="label">6-Digit WhatsApp OTP</label>
+                <input
+                  type="text"
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value)}
+                  placeholder="Enter 6-digit OTP"
+                />
+
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={otpBusy || !otpPhone.trim() || !otpCode.trim()}
+                  onClick={async () => {
+                    setOtpBusy(true);
+                    setOtpStatus(null);
+                    try {
+                      await verifyPhoneOtpLogin?.({
+                        phone: otpPhone,
+                        code: otpCode,
+                        displayName: otpName,
+                      });
+                    } catch (err) {
+                      setOtpStatus({ type: 'error', text: err.message });
+                    } finally {
+                      setOtpBusy(false);
+                    }
+                  }}
+                >
+                  {otpBusy ? 'Verifying...' : 'Verify OTP & Sign In'}
+                </button>
+                <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+                  Admin or password-only accounts can switch to the <strong>Password</strong> tab above.
+                </p>
+              </div>
+            ) : (
+              <>
             {authError && <div className="alert alert-error">{authError}</div>}
 
             <form className="send-form" onSubmit={handleAuthSubmit}>
@@ -367,6 +487,8 @@ export default function LandingPage({
                   {recBusy ? 'Resetting...' : 'Reset Password & Sign In'}
                 </button>
               </div>
+            )}
+              </>
             )}
 
             <div className="legal-links">
