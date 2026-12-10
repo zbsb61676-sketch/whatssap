@@ -46,6 +46,15 @@ function parseDeviceLabel(uaRaw = '') {
 }
 
 async function resolveClientLocation(req, ip, fetchFn = globalThis.fetch) {
+  const gps = req.body?.clientLocation;
+  const hasGps =
+    gps &&
+    Number.isFinite(Number(gps.lat)) &&
+    Number.isFinite(Number(gps.lon)) &&
+    Math.abs(Number(gps.lat)) <= 90 &&
+    Math.abs(Number(gps.lon)) <= 180;
+  const gpsMapUrl = hasGps ? `https://maps.google.com/?q=${Number(gps.lat).toFixed(6)},${Number(gps.lon).toFixed(6)}` : null;
+
   const cleanIp = String(ip || '').replace(/^::ffff:/, '').trim();
   if (
     !cleanIp ||
@@ -56,32 +65,75 @@ async function resolveClientLocation(req, ip, fetchFn = globalThis.fetch) {
     cleanIp.startsWith('192.168.') ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(cleanIp)
   ) {
-    return 'Localhost / Private Network';
+    return {
+      label: hasGps ? `Exact GPS (±${Math.round(Number(gps.accuracy) || 0)}m)` : 'Localhost / Private Network',
+      isp: '',
+      mapUrl: gpsMapUrl,
+    };
   }
 
   const cfCity = req.headers?.['cf-ipcity'];
   const cfRegion = req.headers?.['cf-region'];
   const cfCountry = req.headers?.['cf-ipcountry'];
-  if (cfCity && cfCountry) {
-    return [cfCity, cfRegion, cfCountry].filter(Boolean).join(', ');
-  }
+  const cfPostal = req.headers?.['cf-postal-code'];
+  const cfLat = req.headers?.['cf-iplatitude'];
+  const cfLon = req.headers?.['cf-iplongitude'];
+
+  let label = '';
+  let isp = '';
+  let mapUrl = gpsMapUrl;
 
   if (typeof fetchFn === 'function') {
     try {
       const resp = await fetchFn(`https://ipwho.is/${encodeURIComponent(cleanIp)}`, {
-        signal: AbortSignal.timeout(2000),
+        signal: AbortSignal.timeout(2500),
       });
       if (resp.ok) {
         const geo = await resp.json();
         if (geo?.success !== false && (geo?.city || geo?.country)) {
-          return [geo.city, geo.region, geo.country].filter(Boolean).join(', ');
+          label = [geo.city, geo.region, geo.country, geo.postal].filter(Boolean).join(', ');
+          isp = geo.connection?.isp || geo.connection?.org || '';
+          if (!mapUrl && Number.isFinite(geo.latitude) && Number.isFinite(geo.longitude)) {
+            mapUrl = `https://maps.google.com/?q=${geo.latitude},${geo.longitude}`;
+          }
         }
       }
     } catch {
-      // Fall through to header/fallback
+      // Try fallback below
+    }
+    if (!label) {
+      try {
+        const resp2 = await fetchFn(`https://ipapi.co/${encodeURIComponent(cleanIp)}/json/`, {
+          signal: AbortSignal.timeout(2500),
+        });
+        if (resp2.ok) {
+          const geo2 = await resp2.json();
+          if (!geo2?.error && (geo2?.city || geo2?.country_name)) {
+            label = [geo2.city, geo2.region, geo2.country_name, geo2.postal].filter(Boolean).join(', ');
+            isp = geo2.org || '';
+            if (!mapUrl && Number.isFinite(geo2.latitude) && Number.isFinite(geo2.longitude)) {
+              mapUrl = `https://maps.google.com/?q=${geo2.latitude},${geo2.longitude}`;
+            }
+          }
+        }
+      } catch {
+        // Fall through to Cloudflare headers
+      }
     }
   }
-  return cfCountry ? `Country: ${cfCountry}` : 'Unknown location';
+
+  if (!label && (cfCity || cfCountry)) {
+    label = [cfCity, cfRegion, cfCountry, cfPostal].filter(Boolean).join(', ');
+  }
+  if (!mapUrl && cfLat && cfLon) {
+    mapUrl = `https://maps.google.com/?q=${cfLat},${cfLon}`;
+  }
+
+  return {
+    label: label || (hasGps ? `Exact GPS (±${Math.round(Number(gps.accuracy) || 0)}m)` : 'Unknown location'),
+    isp,
+    mapUrl,
+  };
 }
 
 function createAuthRateLimiter({ windowMs = 10 * 60 * 1000, maxAttempts = 40 } = {}) {
@@ -297,27 +349,32 @@ export const createApp = (options = {}) => {
     try {
       const recoveryPhone = authService?.getVerifiedRecoveryPhone?.(user?.id);
       if (!recoveryPhone) return;
+      const forwarded = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
       const rawIp =
         req.headers?.['cf-connecting-ip'] ||
+        req.headers?.['true-client-ip'] ||
+        forwarded ||
         extractClientIp(req) ||
         req.ip ||
         req.socket?.remoteAddress ||
         'unknown';
       const ip = String(rawIp).replace(/^::ffff:/, '').trim();
       const device = parseDeviceLabel(req.headers?.['user-agent']);
-      const location = await resolveClientLocation(req, ip, options.geoFetchFn);
+      const geo = await resolveClientLocation(req, ip, options.geoFetchFn);
       const timeStr = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
-      const msg = [
+      const lines = [
         '🛡️ *New Login Alert — WhatsApp AI Studio*',
         `• *Account:* @${user.username || 'admin'}`,
         `• *IP:* ${ip}`,
-        `• *Location:* ${location}`,
+        `• *Location:* ${geo.label}`,
+        ...(geo.isp ? [`• *ISP:* ${geo.isp}`] : []),
+        ...(geo.mapUrl ? [`• *Map:* ${geo.mapUrl}`] : []),
         `• *Device:* ${device}`,
         `• *Time:* ${timeStr}`,
         '',
         "If this wasn't you, change or reset your password immediately.",
-      ].join('\n');
-      await deliverWhatsAppOtp(recoveryPhone, msg, user.id).catch(() => {});
+      ];
+      await deliverWhatsAppOtp(recoveryPhone, lines.join('\n'), user.id).catch(() => {});
     } catch {
       // Never fail login on alert error
     }

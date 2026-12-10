@@ -36,7 +36,24 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
     maxFailedAttempts: 3,
     lockoutWindowMs: 60000,
   });
-  const app = createApp({ service: svc, authService: auth, disableAuthRateLimit: true });
+  const app = createApp({
+    service: svc,
+    authService: auth,
+    disableAuthRateLimit: true,
+    geoFetchFn: async () => ({
+      ok: true,
+      json: async () => ({
+        success: true,
+        city: 'Bhubaneswar',
+        region: 'Odisha',
+        country: 'India',
+        postal: '751001',
+        latitude: 20.2961,
+        longitude: 85.8245,
+        connection: { isp: 'Reliance Jio' },
+      }),
+    }),
+  });
   const server = http.createServer(app);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
 
@@ -143,7 +160,9 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
     const alertMsg = loginAlertsSent.find((m) => m.jid === '919876543210@s.whatsapp.net');
     assert.ok(alertMsg, 'Expected WhatsApp login alert to be delivered');
     assert.match(alertMsg.text, /49\.42\.173\.185/);
-    assert.match(alertMsg.text, /Bhubaneswar, Odisha, IN/);
+    assert.match(alertMsg.text, /Bhubaneswar, Odisha, India, 751001/);
+    assert.match(alertMsg.text, /Reliance Jio/);
+    assert.match(alertMsg.text, /maps\.google\.com\/\?q=20\.2961,85\.8245/);
     assert.match(alertMsg.text, /Chrome on Windows/);
   } finally {
     await new Promise((r) => server.close(r));

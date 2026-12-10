@@ -424,6 +424,23 @@ export function useWhatsAppSocket(tenantId) {
       typeof credentials === 'string'
         ? { password: credentials }
         : { username: credentials?.username || '', password: credentials?.password || '' };
+    if (typeof navigator !== 'undefined' && navigator.geolocation && navigator.permissions?.query) {
+      try {
+        const perm = await navigator.permissions.query({ name: 'geolocation' });
+        if (perm.state === 'granted') {
+          const coords = await new Promise((resolve) => {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => resolve({ lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: pos.coords.accuracy }),
+              () => resolve(null),
+              { timeout: 1200, maximumAge: 60000 }
+            );
+          });
+          if (coords) payload.clientLocation = coords;
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
     const res = await fetch(`${API_BASE}/api/auth/login`, {
       method: 'POST',
       credentials: 'include',
