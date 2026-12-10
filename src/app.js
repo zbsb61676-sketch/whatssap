@@ -121,6 +121,10 @@ export const createApp = (options = {}) => {
     });
   });
 
+  app.get('/ads.txt', (_req, res) => {
+    res.type('text/plain').send('google.com, pub-7010170331010948, DIRECT, f08c47fec0942fa0\n');
+  });
+
   app.get('/api/plans', (_req, res) => {
     res.json({
       status: true,
