@@ -76,7 +76,7 @@ test('Password change, CRM lead tags, CSV Lead Stage export, and scheduled drip 
   });
   const regJson = await regRes.json();
   assert.equal(regRes.status, 201);
-  const token = regJson.data.token;
+  let token = regJson.data.token;
   const tenantId = regJson.data.defaultTenantId;
 
   // 2. Reject wrong current password, accept valid change-password
@@ -100,6 +100,8 @@ test('Password change, CRM lead tags, CSV Lead Stage export, and scheduled drip 
     body: JSON.stringify({ username: 'crm_user', password: 'newpassword123' }),
   });
   assert.equal(loginNew.status, 200);
+  const loginNewJson = await loginNew.json();
+  token = loginNewJson.data.token;
 
   // 3. Connect WhatsApp session & record a contact via sendMessage
   await fetch(`${baseUrl}/api/whatsapp/connect`, {

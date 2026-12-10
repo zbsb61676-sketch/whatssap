@@ -54,20 +54,51 @@ export const createApp = (options = {}) => {
   const service = options.service ?? defaultService;
   const authService = options.authService === undefined ? defaultAuthService : options.authService;
   const zapUpi = options.zapUpiService ?? defaultZapUpiService;
-  const corsOrigin = options.corsOrigin ?? (process.env.CORS_ORIGIN || true);
+  const rawCorsOrigin = options.corsOrigin ?? process.env.CORS_ORIGIN ?? '';
+  const allowedOrigins = Array.isArray(rawCorsOrigin)
+    ? rawCorsOrigin
+    : typeof rawCorsOrigin === 'string' && rawCorsOrigin.trim()
+    ? rawCorsOrigin.split(',').map((s) => s.trim()).filter(Boolean)
+    : null;
+  const corsOrigin =
+    rawCorsOrigin === true || rawCorsOrigin === false
+      ? rawCorsOrigin
+      : allowedOrigins
+      ? allowedOrigins
+      : (origin, cb) => {
+          if (!origin || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+            return cb(null, true);
+          }
+          return cb(null, false);
+        };
 
   if (authService && typeof service?.setQuotaResolver === 'function') {
     service.setQuotaResolver((tenantId) => authService.getQuotaForTenant(tenantId));
   }
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
+    if (req.secure || req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  });
   app.use(cors({ origin: corsOrigin, credentials: true }));
   app.use(express.json({ limit: '5mb' }));
 
   const authRateLimit = options.disableAuthRateLimit
     ? (_req, _res, next) => next()
     : createAuthRateLimiter({ maxAttempts: options.authRateLimitMax ?? 40 });
+  const probeRateLimit = options.disableAuthRateLimit
+    ? (_req, _res, next) => next()
+    : createAuthRateLimiter({ windowMs: 60 * 1000, maxAttempts: 6 });
 
   app.get('/api/health', async (req, res) => {
     let proxyHost = null;
@@ -80,6 +111,11 @@ export const createApp = (options = {}) => {
     }
     let proxyProbe = undefined;
     if (req.query?.probe === '1' && service?.proxyUrl) {
+      let probeBlocked = false;
+      probeRateLimit(req, res, () => {
+        probeBlocked = false;
+      });
+      if (res.headersSent) return;
       proxyProbe = await new Promise((resolve) => {
         try {
           const agent = service.createProxyAgent();
@@ -202,8 +238,14 @@ export const createApp = (options = {}) => {
     }
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
-    res.clearCookie(AUTH_COOKIE_NAME, { path: '/' });
+  app.post('/api/auth/logout', (req, res) => {
+    const isHttps = Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+    res.clearCookie(AUTH_COOKIE_NAME, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isHttps,
+      path: '/',
+    });
     return res.json({ status: true, data: { authenticated: false } });
   });
 

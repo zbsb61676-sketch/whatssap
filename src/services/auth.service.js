@@ -195,6 +195,40 @@ export class OwnerAuthService {
       options.onStateMutated ??
       (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
     this.cachedFileAuth = null;
+    this.failedLogins = new Map();
+    this.maxFailedAttempts = options.maxFailedAttempts ?? 6;
+    this.lockoutWindowMs = options.lockoutWindowMs ?? 10 * 60 * 1000;
+  }
+
+  assertNotLockedOut(accountKey) {
+    const entry = this.failedLogins.get(accountKey);
+    if (!entry) return;
+    if (Date.now() >= entry.lockedUntil) {
+      if (entry.lockedUntil > 0) this.failedLogins.delete(accountKey);
+      return;
+    }
+    const err = new ValidationError('Too many failed login attempts. Account temporarily locked for 10 minutes.', 429);
+    err.code = 'ACCOUNT_LOCKED';
+    throw err;
+  }
+
+  recordFailedLogin(accountKey) {
+    const now = Date.now();
+    if (this.failedLogins.size > 1000) {
+      for (const [k, v] of this.failedLogins.entries()) {
+        if (v.lockedUntil && now >= v.lockedUntil) this.failedLogins.delete(k);
+      }
+    }
+    const prev = this.failedLogins.get(accountKey) || { count: 0, lockedUntil: 0 };
+    const count = prev.count + 1;
+    this.failedLogins.set(accountKey, {
+      count,
+      lockedUntil: count >= this.maxFailedAttempts ? now + this.lockoutWindowMs : 0,
+    });
+  }
+
+  clearFailedLogins(accountKey) {
+    this.failedLogins.delete(accountKey);
   }
 
   getAuthFilePath() {
@@ -391,10 +425,16 @@ export class OwnerAuthService {
 
   issueToken(user = null) {
     const identity = user || { id: 'owner', username: 'admin', role: 'admin' };
+    const state = this.ensureStateShape();
+    const tokenVersion =
+      identity.id === 'owner'
+        ? Number(state.ownerTokenVersion || 0)
+        : Number(state.users?.[identity.id]?.tokenVersion || 0);
     const payload = {
       sub: identity.id || 'owner',
       username: identity.username || 'admin',
       role: identity.role === 'admin' ? 'admin' : 'user',
+      ver: tokenVersion,
       iat: Date.now(),
       exp: Date.now() + this.tokenTtlMs,
     };
@@ -425,13 +465,18 @@ export class OwnerAuthService {
       if (!payload?.sub) return null;
       if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return null;
 
+      const state = this.ensureStateShape();
       if (payload.sub === 'owner') {
+        const currentVer = Number(state.ownerTokenVersion || 0);
+        if (Number(payload.ver || 0) !== currentVer) return null;
         return this.toPublicUser({ id: 'owner' });
       }
 
-      const state = this.ensureStateShape();
       const userRecord = state.users?.[payload.sub];
       if (!userRecord || userRecord.suspended) {
+        return null;
+      }
+      if (Number(payload.ver || 0) !== Number(userRecord.tokenVersion || 0)) {
         return null;
       }
       return this.toPublicUser(userRecord);
@@ -561,18 +606,23 @@ export class OwnerAuthService {
     const rawPassword = String(password ?? '');
 
     if (!cleanUser || cleanUser === 'owner' || cleanUser === 'admin') {
+      this.assertNotLockedOut('owner');
       if (!this.verifyPassword(rawPassword)) {
+        this.recordFailedLogin('owner');
         const err = new ValidationError('Incorrect password.', 401);
         err.code = 'INVALID_PASSWORD';
         throw err;
       }
+      this.clearFailedLogins('owner');
       const adminUser = this.toPublicUser({ id: 'owner' });
       return { user: adminUser, token: this.issueToken(adminUser) };
     }
 
+    this.assertNotLockedOut(cleanUser);
     const state = this.ensureStateShape();
     const record = state.users?.[cleanUser];
     if (!record || !verifyScryptHash(rawPassword, record.passwordHash)) {
+      this.recordFailedLogin(cleanUser);
       const err = new ValidationError('Invalid username or password.', 401);
       err.code = 'INVALID_CREDENTIALS';
       throw err;
@@ -584,6 +634,7 @@ export class OwnerAuthService {
       throw err;
     }
 
+    this.clearFailedLogins(cleanUser);
     const publicUser = this.toPublicUser(record);
     return { user: publicUser, token: this.issueToken(publicUser) };
   }
@@ -610,6 +661,7 @@ export class OwnerAuthService {
       }
       const state = this.ensureStateShape();
       state.passwordHash = hashPasswordWithSalt(nextPass);
+      state.ownerTokenVersion = Number(state.ownerTokenVersion || 0) + 1;
       state.updatedAt = new Date().toISOString();
       this.persistStoredAuth(state);
       const adminUser = this.toPublicUser({ id: 'owner' });
@@ -625,6 +677,7 @@ export class OwnerAuthService {
       throw new ValidationError('Current password is incorrect.', 401);
     }
     record.passwordHash = hashPasswordWithSalt(nextPass);
+    record.tokenVersion = Number(record.tokenVersion || 0) + 1;
     record.updatedAt = new Date().toISOString();
     state.users[record.id] = record;
     state.updatedAt = record.updatedAt;
