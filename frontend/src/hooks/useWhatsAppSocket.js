@@ -548,6 +548,33 @@ export function useWhatsAppSocket(tenantId) {
     return json.data;
   }, []);
 
+  const fetchAuthSessions = useCallback(async () => {
+    const res = await fetch(`${API_BASE}/api/auth/sessions`, { credentials: 'include' });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Failed to load active sessions');
+    return json.data;
+  }, []);
+
+  const revokeAuthSession = useCallback(async (sid) => {
+    const res = await fetch(`${API_BASE}/api/auth/sessions/${encodeURIComponent(sid)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Failed to revoke session');
+    return json.data;
+  }, []);
+
+  const revokeOtherAuthSessions = useCallback(async () => {
+    const res = await fetch(`${API_BASE}/api/auth/sessions/revoke-others`, {
+      method: 'POST',
+      credentials: 'include',
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Failed to revoke other sessions');
+    return json.data;
+  }, []);
+
   const logoutOwner = useCallback(async () => {
     await fetch(`${API_BASE}/api/auth/logout`, {
       method: 'POST',
@@ -1190,6 +1217,9 @@ export function useWhatsAppSocket(tenantId) {
     generateBackupCodes,
     requestPasswordRecovery,
     resetPasswordWithRecovery,
+    fetchAuthSessions,
+    revokeAuthSession,
+    revokeOtherAuthSessions,
     logoutOwner,
     createWorkspace,
     renameWorkspace,

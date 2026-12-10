@@ -164,6 +164,47 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
     assert.match(alertMsg.text, /Reliance Jio/);
     assert.match(alertMsg.text, /maps\.google\.com\/\?q=20\.2961,85\.8245/);
     assert.match(alertMsg.text, /Chrome on Windows/);
+
+    // 6. Active Login Devices window + remote session revocation
+    const loginJson1 = await loginRes.json();
+    const tokenDev1 = loginJson1.data.token;
+    const loginRes2 = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/604.1',
+        'CF-Connecting-IP': '49.42.173.185',
+      },
+      body: JSON.stringify({ username: 'secuser', password: 'recoveredPassword4' }),
+    });
+    const loginJson2 = await loginRes2.json();
+    const tokenDev2 = loginJson2.data.token;
+    await new Promise((r) => setTimeout(r, 80));
+
+    const sessionsRes = await fetch(`${base}/api/auth/sessions`, {
+      headers: { Authorization: `Bearer ${tokenDev2}` },
+    });
+    const sessionsJson = await sessionsRes.json();
+    assert.equal(sessionsRes.status, 200);
+    assert.equal(sessionsJson.data.sessions.length, 2);
+    assert.equal(sessionsJson.data.sessions[0].isCurrent, true);
+
+    const revokeOthersRes = await fetch(`${base}/api/auth/sessions/revoke-others`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenDev2}` },
+    });
+    const revokeOthersJson = await revokeOthersRes.json();
+    assert.equal(revokeOthersJson.data.revokedCount, 1);
+
+    // Device 1 token is now revoked (401), Device 2 stays valid (200)
+    const dev1Check = await fetch(`${base}/api/auth/sessions`, {
+      headers: { Authorization: `Bearer ${tokenDev1}` },
+    });
+    assert.equal(dev1Check.status, 401);
+    const dev2Check = await fetch(`${base}/api/auth/sessions`, {
+      headers: { Authorization: `Bearer ${tokenDev2}` },
+    });
+    assert.equal(dev2Check.status, 200);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

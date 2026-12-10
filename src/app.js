@@ -345,10 +345,8 @@ export const createApp = (options = {}) => {
     return true;
   };
 
-  const notifyLoginOnWhatsApp = async (req, user) => {
+  const trackAndNotifyLogin = async (req, user, token, { sendAlert = true } = {}) => {
     try {
-      const recoveryPhone = authService?.getVerifiedRecoveryPhone?.(user?.id);
-      if (!recoveryPhone) return;
       const forwarded = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
       const rawIp =
         req.headers?.['cf-connecting-ip'] ||
@@ -361,6 +359,18 @@ export const createApp = (options = {}) => {
       const ip = String(rawIp).replace(/^::ffff:/, '').trim();
       const device = parseDeviceLabel(req.headers?.['user-agent']);
       const geo = await resolveClientLocation(req, ip, options.geoFetchFn);
+
+      authService?.recordLoginSession?.({
+        user,
+        token,
+        ip,
+        location: geo.label,
+        device,
+      });
+
+      if (!sendAlert) return;
+      const recoveryPhone = authService?.getVerifiedRecoveryPhone?.(user?.id);
+      if (!recoveryPhone) return;
       const timeStr = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
       const lines = [
         '🛡️ *New Login Alert — WhatsApp AI Studio*',
@@ -376,7 +386,7 @@ export const createApp = (options = {}) => {
       ];
       await deliverWhatsAppOtp(recoveryPhone, lines.join('\n'), user.id).catch(() => {});
     } catch {
-      // Never fail login on alert error
+      // Never fail login on alert/session tracking error
     }
   };
 
@@ -387,7 +397,7 @@ export const createApp = (options = {}) => {
     try {
       const { user, token } = authService.loginUser(req.body ?? {});
       setAuthCookie(req, res, token);
-      void notifyLoginOnWhatsApp(req, user);
+      void trackAndNotifyLogin(req, user, token, { sendAlert: true });
       return res.json({ status: true, data: { authenticated: true, token, user } });
     } catch (error) {
       return res.status(error?.statusCode || 401).json({
@@ -399,6 +409,11 @@ export const createApp = (options = {}) => {
   });
 
   app.post('/api/auth/logout', (req, res) => {
+    if (authService) {
+      const u = authService.resolveRequestUser(req);
+      const sid = authService.extractSessionIdFromRequest(req);
+      if (u && sid) authService.revokeSession(u, sid);
+    }
     const isHttps = Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
     res.clearCookie(AUTH_COOKIE_NAME, {
       httpOnly: true,
@@ -529,10 +544,36 @@ export const createApp = (options = {}) => {
       if (!authService) throw new ValidationError('Auth is unavailable.', 400);
       const { user, token } = authService.resetPasswordWithRecovery(req.body ?? {});
       setAuthCookie(req, res, token);
+      void trackAndNotifyLogin(req, user, token, { sendAlert: false });
       return res.json({ status: true, data: { authenticated: true, token, user } });
     } catch (error) {
       return next(error);
     }
+  });
+
+  app.get('/api/auth/sessions', requireAuth, (req, res) => {
+    if (!authService) return res.json({ status: true, data: { sessions: [], currentSid: null } });
+    const currentSid = authService.extractSessionIdFromRequest(req);
+    const sessions = authService.listSessionsForUser(req.user, currentSid);
+    return res.json({ status: true, data: { sessions, currentSid } });
+  });
+
+  app.post('/api/auth/sessions/revoke-others', requireAuth, (req, res) => {
+    if (!authService) return res.json({ status: true, data: { revokedCount: 0 } });
+    const currentSid = authService.extractSessionIdFromRequest(req);
+    const result = authService.revokeOtherSessions(req.user, currentSid);
+    return res.json({ status: true, data: result });
+  });
+
+  app.delete('/api/auth/sessions/:sid', requireAuth, (req, res) => {
+    if (!authService) return res.json({ status: true, data: { revoked: false } });
+    const currentSid = authService.extractSessionIdFromRequest(req);
+    const result = authService.revokeSession(req.user, req.params.sid);
+    if (req.params.sid === currentSid) {
+      const isHttps = Boolean(req.secure || req.headers['x-forwarded-proto'] === 'https');
+      res.clearCookie(AUTH_COOKIE_NAME, { httpOnly: true, sameSite: 'lax', secure: isHttps, path: '/' });
+    }
+    return res.json({ status: true, data: result });
   });
 
   app.post('/api/billing/request-plan', requireAuth, (req, res, next) => {

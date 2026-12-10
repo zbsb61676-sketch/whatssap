@@ -442,6 +442,7 @@ export class OwnerAuthService {
       username: identity.username || 'admin',
       role: identity.role === 'admin' ? 'admin' : 'user',
       ver: tokenVersion,
+      sid: crypto.randomBytes(8).toString('hex'),
       iat: Date.now(),
       exp: Date.now() + this.tokenTtlMs,
     };
@@ -473,6 +474,9 @@ export class OwnerAuthService {
       if (typeof payload.exp !== 'number' || Date.now() > payload.exp) return null;
 
       const state = this.ensureStateShape();
+      if (payload.sid && Array.isArray(state.revokedSids) && state.revokedSids.includes(payload.sid)) {
+        return null;
+      }
       if (payload.sub === 'owner') {
         const currentVer = Number(state.ownerTokenVersion || 0);
         if (Number(payload.ver || 0) !== currentVer) return null;
@@ -504,6 +508,100 @@ export class OwnerAuthService {
 
   isRequestAuthenticated(req) {
     return Boolean(this.resolveRequestUser(req));
+  }
+
+  extractSessionId(token) {
+    if (!token || typeof token !== 'string') return null;
+    try {
+      const [encodedPayload] = token.split('.');
+      if (!encodedPayload) return null;
+      const payload = JSON.parse(base64UrlDecode(encodedPayload));
+      return payload?.sid || null;
+    } catch {
+      return null;
+    }
+  }
+
+  extractSessionIdFromRequest(req) {
+    return this.extractSessionId(extractAuthTokenFromHeaders(req?.headers));
+  }
+
+  recordLoginSession({ user, token, ip = '', location = '', device = '' } = {}) {
+    if (!user?.id || !token) return null;
+    const sid = this.extractSessionId(token);
+    if (!sid) return null;
+    const userKey = user.id === 'owner' ? 'owner' : normalizeUsername(user.id);
+    const state = this.ensureStateShape();
+    if (!state.sessions || typeof state.sessions !== 'object') state.sessions = {};
+    const now = Date.now();
+    const existing = Array.isArray(state.sessions[userKey])
+      ? state.sessions[userKey].filter((s) => s && s.sid !== sid && (!s.expiresAt || s.expiresAt > now))
+      : [];
+    const entry = {
+      sid,
+      device: String(device || 'Unknown device').slice(0, 80),
+      ip: String(ip || 'unknown').slice(0, 64),
+      location: String(location || 'Unknown location').slice(0, 120),
+      createdAt: new Date(now).toISOString(),
+      lastSeenAt: new Date(now).toISOString(),
+      expiresAt: now + this.tokenTtlMs,
+    };
+    state.sessions[userKey] = [entry, ...existing].slice(0, 25);
+    this.persistStoredAuth(state);
+    return entry;
+  }
+
+  listSessionsForUser(user, currentSid = null) {
+    if (!user?.id) return [];
+    const userKey = user.id === 'owner' ? 'owner' : normalizeUsername(user.id);
+    const state = this.ensureStateShape();
+    const now = Date.now();
+    const list = Array.isArray(state.sessions?.[userKey])
+      ? state.sessions[userKey].filter((s) => s && (!s.expiresAt || s.expiresAt > now))
+      : [];
+    return list.map((s) => ({
+      ...s,
+      isCurrent: Boolean(currentSid && s.sid === currentSid),
+    }));
+  }
+
+  revokeSession(user, sid) {
+    if (!user?.id || !sid) return { revoked: false };
+    const userKey = user.id === 'owner' ? 'owner' : normalizeUsername(user.id);
+    const state = this.ensureStateShape();
+    const list = Array.isArray(state.sessions?.[userKey]) ? state.sessions[userKey] : [];
+    const next = list.filter((s) => s.sid !== sid);
+    const found = next.length !== list.length;
+    if (!state.sessions) state.sessions = {};
+    state.sessions[userKey] = next;
+    if (!Array.isArray(state.revokedSids)) state.revokedSids = [];
+    if (!state.revokedSids.includes(sid)) {
+      state.revokedSids.push(sid);
+      if (state.revokedSids.length > 500) {
+        state.revokedSids = state.revokedSids.slice(-500);
+      }
+    }
+    this.persistStoredAuth(state);
+    return { revoked: found, sid };
+  }
+
+  revokeOtherSessions(user, currentSid) {
+    if (!user?.id) return { revokedCount: 0 };
+    const userKey = user.id === 'owner' ? 'owner' : normalizeUsername(user.id);
+    const state = this.ensureStateShape();
+    const list = Array.isArray(state.sessions?.[userKey]) ? state.sessions[userKey] : [];
+    const toRevoke = list.filter((s) => s.sid !== currentSid).map((s) => s.sid);
+    if (!state.sessions) state.sessions = {};
+    state.sessions[userKey] = list.filter((s) => s.sid === currentSid);
+    if (!Array.isArray(state.revokedSids)) state.revokedSids = [];
+    for (const sid of toRevoke) {
+      if (!state.revokedSids.includes(sid)) state.revokedSids.push(sid);
+    }
+    if (state.revokedSids.length > 500) {
+      state.revokedSids = state.revokedSids.slice(-500);
+    }
+    this.persistStoredAuth(state);
+    return { revokedCount: toRevoke.length };
   }
 
   tenantExistsOnDisk(cleanTenantId) {

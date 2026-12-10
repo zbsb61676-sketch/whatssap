@@ -102,6 +102,7 @@ export default function App() {
   const [recOtpInput, setRecOtpInput] = useState('');
   const [backupCodesList, setBackupCodesList] = useState([]);
   const [secStatus, setSecStatus] = useState(null);
+  const [authSessions, setAuthSessions] = useState([]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -255,6 +256,9 @@ export default function App() {
     generateBackupCodes,
     requestPasswordRecovery,
     resetPasswordWithRecovery,
+    fetchAuthSessions,
+    revokeAuthSession,
+    revokeOtherAuthSessions,
     logoutOwner,
     createWorkspace,
     renameWorkspace,
@@ -961,6 +965,7 @@ export default function App() {
               onClick={() => {
                 setSecStatus(null);
                 setSecurityModalOpen(true);
+                fetchAuthSessions?.().then((d) => setAuthSessions(d?.sessions || [])).catch(() => {});
               }}
             >
               <ShieldIcon />
@@ -3583,6 +3588,97 @@ export default function App() {
                     {backupCodesList.join('   ')}
                   </pre>
                 )}
+              </div>
+
+              <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                <div className="btn-row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ fontSize: 13, fontWeight: 700 }}>
+                    Active Login Devices ({authSessions.length})
+                  </span>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => fetchAuthSessions?.().then((d) => setAuthSessions(d?.sessions || [])).catch(() => {})}
+                    >
+                      Refresh
+                    </button>
+                    {authSessions.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={busyAction !== null}
+                        onClick={() =>
+                          runAction('sec-revoke-others', async () => {
+                            const r = await revokeOtherAuthSessions();
+                            const d = await fetchAuthSessions();
+                            setAuthSessions(d?.sessions || []);
+                            setSecStatus({ type: 'success', text: `Signed out ${r?.revokedCount || 0} other device(s).` });
+                          })
+                        }
+                      >
+                        Log Out Others
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ maxHeight: 190, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {authSessions.length === 0 ? (
+                    <p className="muted" style={{ fontSize: 12, margin: 0 }}>
+                      No active device sessions recorded yet (sign in again to record this device).
+                    </p>
+                  ) : (
+                    authSessions.map((s) => (
+                      <div
+                        key={s.sid}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          border: '1px solid var(--border)',
+                          background: 'var(--surface-alt)',
+                          fontSize: 12,
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 600 }}>
+                            {s.device || 'Unknown device'}{' '}
+                            {s.isCurrent && (
+                              <span className="pill pill-live" style={{ padding: '1px 6px', fontSize: 10.5 }}>
+                                Current
+                              </span>
+                            )}
+                          </div>
+                          <div className="muted" style={{ fontSize: 11.5 }}>
+                            {s.ip} · {s.location}
+                          </div>
+                          <div className="muted" style={{ fontSize: 11 }}>
+                            Signed in: {s.createdAt ? new Date(s.createdAt).toLocaleString() : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          disabled={busyAction !== null}
+                          onClick={() =>
+                            runAction(`sec-revoke-${s.sid}`, async () => {
+                              await revokeAuthSession(s.sid);
+                              const d = await fetchAuthSessions().catch(() => ({ sessions: [] }));
+                              setAuthSessions(d?.sessions || []);
+                              setSecStatus({ type: 'success', text: 'Device session signed out.' });
+                            })
+                          }
+                        >
+                          Sign Out
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             </div>
           </div>
