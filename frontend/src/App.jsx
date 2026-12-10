@@ -97,6 +97,11 @@ export default function App() {
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
+  const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [recPhoneInput, setRecPhoneInput] = useState('');
+  const [recOtpInput, setRecOtpInput] = useState('');
+  const [backupCodesList, setBackupCodesList] = useState([]);
+  const [secStatus, setSecStatus] = useState(null);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -245,6 +250,11 @@ export default function App() {
     registerUser,
     loginOwner,
     changePassword,
+    sendRecoveryOtp,
+    verifyRecoveryPhone,
+    generateBackupCodes,
+    requestPasswordRecovery,
+    resetPasswordWithRecovery,
     logoutOwner,
     createWorkspace,
     renameWorkspace,
@@ -738,6 +748,8 @@ export default function App() {
           theme={theme}
           setTheme={setTheme}
           onOpenLegal={setLegalDoc}
+          requestPasswordRecovery={requestPasswordRecovery}
+          resetPasswordWithRecovery={resetPasswordWithRecovery}
         />
         <Suspense fallback={null}>
           <LegalModal docKey={legalDoc} onClose={() => setLegalDoc(null)} />
@@ -942,6 +954,18 @@ export default function App() {
             </div>
           </div>
           <div className="sidebar-footer-actions">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              style={{ gridColumn: 'span 2' }}
+              onClick={() => {
+                setSecStatus(null);
+                setSecurityModalOpen(true);
+              }}
+            >
+              <ShieldIcon />
+              <span>{auth.user?.phoneVerified ? 'Security (Verified)' : 'Verify & Recovery'}</span>
+            </button>
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -3444,6 +3468,122 @@ export default function App() {
                   </button>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {securityModalOpen && (
+        <div className="win-palette-backdrop" onClick={() => setSecurityModalOpen(false)}>
+          <div className="win-palette-box" style={{ padding: 18 }} onClick={(e) => e.stopPropagation()}>
+            <div className="card-header" style={{ marginBottom: 10 }}>
+              <div>
+                <h3 style={{ margin: 0 }}>Account Verification &amp; Recovery</h3>
+                <p className="muted" style={{ margin: '4px 0 0', fontSize: 12.5 }}>
+                  {auth.user?.phoneVerified
+                    ? `Verified recovery WhatsApp: ${auth.user.recoveryPhoneMasked}`
+                    : 'Link and verify a WhatsApp number for OTP password recovery.'}
+                </p>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSecurityModalOpen(false)}>
+                Close
+              </button>
+            </div>
+
+            {secStatus && (
+              <div className={`alert ${secStatus.type === 'error' ? 'alert-error' : 'alert-success'}`} style={{ marginBottom: 10 }}>
+                {secStatus.text}
+              </div>
+            )}
+
+            <div className="send-form" style={{ gap: 8 }}>
+              <label className="label">Recovery WhatsApp Number</label>
+              <div className="btn-row">
+                <input
+                  type="text"
+                  value={recPhoneInput}
+                  onChange={(e) => setRecPhoneInput(e.target.value)}
+                  placeholder="919876543210"
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busyAction !== null || !recPhoneInput.trim()}
+                  onClick={() =>
+                    runAction('sec-otp', async () => {
+                      try {
+                        const r = await sendRecoveryOtp(recPhoneInput);
+                        setSecStatus({ type: 'success', text: `6-digit OTP sent to ${r.phoneMasked} via WhatsApp.` });
+                      } catch (err) {
+                        setSecStatus({ type: 'error', text: err.message });
+                      }
+                    })
+                  }
+                >
+                  Send OTP
+                </button>
+              </div>
+
+              <label className="label">Enter 6-Digit Verification OTP</label>
+              <div className="btn-row">
+                <input
+                  type="text"
+                  value={recOtpInput}
+                  onChange={(e) => setRecOtpInput(e.target.value)}
+                  placeholder="123456"
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={busyAction !== null || !recOtpInput.trim()}
+                  onClick={() =>
+                    runAction('sec-verify', async () => {
+                      try {
+                        await verifyRecoveryPhone(recOtpInput);
+                        setRecOtpInput('');
+                        setSecStatus({ type: 'success', text: 'WhatsApp recovery number verified!' });
+                      } catch (err) {
+                        setSecStatus({ type: 'error', text: err.message });
+                      }
+                    })
+                  }
+                >
+                  Verify Account
+                </button>
+              </div>
+
+              <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                <div className="btn-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span className="muted" style={{ fontSize: 12.5 }}>
+                    One-Time Backup Codes ({auth.user?.backupCodesRemaining ?? 0} left)
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      runAction('sec-codes', async () => {
+                        try {
+                          const r = await generateBackupCodes();
+                          setBackupCodesList(r.codes || []);
+                          setSecStatus({ type: 'success', text: 'Generated 6 new one-time backup codes. Save them safely!' });
+                        } catch (err) {
+                          setSecStatus({ type: 'error', text: err.message });
+                        }
+                      })
+                    }
+                  >
+                    Generate Backup Codes
+                  </button>
+                </div>
+                {backupCodesList.length > 0 && (
+                  <pre className="code-block" style={{ marginTop: 8, fontSize: 12 }}>
+                    {backupCodesList.join('   ')}
+                  </pre>
+                )}
+              </div>
             </div>
           </div>
         </div>

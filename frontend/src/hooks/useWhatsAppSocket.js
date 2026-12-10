@@ -462,6 +462,75 @@ export function useWhatsAppSocket(tenantId) {
     return json.data;
   }, []);
 
+  const sendRecoveryOtp = useCallback(async (phone) => {
+    const res = await fetch(`${API_BASE}/api/auth/recovery/send-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ phone }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Failed to send verification OTP');
+    return json.data;
+  }, []);
+
+  const verifyRecoveryPhone = useCallback(async (code) => {
+    const res = await fetch(`${API_BASE}/api/auth/recovery/verify-phone`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ code }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Invalid verification code');
+    setAuth((prev) => ({ ...prev, user: json.data?.user || prev.user }));
+    return json.data;
+  }, []);
+
+  const generateBackupCodes = useCallback(async () => {
+    const res = await fetch(`${API_BASE}/api/auth/recovery/backup-codes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({}),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Failed to generate backup codes');
+    setAuth((prev) => ({ ...prev, user: json.data?.user || prev.user }));
+    return json.data;
+  }, []);
+
+  const requestPasswordRecovery = useCallback(async (username) => {
+    const res = await fetch(`${API_BASE}/api/auth/recovery/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ username }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Failed to request recovery');
+    return json.data;
+  }, []);
+
+  const resetPasswordWithRecovery = useCallback(async ({ username, code, newPassword }) => {
+    const res = await fetch(`${API_BASE}/api/auth/recovery/reset`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ username, code, newPassword }),
+    });
+    const json = await res.json();
+    if (!res.ok || !json.status) throw new Error(json.error || 'Failed to reset password');
+    setAuth((prev) => ({
+      ...prev,
+      loading: false,
+      configured: true,
+      authenticated: true,
+      user: json.data.user,
+    }));
+    return json.data;
+  }, []);
+
   const logoutOwner = useCallback(async () => {
     await fetch(`${API_BASE}/api/auth/logout`, {
       method: 'POST',
@@ -1099,6 +1168,11 @@ export function useWhatsAppSocket(tenantId) {
     registerUser,
     loginOwner,
     changePassword,
+    sendRecoveryOtp,
+    verifyRecoveryPhone,
+    generateBackupCodes,
+    requestPasswordRecovery,
+    resetPasswordWithRecovery,
     logoutOwner,
     createWorkspace,
     renameWorkspace,

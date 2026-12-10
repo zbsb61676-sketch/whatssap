@@ -301,6 +301,91 @@ export const createApp = (options = {}) => {
     }
   });
 
+  const deliverWhatsAppOtp = async (phone, text, preferredUserId = null) => {
+    if (!service?.sessions) return false;
+    const owned = preferredUserId && authService ? authService.listOwnedTenantIds({ id: preferredUserId }) : [];
+    const preferredTid = owned.find((tid) => service.sessions.get(tid)?.status === 'CONNECTED');
+    const anyConnected = Array.from(service.sessions.entries()).find(([, s]) => s?.status === 'CONNECTED')?.[0];
+    const targetTid = preferredTid || anyConnected;
+    if (!targetTid) return false;
+    await service.sendMessage(targetTid, { phone, message: text, skipQuietHours: true });
+    return true;
+  };
+
+  app.post('/api/auth/recovery/send-otp', authRateLimit, requireAuth, async (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth is unavailable.', 400);
+      const { otp, phone } = authService.createPhoneVerificationOtp(req.user, req.body?.phone);
+      const delivered = await deliverWhatsAppOtp(
+        phone,
+        `🔐 *WhatsApp AI Studio Verification*\nYour 6-digit verification code is: *${otp}*\nValid for 10 minutes. Do not share this code.`,
+        req.user.id
+      ).catch(() => false);
+      if (!delivered) {
+        throw new ValidationError(
+          'No connected WhatsApp gateway session available to deliver the OTP. Connect WhatsApp first or generate Backup Codes.',
+          409
+        );
+      }
+      return res.json({ status: true, data: { sent: true, phoneMasked: `+${phone.slice(0, 2)}••••${phone.slice(-4)}` } });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/api/auth/recovery/verify-phone', authRateLimit, requireAuth, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth is unavailable.', 400);
+      const user = authService.confirmPhoneVerification(req.user, req.body?.code);
+      return res.json({ status: true, data: { user } });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/api/auth/recovery/backup-codes', authRateLimit, requireAuth, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth is unavailable.', 400);
+      const result = authService.generateBackupCodes(req.user);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/api/auth/recovery/request', authRateLimit, async (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth is unavailable.', 400);
+      const info = authService.createPasswordRecoveryOtp(req.body?.username);
+      if (info.deliverable && info.phone && info.otp) {
+        await deliverWhatsAppOtp(
+          info.phone,
+          `🔑 *Password Recovery Code*\nYour 6-digit reset OTP is: *${info.otp}*\nValid for 10 minutes. If you did not request this, ignore this message.`,
+          info.userKey
+        ).catch(() => false);
+      }
+      return res.json({
+        status: true,
+        data: {
+          message: 'If this account has a verified WhatsApp recovery number, a 6-digit code has been sent.',
+        },
+      });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.post('/api/auth/recovery/reset', authRateLimit, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth is unavailable.', 400);
+      const { user, token } = authService.resetPasswordWithRecovery(req.body ?? {});
+      setAuthCookie(req, res, token);
+      return res.json({ status: true, data: { authenticated: true, token, user } });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   app.post('/api/billing/request-plan', requireAuth, (req, res, next) => {
     try {
       if (!authService) throw new ValidationError('Billing is unavailable when auth is disabled.', 400);

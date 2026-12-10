@@ -64,6 +64,51 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
       () => auth.loginUser({ username: 'secuser', password: 'newStrongPassword2' }),
       /temporarily locked/i
     );
+
+    // 4. Phone OTP verification + Password Recovery via OTP + One-Time Backup Code
+    const otpInfo = auth.createPhoneVerificationOtp(reg.user, '919876543210');
+    assert.match(otpInfo.otp, /^\d{6}$/);
+    const verifiedUser = auth.confirmPhoneVerification(reg.user, otpInfo.otp);
+    assert.equal(verifiedUser.phoneVerified, true);
+    assert.match(verifiedUser.recoveryPhoneMasked, /3210$/);
+
+    // Recovery OTP unlocks & resets password
+    const recReq = auth.createPasswordRecoveryOtp('secuser');
+    assert.equal(recReq.deliverable, true);
+    const resetRes = auth.resetPasswordWithRecovery({
+      username: 'secuser',
+      code: recReq.otp,
+      newPassword: 'recoveredPassword3',
+    });
+    assert.ok(auth.verifyTokenData(resetRes.token));
+    assert.equal(auth.verifyTokenData(changed.token), null, 'Previous token must be revoked after recovery');
+
+    // One-time backup code works once and cannot be reused
+    const backups = auth.generateBackupCodes(resetRes.user);
+    assert.equal(backups.codes.length, 6);
+    const backupReset = auth.resetPasswordWithRecovery({
+      username: 'secuser',
+      code: backups.codes[0],
+      newPassword: 'recoveredPassword4',
+    });
+    assert.equal(backupReset.user.backupCodesRemaining, 5);
+    assert.throws(
+      () =>
+        auth.resetPasswordWithRecovery({
+          username: 'secuser',
+          code: backups.codes[0],
+          newPassword: 'recoveredPassword5',
+        }),
+      /Invalid or expired recovery code/
+    );
+
+    // Generic response for non-existent user (no enumeration)
+    const unknownRes = await fetch(`${base}/api/auth/recovery/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'nobody_here' }),
+    });
+    assert.equal(unknownRes.status, 200);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

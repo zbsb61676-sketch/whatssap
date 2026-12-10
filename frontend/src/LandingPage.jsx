@@ -52,9 +52,17 @@ export default function LandingPage({
   theme,
   setTheme,
   onOpenLegal,
+  requestPasswordRecovery,
+  resetPasswordWithRecovery,
 }) {
   const canRegister = auth.configured && auth.signupEnabled !== false;
   const [openFaq, setOpenFaq] = useState(0);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [recUser, setRecUser] = useState('');
+  const [recCode, setRecCode] = useState('');
+  const [recNewPass, setRecNewPass] = useState('');
+  const [recStatus, setRecStatus] = useState(null);
+  const [recBusy, setRecBusy] = useState(false);
 
   const jumpToAuth = (mode) => {
     if (mode && (mode === 'login' || canRegister)) {
@@ -270,6 +278,96 @@ export default function LandingPage({
                   : 'Sign In'}
               </button>
             </form>
+
+            {auth.configured && authMode === 'login' && (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="link-btn"
+                  onClick={() => {
+                    setRecoveryOpen((p) => !p);
+                    setRecStatus(null);
+                  }}
+                >
+                  {recoveryOpen ? 'Hide Account Recovery' : 'Forgot password? Recover via WhatsApp OTP / Backup Code'}
+                </button>
+              </div>
+            )}
+
+            {recoveryOpen && auth.configured && authMode === 'login' && (
+              <div className="send-form" style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                {recStatus && (
+                  <div className={`alert ${recStatus.type === 'error' ? 'alert-error' : 'alert-success'}`}>
+                    {recStatus.text}
+                  </div>
+                )}
+                <label className="label">Username (or &quot;admin&quot;)</label>
+                <div className="btn-row">
+                  <input
+                    type="text"
+                    value={recUser}
+                    onChange={(e) => setRecUser(e.target.value)}
+                    placeholder="Enter username"
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={recBusy || !recUser.trim()}
+                    onClick={async () => {
+                      setRecBusy(true);
+                      setRecStatus(null);
+                      try {
+                        const r = await requestPasswordRecovery?.(recUser);
+                        setRecStatus({ type: 'success', text: r?.message || 'Recovery code sent if verified.' });
+                      } catch (err) {
+                        setRecStatus({ type: 'error', text: err.message });
+                      } finally {
+                        setRecBusy(false);
+                      }
+                    }}
+                  >
+                    Send OTP
+                  </button>
+                </div>
+                <label className="label">6-Digit OTP or Backup Code</label>
+                <input
+                  type="text"
+                  value={recCode}
+                  onChange={(e) => setRecCode(e.target.value)}
+                  placeholder="123456 or ABCD-1234"
+                />
+                <label className="label">New Password (min 6 chars)</label>
+                <input
+                  type="password"
+                  value={recNewPass}
+                  onChange={(e) => setRecNewPass(e.target.value)}
+                  placeholder="New password"
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={recBusy || !recUser.trim() || !recCode.trim() || recNewPass.length < 6}
+                  onClick={async () => {
+                    setRecBusy(true);
+                    setRecStatus(null);
+                    try {
+                      await resetPasswordWithRecovery?.({
+                        username: recUser,
+                        code: recCode,
+                        newPassword: recNewPass,
+                      });
+                    } catch (err) {
+                      setRecStatus({ type: 'error', text: err.message });
+                    } finally {
+                      setRecBusy(false);
+                    }
+                  }}
+                >
+                  {recBusy ? 'Resetting...' : 'Reset Password & Sign In'}
+                </button>
+              </div>
+            )}
 
             <div className="legal-links">
               <button type="button" className="link-btn" onClick={() => onOpenLegal('terms')}>Terms</button>

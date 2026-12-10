@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sessionSyncStore } from './session.sync.js';
-import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
+import { cleanPhoneNumber, getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
 import { ZAPUPI_DEFAULT_GATEWAY_IP } from './zapupi.service.js';
 
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -196,6 +196,7 @@ export class OwnerAuthService {
       (options.sessionsBaseDir || options.sessionsDirName ? null : () => sessionSyncStore.scheduleSync());
     this.cachedFileAuth = null;
     this.failedLogins = new Map();
+    this.pendingOtps = new Map();
     this.maxFailedAttempts = options.maxFailedAttempts ?? 6;
     this.lockoutWindowMs = options.lockoutWindowMs ?? 10 * 60 * 1000;
   }
@@ -383,6 +384,9 @@ export class OwnerAuthService {
         dailyImageCap: clampInt(adminPrefs.dailyImageCap, 0, 5000, 200),
         campaignMaxRecipients: 5000,
         allowSharedAiKey: true,
+        phoneVerified: Boolean(adminPrefs.phoneVerified && adminPrefs.recoveryPhone),
+        recoveryPhoneMasked: adminPrefs.recoveryPhone ? `+${String(adminPrefs.recoveryPhone).slice(0, 2)}••••${String(adminPrefs.recoveryPhone).slice(-4)}` : '',
+        backupCodesRemaining: Array.isArray(adminPrefs.backupCodeHashes) ? adminPrefs.backupCodeHashes.length : 0,
         createdAt: state.createdAt || null,
       };
     }
@@ -419,6 +423,9 @@ export class OwnerAuthService {
         ? SUBSCRIPTION_PLANS.free.campaignMaxRecipients
         : clampInt(record.campaignMaxRecipients, 1, 5000, activePlan.campaignMaxRecipients),
       allowSharedAiKey: record.allowSharedAiKey !== false,
+      phoneVerified: Boolean(record.phoneVerified && record.recoveryPhone),
+      recoveryPhoneMasked: record.recoveryPhone ? `+${String(record.recoveryPhone).slice(0, 2)}••••${String(record.recoveryPhone).slice(-4)}` : '',
+      backupCodesRemaining: Array.isArray(record.backupCodeHashes) ? record.backupCodeHashes.length : 0,
       createdAt: record.createdAt || null,
     };
   }
@@ -681,6 +688,172 @@ export class OwnerAuthService {
     record.updatedAt = new Date().toISOString();
     state.users[record.id] = record;
     state.updatedAt = record.updatedAt;
+    this.persistStoredAuth(state);
+    const publicUser = this.toPublicUser(record);
+    return { user: publicUser, token: this.issueToken(publicUser) };
+  }
+
+  createPhoneVerificationOtp(user, rawPhone) {
+    if (!user?.id) throw new ValidationError('Authentication required.', 401);
+    const digits = cleanPhoneNumber(rawPhone);
+    const userKey = user.id === 'owner' ? 'owner' : normalizeUsername(user.id);
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    this.pendingOtps.set(`verify:${userKey}`, {
+      pendingPhone: digits,
+      otpHash,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      attempts: 0,
+    });
+    return { otp, phone: digits };
+  }
+
+  confirmPhoneVerification(user, rawCode) {
+    if (!user?.id) throw new ValidationError('Authentication required.', 401);
+    const userKey = user.id === 'owner' ? 'owner' : normalizeUsername(user.id);
+    const key = `verify:${userKey}`;
+    const entry = this.pendingOtps.get(key);
+    if (!entry || Date.now() > entry.expiresAt) {
+      this.pendingOtps.delete(key);
+      throw new ValidationError('Verification code expired or not requested. Request a new code.', 400);
+    }
+    entry.attempts += 1;
+    if (entry.attempts > 5) {
+      this.pendingOtps.delete(key);
+      throw new ValidationError('Too many invalid verification attempts. Request a new code.', 429);
+    }
+    const cleanCode = String(rawCode ?? '').replace(/\s+/g, '');
+    const expectedHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+    if (!safeEqualStrings(expectedHash, entry.otpHash)) {
+      throw new ValidationError('Invalid verification code.', 400);
+    }
+    this.pendingOtps.delete(key);
+
+    const state = this.ensureStateShape();
+    if (!state.users[userKey]) {
+      state.users[userKey] = { id: userKey, username: userKey === 'owner' ? 'admin' : userKey, role: userKey === 'owner' ? 'admin' : 'user' };
+    }
+    state.users[userKey].recoveryPhone = entry.pendingPhone;
+    state.users[userKey].phoneVerified = true;
+    state.users[userKey].updatedAt = new Date().toISOString();
+    state.updatedAt = state.users[userKey].updatedAt;
+    this.persistStoredAuth(state);
+    return this.toPublicUser(user.id === 'owner' ? { id: 'owner' } : state.users[userKey]);
+  }
+
+  generateBackupCodes(user) {
+    if (!user?.id) throw new ValidationError('Authentication required.', 401);
+    const userKey = user.id === 'owner' ? 'owner' : normalizeUsername(user.id);
+    const codes = Array.from({ length: 6 }, () => {
+      const hex = crypto.randomBytes(4).toString('hex').toUpperCase();
+      return `${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
+    });
+    const hashes = codes.map((c) => crypto.createHash('sha256').update(c.replace(/-/g, '')).digest('hex'));
+    const state = this.ensureStateShape();
+    if (!state.users[userKey]) {
+      state.users[userKey] = { id: userKey, username: userKey === 'owner' ? 'admin' : userKey, role: userKey === 'owner' ? 'admin' : 'user' };
+    }
+    state.users[userKey].backupCodeHashes = hashes;
+    state.users[userKey].updatedAt = new Date().toISOString();
+    state.updatedAt = state.users[userKey].updatedAt;
+    this.persistStoredAuth(state);
+    return {
+      codes,
+      user: this.toPublicUser(user.id === 'owner' ? { id: 'owner' } : state.users[userKey]),
+    };
+  }
+
+  createPasswordRecoveryOtp(username = '') {
+    if (!this.isConfigured()) return { deliverable: false };
+    const cleanUser = normalizeUsername(username);
+    const userKey = !cleanUser || cleanUser === 'owner' || cleanUser === 'admin' ? 'owner' : cleanUser;
+    const state = this.ensureStateShape();
+    const record = state.users?.[userKey];
+    if (!record || !record.phoneVerified || !record.recoveryPhone) {
+      return { deliverable: false };
+    }
+    if (userKey === 'owner' && this.envPassword) {
+      return { deliverable: false };
+    }
+    const otp = String(crypto.randomInt(100000, 1000000));
+    const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+    this.pendingOtps.set(`reset:${userKey}`, {
+      otpHash,
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      attempts: 0,
+    });
+    return { deliverable: true, phone: record.recoveryPhone, otp, userKey };
+  }
+
+  resetPasswordWithRecovery({ username = '', code = '', newPassword = '' } = {}) {
+    if (!this.isConfigured()) {
+      throw new ValidationError('Gateway setup is not complete.', 400);
+    }
+    const nextPass = String(newPassword ?? '');
+    if (nextPass.length < 6) {
+      throw new ValidationError('New password must be at least 6 characters long.', 400);
+    }
+    const cleanUser = normalizeUsername(username);
+    const userKey = !cleanUser || cleanUser === 'owner' || cleanUser === 'admin' ? 'owner' : cleanUser;
+    if (userKey === 'owner' && this.envPassword) {
+      throw new ValidationError('Primary admin password is managed via OWNER_PASSWORD environment variable.', 400);
+    }
+
+    const state = this.ensureStateShape();
+    const record = state.users?.[userKey];
+    if (!record && userKey !== 'owner') {
+      throw new ValidationError('Invalid username or recovery code.', 400);
+    }
+
+    const cleanCode = String(code ?? '').trim().toUpperCase().replace(/[-\s]/g, '');
+    if (!cleanCode) {
+      throw new ValidationError('Recovery OTP or backup code is required.', 400);
+    }
+    const codeHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+
+    let verified = false;
+    const otpKey = `reset:${userKey}`;
+    const otpEntry = this.pendingOtps.get(otpKey);
+    if (otpEntry && Date.now() <= otpEntry.expiresAt) {
+      otpEntry.attempts += 1;
+      if (otpEntry.attempts > 5) {
+        this.pendingOtps.delete(otpKey);
+        throw new ValidationError('Too many invalid recovery attempts. Request a new code.', 429);
+      }
+      if (safeEqualStrings(codeHash, otpEntry.otpHash)) {
+        this.pendingOtps.delete(otpKey);
+        verified = true;
+      }
+    }
+
+    if (!verified && Array.isArray(record?.backupCodeHashes)) {
+      const idx = record.backupCodeHashes.findIndex((h) => safeEqualStrings(codeHash, h));
+      if (idx >= 0) {
+        record.backupCodeHashes.splice(idx, 1);
+        verified = true;
+      }
+    }
+
+    if (!verified) {
+      throw new ValidationError('Invalid or expired recovery code.', 400);
+    }
+
+    this.clearFailedLogins(userKey);
+    const now = new Date().toISOString();
+    if (userKey === 'owner') {
+      state.passwordHash = hashPasswordWithSalt(nextPass);
+      state.ownerTokenVersion = Number(state.ownerTokenVersion || 0) + 1;
+      state.updatedAt = now;
+      this.persistStoredAuth(state);
+      const adminUser = this.toPublicUser({ id: 'owner' });
+      return { user: adminUser, token: this.issueToken(adminUser) };
+    }
+
+    record.passwordHash = hashPasswordWithSalt(nextPass);
+    record.tokenVersion = Number(record.tokenVersion || 0) + 1;
+    record.updatedAt = now;
+    state.users[userKey] = record;
+    state.updatedAt = now;
     this.persistStoredAuth(state);
     const publicUser = this.toPublicUser(record);
     return { user: publicUser, token: this.issueToken(publicUser) };
