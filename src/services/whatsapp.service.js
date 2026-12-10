@@ -614,6 +614,49 @@ export class WhatsAppService {
           message,
         });
       },
+      syncSheets: async (ctx, { url, sheetTag } = {}) => {
+        const row = {
+          event: sheetTag || 'whatsapp_flow',
+          phone: ctx.sender,
+          name: ctx.name,
+          message: ctx.message,
+          aiReply: ctx.aiReply || '',
+          orderStatus: ctx.orderStatus || '',
+        };
+        if (url) {
+          await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ timestamp: new Date().toISOString(), tenantId: cleanTenantId, ...row }),
+            signal: AbortSignal.timeout(5000),
+          }).catch(() => {});
+          return;
+        }
+        await this.webhooks.syncLeadToSheets(cleanTenantId, row);
+      },
+      lookupOrder: async (ctx, { url, orderId } = {}) => {
+        const cfg = this.nemotron.getConfig(cleanTenantId);
+        const endpoint = url || cfg.orderLookupUrl || '';
+        const extracted = extractOrderQueryId(orderId || ctx.message) || orderId;
+        if (!endpoint || !extracted) return { found: false };
+        try {
+          const res = await this.orders.lookupOrder({
+            url: endpoint,
+            authHeader: cfg.orderLookupHeader || '',
+            orderId: extracted,
+            customerPhone: ctx.sender,
+          });
+          if (!res || res.found === false) return { found: false };
+          return {
+            found: true,
+            status: res.status || res.fulfillmentStatus || 'Confirmed',
+            tracking: res.trackingNumber || res.tracking || '',
+            summary: res.summary || `Order ${extracted}: ${res.status || 'Confirmed'}`,
+          };
+        } catch {
+          return { found: false };
+        }
+      },
     };
   }
 
@@ -1109,6 +1152,13 @@ export class WhatsAppService {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const res = this.nemotron.setContactTag(cleanTenantId, target, stage);
     this.emitStatus(cleanTenantId);
+    this.webhooks
+      .syncLeadToSheets(cleanTenantId, {
+        event: 'lead_stage',
+        phone: extractPhoneFromJid(res?.jid || target) || target,
+        stage: res?.leadStage || stage,
+      })
+      .catch(() => {});
     return res;
   }
 
@@ -2269,6 +2319,14 @@ export class WhatsAppService {
           message: `[${normalizedMode === 'menu' ? 'Menu' : 'Poll'}] ${cleanQuestion}`,
           timestamp: this.formatTimestamp(),
         });
+        this.webhooks
+          .syncLeadToSheets(cleanTenantId, {
+            event: normalizedMode === 'menu' ? 'menu_sent' : 'poll_sent',
+            phone: extractPhoneFromJid(chatId) || chatId,
+            question: cleanQuestion,
+            options: cleanOptions.join(', '),
+          })
+          .catch(() => {});
         this.emitStatus(cleanTenantId);
 
         return {

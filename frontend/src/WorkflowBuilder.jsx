@@ -135,6 +135,25 @@ const NODE_CATALOG = [
     defaultConfig: { method: 'POST', url: '', body: '{"sender":"{{sender}}","message":"{{message}}"}' },
   },
   {
+    type: 'action_sheets',
+    category: 'action',
+    label: 'Google Sheets Sync',
+    subtitle: 'Append lead row',
+    outputs: [{ id: 'out', label: 'Out' }],
+    defaultConfig: { url: '', sheetTag: 'whatsapp_flow' },
+  },
+  {
+    type: 'action_order_lookup',
+    category: 'action',
+    label: 'Order Lookup',
+    subtitle: 'Shopify / Store status',
+    outputs: [
+      { id: 'found', label: 'Found' },
+      { id: 'not_found', label: 'Missing' },
+    ],
+    defaultConfig: { url: '', orderId: '{{message}}' },
+  },
+  {
     type: 'action_alert',
     category: 'action',
     label: 'Admin Alert',
@@ -319,6 +338,10 @@ function summarizeNode(node) {
       return `Stage: ${c.stage || 'qualified'}`;
     case 'action_http':
       return c.url ? `${c.method || 'POST'} ${c.url.slice(0, 26)}` : 'Configure URL';
+    case 'action_sheets':
+      return `Sheet tag: ${c.sheetTag || 'whatsapp_flow'}`;
+    case 'action_order_lookup':
+      return `Order: ${c.orderId || '{{message}}'}`;
     case 'action_send_message':
     case 'action_tts':
       return String(c.text || '{{aiReply}}').slice(0, 32);
@@ -1149,12 +1172,58 @@ export default function WorkflowBuilder({
                 </label>
               )}
 
+              {selectedNode.type === 'action_sheets' && (
+                <>
+                  <label>
+                    <span>Sheet Tag / Event Name</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.sheetTag || 'whatsapp_flow'}
+                      onChange={(e) => updateSelectedConfig('sheetTag', e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Apps Script URL (blank = workspace default)</span>
+                    <input
+                      type="url"
+                      value={selectedNode.config?.url || ''}
+                      onChange={(e) => updateSelectedConfig('url', e.target.value)}
+                      placeholder="https://script.google.com/macros/s/.../exec"
+                    />
+                  </label>
+                </>
+              )}
+
+              {selectedNode.type === 'action_order_lookup' && (
+                <>
+                  <label>
+                    <span>Order ID / Query</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.orderId || '{{message}}'}
+                      onChange={(e) => updateSelectedConfig('orderId', e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Store Lookup URL (blank = AI Settings default)</span>
+                    <input
+                      type="url"
+                      value={selectedNode.config?.url || ''}
+                      onChange={(e) => updateSelectedConfig('url', e.target.value)}
+                      placeholder="https://yourstore.com/api/orders"
+                    />
+                  </label>
+                </>
+              )}
+
               <div className="wf-vars">
                 <span>Variables:</span>
                 <code>{'{{message}}'}</code>
                 <code>{'{{name}}'}</code>
                 <code>{'{{sender}}'}</code>
                 <code>{'{{aiReply}}'}</code>
+                <code>{'{{orderStatus}}'}</code>
+                <code>{'{{orderSummary}}'}</code>
                 <code>{'{{httpResponse}}'}</code>
               </div>
 

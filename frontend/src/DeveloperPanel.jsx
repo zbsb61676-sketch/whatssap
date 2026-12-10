@@ -21,6 +21,8 @@ export default function DeveloperPanel({
   const [webhookUrl, setWebhookUrl] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [enabled, setEnabled] = useState(false);
+  const [sheetsSyncUrl, setSheetsSyncUrl] = useState('');
+  const [sheetsSyncEnabled, setSheetsSyncEnabled] = useState(false);
   const [events, setEvents] = useState(['incoming_message', 'autoreply_sent', 'session_status']);
   const [seats, setSeats] = useState([]);
   const [seatUser, setSeatUser] = useState('');
@@ -33,6 +35,8 @@ export default function DeveloperPanel({
       setDev(data);
       setWebhookUrl(data.webhookUrl || '');
       setEnabled(Boolean(data.enabled));
+      setSheetsSyncUrl(data.sheetsSyncUrl || '');
+      setSheetsSyncEnabled(Boolean(data.sheetsSyncEnabled));
       setEvents(Array.isArray(data.events) ? data.events : ['incoming_message', 'autoreply_sent', 'session_status']);
       if (listTenantSeats) {
         const seatList = await listTenantSeats(tenantId).catch(() => []);
@@ -205,6 +209,66 @@ export default function DeveloperPanel({
             >
               Test Webhook
             </button>
+          </div>
+        </form>
+      </div>
+
+      <div className="seats-box">
+        <div>
+          <h3>Google Sheets Lead &amp; Poll Auto-Sync</h3>
+          <p className="muted">
+            Automatically append rows whenever CRM lead stages, polls/menus, or Flow Builder <strong>Google Sheets Sync</strong> nodes run.
+          </p>
+        </div>
+        <form
+          className="admin-create-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            runAction('dev-save-sheets', async () => {
+              const res = await updateDeveloperWebhook({
+                sheetsSyncUrl,
+                sheetsSyncEnabled,
+              });
+              setDev(res);
+              setFeedback({ type: 'success', text: 'Saved Google Sheets auto-sync settings.' });
+            });
+          }}
+        >
+          <label className="label">Google Apps Script Web App URL (https://script.google.com/...)</label>
+          <input
+            type="url"
+            value={sheetsSyncUrl}
+            onChange={(e) => setSheetsSyncUrl(e.target.value)}
+            placeholder="https://script.google.com/macros/s/.../exec"
+          />
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={sheetsSyncEnabled}
+              onChange={(e) => setSheetsSyncEnabled(e.target.checked)}
+            />
+            <span>Enable Google Sheets Auto-Sync</span>
+          </label>
+          <div className="btn-row">
+            <button type="submit" className="btn btn-primary btn-sm" disabled={busyAction === 'dev-save-sheets'}>
+              Save Sheets Sync
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                const script = `function doPost(e) {\n  var s = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();\n  var d = JSON.parse(e.postData.contents || '{}');\n  s.appendRow([d.timestamp || new Date(), d.event || '', d.phone || '', d.name || '', d.stage || '', d.question || '', d.message || '']);\n  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON);\n}`;
+                navigator.clipboard?.writeText(script);
+                setFeedback({ type: 'success', text: 'Copied Google Apps Script snippet!' });
+              }}
+            >
+              Copy Apps Script
+            </button>
+            {dev?.lastSheetsSyncAt && (
+              <span className="muted" style={{ fontSize: 12 }}>
+                Last sync: {dev.lastSheetsSyncAt} {dev.lastSheetsError ? `(${dev.lastSheetsError})` : '(OK)'}
+              </span>
+            )}
           </div>
         </form>
       </div>

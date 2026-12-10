@@ -127,6 +127,22 @@ export const WORKFLOW_NODE_CATALOG = Object.freeze([
     defaultConfig: { method: 'POST', url: '', body: '{"sender":"{{sender}}","message":"{{message}}"}' },
   },
   {
+    type: 'action_sheets',
+    category: 'action',
+    label: 'Google Sheets Sync',
+    description: 'Append lead/message row to Google Sheets.',
+    outputs: ['out'],
+    defaultConfig: { url: '', sheetTag: 'whatsapp_flow' },
+  },
+  {
+    type: 'action_order_lookup',
+    category: 'action',
+    label: 'Order Lookup',
+    description: 'Fetch Shopify/Store order status ({{orderStatus}}).',
+    outputs: ['found', 'not_found'],
+    defaultConfig: { url: '', orderId: '{{message}}' },
+  },
+  {
     type: 'action_alert',
     category: 'action',
     label: 'Admin Alert',
@@ -346,6 +362,9 @@ export class WorkflowService {
       aiReply: '',
       httpResponse: '',
       httpStatus: '',
+      orderStatus: '',
+      orderTracking: '',
+      orderSummary: '',
       isNewLead: Boolean(event.isNewLead),
       dryRun: Boolean(event.dryRun),
     };
@@ -511,6 +530,48 @@ export class WorkflowService {
               await handlers.recordAlert(ctx, msg);
             }
             outputSummary = `${ctx.dryRun ? '[Dry Run] ' : ''}Alert: ${msg.slice(0, 90)}`;
+            break;
+          }
+          case 'action_sheets': {
+            const customUrl = interpolateTemplate(node.config?.url || '', ctx).trim();
+            const sheetTag = interpolateTemplate(node.config?.sheetTag || 'whatsapp_flow', ctx).trim();
+            if (customUrl && !isSafeExternalUrl(customUrl)) {
+              throw new Error('Blocked or invalid Google Sheets URL (must be public http/https).');
+            }
+            if (!ctx.dryRun && typeof handlers.syncSheets === 'function') {
+              await handlers.syncSheets(ctx, { url: customUrl, sheetTag });
+            }
+            outputSummary = `${ctx.dryRun ? '[Dry Run] ' : ''}Synced row (${sheetTag})`;
+            break;
+          }
+          case 'action_order_lookup': {
+            const customUrl = interpolateTemplate(node.config?.url || '', ctx).trim();
+            const orderQuery = interpolateTemplate(node.config?.orderId || '{{message}}', ctx).trim();
+            if (customUrl && !isSafeExternalUrl(customUrl)) {
+              throw new Error('Blocked or invalid Order API URL (must be public http/https).');
+            }
+            if (ctx.dryRun) {
+              ctx.orderStatus = 'Shipped';
+              ctx.orderTracking = 'TRK-DEMO-101';
+              ctx.orderSummary = 'Order #1042 is Shipped (Tracking: TRK-DEMO-101)';
+              outputPort = 'found';
+              outputSummary = `[Dry Run] ${ctx.orderSummary}`;
+            } else if (typeof handlers.lookupOrder === 'function') {
+              const found = await handlers.lookupOrder(ctx, { url: customUrl, orderId: orderQuery });
+              if (found && found.found) {
+                ctx.orderStatus = found.status || 'Confirmed';
+                ctx.orderTracking = found.tracking || '';
+                ctx.orderSummary = found.summary || `Order ${ctx.orderStatus}`;
+                outputPort = 'found';
+                outputSummary = ctx.orderSummary.slice(0, 100);
+              } else {
+                outputPort = 'not_found';
+                outputSummary = 'Order not found';
+              }
+            } else {
+              outputPort = 'not_found';
+              outputSummary = 'Order lookup handler unavailable';
+            }
             break;
           }
           default:

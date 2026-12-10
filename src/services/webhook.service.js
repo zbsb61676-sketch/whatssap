@@ -59,6 +59,10 @@ export class WebhookService {
       lastStatus: null,
       lastError: null,
       lastDeliveredAt: null,
+      sheetsSyncUrl: '',
+      sheetsSyncEnabled: false,
+      lastSheetsSyncAt: null,
+      lastSheetsError: null,
     };
   }
 
@@ -123,6 +127,10 @@ export class WebhookService {
       lastStatus: rec.lastStatus ?? null,
       lastError: rec.lastError || null,
       lastDeliveredAt: rec.lastDeliveredAt || null,
+      sheetsSyncUrl: rec.sheetsSyncUrl || '',
+      sheetsSyncEnabled: Boolean(rec.sheetsSyncEnabled),
+      lastSheetsSyncAt: rec.lastSheetsSyncAt || null,
+      lastSheetsError: rec.lastSheetsError || null,
     };
   }
 
@@ -197,15 +205,73 @@ export class WebhookService {
     const nextEnabled =
       updates.enabled !== undefined ? Boolean(updates.enabled) && Boolean(nextUrl) : rec.enabled && Boolean(nextUrl);
 
+    let nextSheetsUrl = rec.sheetsSyncUrl || '';
+    if (updates.sheetsSyncUrl !== undefined) {
+      const trimmedSheets = String(updates.sheetsSyncUrl ?? '').trim();
+      if (trimmedSheets) {
+        if (!this.skipSsrfCheck) {
+          try {
+            await assertSafePublicUrl(trimmedSheets);
+          } catch (err) {
+            throw new ValidationError(`Invalid Google Sheets sync URL: ${err.message}`, 400);
+          }
+        } else {
+          const u = new URL(trimmedSheets);
+          if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+            throw new ValidationError('Google Sheets sync URL must use http:// or https://', 400);
+          }
+        }
+      }
+      nextSheetsUrl = trimmedSheets;
+    }
+
+    const nextSheetsEnabled =
+      updates.sheetsSyncEnabled !== undefined
+        ? Boolean(updates.sheetsSyncEnabled) && Boolean(nextSheetsUrl)
+        : Boolean(rec.sheetsSyncEnabled) && Boolean(nextSheetsUrl);
+
     const updated = {
       ...rec,
       webhookUrl: nextUrl,
       webhookSecret: nextSecret,
       events: nextEvents.length > 0 ? nextEvents : [...WEBHOOK_EVENTS],
       enabled: nextEnabled,
+      sheetsSyncUrl: nextSheetsUrl,
+      sheetsSyncEnabled: nextSheetsEnabled,
     };
     this.persist(tenantId, updated);
     return this.getPublicConfig(tenantId);
+  }
+
+  async syncLeadToSheets(tenantId, rowData = {}, { force = false } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const rec = this.loadConfig(cleanTenantId);
+    if (!rec.sheetsSyncUrl) return { skipped: true, reason: 'no_url' };
+    if (!force && !rec.sheetsSyncEnabled) return { skipped: true, reason: 'disabled' };
+
+    const body = JSON.stringify({
+      timestamp: new Date().toISOString(),
+      tenantId: cleanTenantId,
+      ...rowData,
+    });
+
+    try {
+      const res = await this.fetchFn(rec.sheetsSyncUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      rec.lastSheetsSyncAt = new Date().toISOString();
+      rec.lastSheetsError = res.ok ? null : `HTTP ${res.status}`;
+      this.persist(cleanTenantId, rec);
+      return { synced: res.ok, status: res.status };
+    } catch (err) {
+      rec.lastSheetsSyncAt = new Date().toISOString();
+      rec.lastSheetsError = err?.message || 'Sheets sync failed';
+      this.persist(cleanTenantId, rec);
+      return { synced: false, status: 0, error: rec.lastSheetsError };
+    }
   }
 
   async dispatchEvent(tenantId, eventType, data = {}, { force = false } = {}) {

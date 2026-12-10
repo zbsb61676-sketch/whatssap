@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { WebhookService } from '../src/services/webhook.service.js';
 import { WorkflowService } from '../src/services/workflow.service.js';
 
 test('WorkflowService saves, executes IF true/false branches, interpolates variables, and blocks SSRF', async () => {
@@ -72,6 +73,55 @@ test('WorkflowService saves, executes IF true/false branches, interpolates varia
 
     const del = svc.deleteWorkflow('tenant-wf', saved.id);
     assert.equal(del.deleted, true);
+
+    // action_sheets + action_order_lookup
+    const syncedRows = [];
+    const orderWf = svc.saveWorkflow('tenant-wf', {
+      name: 'Order & Sheets Flow',
+      enabled: true,
+      nodes: [
+        { id: 't1', type: 'trigger_message', x: 0, y: 0, config: { matchType: 'any' } },
+        { id: 'o1', type: 'action_order_lookup', x: 200, y: 0, config: { orderId: '{{message}}' } },
+        { id: 'sh1', type: 'action_sheets', x: 400, y: 0, config: { sheetTag: 'order_checked' } },
+        { id: 's1', type: 'action_send_message', x: 600, y: 0, config: { text: 'Status: {{orderStatus}}' } },
+      ],
+      edges: [
+        { id: 'e1', source: 't1', sourcePort: 'out', target: 'o1' },
+        { id: 'e2', source: 'o1', sourcePort: 'found', target: 'sh1' },
+        { id: 'e3', source: 'sh1', sourcePort: 'out', target: 's1' },
+      ],
+    });
+    const orderSent = [];
+    await svc.executeWorkflow(
+      'tenant-wf',
+      orderWf,
+      { message: 'Where is #1042?', sender: '919876543210', name: 'Asha' },
+      {
+        lookupOrder: async () => ({ found: true, status: 'Shipped', tracking: 'TRK-1', summary: 'Shipped' }),
+        syncSheets: async (ctx, meta) => syncedRows.push({ phone: ctx.sender, tag: meta.sheetTag, orderStatus: ctx.orderStatus }),
+        sendMessage: async (_ctx, text) => orderSent.push(text),
+      }
+    );
+    assert.deepEqual(syncedRows, [{ phone: '919876543210', tag: 'order_checked', orderStatus: 'Shipped' }]);
+    assert.deepEqual(orderSent, ['Status: Shipped']);
+
+    // WebhookService Google Sheets sync
+    const posted = [];
+    const wh = new WebhookService({
+      sessionsBaseDir: tmpDir,
+      skipSsrfCheck: true,
+      fetchFn: async (url, opts) => {
+        posted.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 200 };
+      },
+    });
+    await wh.updateWebhookConfig('tenant-wf', {
+      sheetsSyncUrl: 'https://script.google.com/macros/s/demo/exec',
+      sheetsSyncEnabled: true,
+    });
+    const syncRes = await wh.syncLeadToSheets('tenant-wf', { event: 'lead_stage', phone: '919876543210', stage: 'interested' });
+    assert.equal(syncRes.synced, true);
+    assert.equal(posted[0].body.stage, 'interested');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
