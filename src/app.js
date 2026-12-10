@@ -23,6 +23,67 @@ function setAuthCookie(req, res, token) {
   });
 }
 
+function parseDeviceLabel(uaRaw = '') {
+  const ua = String(uaRaw || '');
+  if (!ua) return 'Unknown device';
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/OPR\//i.test(ua)) browser = 'Opera';
+  else if (/Chrome\//i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = 'Safari';
+  else if (/curl/i.test(ua)) browser = 'cURL';
+  else if (/node|undici/i.test(ua)) browser = 'Node.js Client';
+
+  let os = 'Unknown OS';
+  if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = 'macOS';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return `${browser} on ${os}`;
+}
+
+async function resolveClientLocation(req, ip, fetchFn = globalThis.fetch) {
+  const cleanIp = String(ip || '').replace(/^::ffff:/, '').trim();
+  if (
+    !cleanIp ||
+    cleanIp === 'unknown' ||
+    cleanIp === '127.0.0.1' ||
+    cleanIp === '::1' ||
+    cleanIp.startsWith('10.') ||
+    cleanIp.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(cleanIp)
+  ) {
+    return 'Localhost / Private Network';
+  }
+
+  const cfCity = req.headers?.['cf-ipcity'];
+  const cfRegion = req.headers?.['cf-region'];
+  const cfCountry = req.headers?.['cf-ipcountry'];
+  if (cfCity && cfCountry) {
+    return [cfCity, cfRegion, cfCountry].filter(Boolean).join(', ');
+  }
+
+  if (typeof fetchFn === 'function') {
+    try {
+      const resp = await fetchFn(`https://ipwho.is/${encodeURIComponent(cleanIp)}`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (resp.ok) {
+        const geo = await resp.json();
+        if (geo?.success !== false && (geo?.city || geo?.country)) {
+          return [geo.city, geo.region, geo.country].filter(Boolean).join(', ');
+        }
+      }
+    } catch {
+      // Fall through to header/fallback
+    }
+  }
+  return cfCountry ? `Country: ${cfCountry}` : 'Unknown location';
+}
+
 function createAuthRateLimiter({ windowMs = 10 * 60 * 1000, maxAttempts = 40 } = {}) {
   const buckets = new Map();
   return (req, res, next) => {
@@ -221,6 +282,47 @@ export const createApp = (options = {}) => {
     }
   });
 
+  const deliverWhatsAppOtp = async (phone, text, preferredUserId = null) => {
+    if (!service?.sessions) return false;
+    const owned = preferredUserId && authService ? authService.listOwnedTenantIds({ id: preferredUserId }) : [];
+    const preferredTid = owned.find((tid) => service.sessions.get(tid)?.status === 'CONNECTED');
+    const anyConnected = Array.from(service.sessions.entries()).find(([, s]) => s?.status === 'CONNECTED')?.[0];
+    const targetTid = preferredTid || anyConnected;
+    if (!targetTid) return false;
+    await service.sendMessage(targetTid, { phone, message: text, skipQuietHours: true });
+    return true;
+  };
+
+  const notifyLoginOnWhatsApp = async (req, user) => {
+    try {
+      const recoveryPhone = authService?.getVerifiedRecoveryPhone?.(user?.id);
+      if (!recoveryPhone) return;
+      const rawIp =
+        req.headers?.['cf-connecting-ip'] ||
+        extractClientIp(req) ||
+        req.ip ||
+        req.socket?.remoteAddress ||
+        'unknown';
+      const ip = String(rawIp).replace(/^::ffff:/, '').trim();
+      const device = parseDeviceLabel(req.headers?.['user-agent']);
+      const location = await resolveClientLocation(req, ip, options.geoFetchFn);
+      const timeStr = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+      const msg = [
+        '🛡️ *New Login Alert — WhatsApp AI Studio*',
+        `• *Account:* @${user.username || 'admin'}`,
+        `• *IP:* ${ip}`,
+        `• *Location:* ${location}`,
+        `• *Device:* ${device}`,
+        `• *Time:* ${timeStr}`,
+        '',
+        "If this wasn't you, change or reset your password immediately.",
+      ].join('\n');
+      await deliverWhatsAppOtp(recoveryPhone, msg, user.id).catch(() => {});
+    } catch {
+      // Never fail login on alert error
+    }
+  };
+
   app.post('/api/auth/login', authRateLimit, (req, res) => {
     if (!authService) {
       return res.json({ status: true, data: { authenticated: true } });
@@ -228,6 +330,7 @@ export const createApp = (options = {}) => {
     try {
       const { user, token } = authService.loginUser(req.body ?? {});
       setAuthCookie(req, res, token);
+      void notifyLoginOnWhatsApp(req, user);
       return res.json({ status: true, data: { authenticated: true, token, user } });
     } catch (error) {
       return res.status(error?.statusCode || 401).json({
@@ -300,17 +403,6 @@ export const createApp = (options = {}) => {
       return next(error);
     }
   });
-
-  const deliverWhatsAppOtp = async (phone, text, preferredUserId = null) => {
-    if (!service?.sessions) return false;
-    const owned = preferredUserId && authService ? authService.listOwnedTenantIds({ id: preferredUserId }) : [];
-    const preferredTid = owned.find((tid) => service.sessions.get(tid)?.status === 'CONNECTED');
-    const anyConnected = Array.from(service.sessions.entries()).find(([, s]) => s?.status === 'CONNECTED')?.[0];
-    const targetTid = preferredTid || anyConnected;
-    if (!targetTid) return false;
-    await service.sendMessage(targetTid, { phone, message: text, skipQuietHours: true });
-    return true;
-  };
 
   app.post('/api/auth/recovery/send-otp', authRateLimit, requireAuth, async (req, res, next) => {
     try {

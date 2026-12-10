@@ -14,6 +14,21 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
     sessionsBaseDir: tmpDir,
     disableReminderScheduler: true,
     disableSequenceScheduler: true,
+    pacerOptions: { minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false },
+  });
+  const loginAlertsSent = [];
+  svc.sessions.set('tenant-sec-alert', {
+    tenantId: 'tenant-sec-alert',
+    status: 'CONNECTED',
+    phoneNumber: '919999900000',
+    sock: {
+      user: { id: '919999900000:1@s.whatsapp.net' },
+      sendMessage: async (jid, payload) => {
+        loginAlertsSent.push({ jid, text: payload?.text || '' });
+        return { key: { id: `sec_${loginAlertsSent.length}` } };
+      },
+      sendPresenceUpdate: async () => {},
+    },
   });
   const auth = new OwnerAuthService({
     sessionsBaseDir: tmpDir,
@@ -109,6 +124,27 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
       body: JSON.stringify({ username: 'nobody_here' }),
     });
     assert.equal(unknownRes.status, 200);
+
+    // 5. Login alert sent to verified recovery WhatsApp with IP, location & device
+    const loginRes = await fetch(`${base}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36',
+        'CF-Connecting-IP': '49.42.173.185',
+        'CF-IPCity': 'Bhubaneswar',
+        'CF-Region': 'Odisha',
+        'CF-IPCountry': 'IN',
+      },
+      body: JSON.stringify({ username: 'secuser', password: 'recoveredPassword4' }),
+    });
+    assert.equal(loginRes.status, 200);
+    await new Promise((r) => setTimeout(r, 80));
+    const alertMsg = loginAlertsSent.find((m) => m.jid === '919876543210@s.whatsapp.net');
+    assert.ok(alertMsg, 'Expected WhatsApp login alert to be delivered');
+    assert.match(alertMsg.text, /49\.42\.173\.185/);
+    assert.match(alertMsg.text, /Bhubaneswar, Odisha, IN/);
+    assert.match(alertMsg.text, /Chrome on Windows/);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

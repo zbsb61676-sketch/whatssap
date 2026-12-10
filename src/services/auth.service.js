@@ -693,6 +693,15 @@ export class OwnerAuthService {
     return { user: publicUser, token: this.issueToken(publicUser) };
   }
 
+  getVerifiedRecoveryPhone(userId) {
+    if (!userId) return null;
+    const userKey = userId === 'owner' ? 'owner' : normalizeUsername(userId);
+    const state = this.ensureStateShape();
+    const rec = state.users?.[userKey];
+    if (!rec || !rec.phoneVerified || !rec.recoveryPhone) return null;
+    return rec.recoveryPhone;
+  }
+
   createPhoneVerificationOtp(user, rawPhone) {
     if (!user?.id) throw new ValidationError('Authentication required.', 401);
     const digits = cleanPhoneNumber(rawPhone);
