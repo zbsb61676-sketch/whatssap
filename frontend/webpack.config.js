@@ -50,6 +50,14 @@ export default (_env, argv) => {
         'import.meta.env.VITE_SOCKET_URL': JSON.stringify(process.env.VITE_SOCKET_URL || ''),
       }),
     ],
+    optimization: isProd
+      ? {
+          splitChunks: {
+            chunks: 'all',
+          },
+          runtimeChunk: 'single',
+        }
+      : undefined,
     devtool: isProd ? false : 'source-map',
   };
 };

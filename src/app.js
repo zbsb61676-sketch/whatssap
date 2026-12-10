@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import https from 'node:https';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import cors from 'cors';
 import express from 'express';
 import { createAdminMiddleware, createAuthMiddleware } from './middleware/auth.middleware.js';
@@ -136,6 +137,93 @@ async function resolveClientLocation(req, ip, fetchFn = globalThis.fetch) {
   };
 }
 
+function createCompressionMiddleware() {
+  const compressibleTypes = /^(text\/|application\/(json|javascript|ecmascript|xml|svg\+xml)|image\/svg\+xml)/i;
+  return (req, res, next) => {
+    if (req.method === 'HEAD') return next();
+    const accept = String(req.headers['accept-encoding'] || '');
+    const encoding = /\bbr\b/i.test(accept) ? 'br' : /\bgzip\b/i.test(accept) ? 'gzip' : null;
+    if (!encoding) return next();
+
+    res.setHeader('Vary', 'Accept-Encoding');
+
+    let stream = null;
+    let decided = false;
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+    const origWriteHead = res.writeHead.bind(res);
+
+    const initCompressor = () => {
+      if (decided) return;
+      decided = true;
+      if (res.statusCode === 204 || res.statusCode === 304 || res.getHeader('Content-Encoding')) {
+        return;
+      }
+      const contentType = String(res.getHeader('Content-Type') || '');
+      if (!compressibleTypes.test(contentType)) {
+        return;
+      }
+      res.removeHeader('Content-Length');
+      res.setHeader('Content-Encoding', encoding);
+      stream =
+        encoding === 'br'
+          ? zlib.createBrotliCompress({
+              params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+            })
+          : zlib.createGzip({ level: 6 });
+
+      stream.on('data', (chunk) => origWrite(chunk));
+      stream.on('end', () => origEnd());
+      stream.on('error', () => {
+        if (!res.writableEnded) origEnd();
+      });
+    };
+
+    res.writeHead = (statusCode, ...rest) => {
+      if (decided) {
+        return origWriteHead(statusCode, ...rest);
+      }
+      res.statusCode = statusCode;
+      if (rest.length > 0 && typeof rest[rest.length - 1] === 'object' && rest[rest.length - 1] !== null) {
+        const hdrs = rest[rest.length - 1];
+        for (const [k, v] of Object.entries(hdrs)) {
+          res.setHeader(k, v);
+        }
+        rest = rest.slice(0, -1);
+      }
+      initCompressor();
+      return origWriteHead(statusCode, ...rest);
+    };
+
+    res.write = (chunk, enc, cb) => {
+      initCompressor();
+      if (stream) return stream.write(chunk, enc, cb);
+      return origWrite(chunk, enc, cb);
+    };
+
+    res.end = (chunk, enc, cb) => {
+      initCompressor();
+      if (stream) {
+        if (typeof chunk === 'function') {
+          cb = chunk;
+          chunk = undefined;
+          enc = undefined;
+        } else if (typeof enc === 'function') {
+          cb = enc;
+          enc = undefined;
+        }
+        if (cb) res.once('finish', cb);
+        if (chunk !== undefined) stream.end(chunk, enc);
+        else stream.end();
+        return res;
+      }
+      return origEnd(chunk, enc, cb);
+    };
+
+    next();
+  };
+}
+
 function createAuthRateLimiter({ windowMs = 10 * 60 * 1000, maxAttempts = 40 } = {}) {
   const buckets = new Map();
   return (req, res, next) => {
@@ -192,6 +280,7 @@ export const createApp = (options = {}) => {
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
+  app.use(createCompressionMiddleware());
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -272,6 +361,10 @@ export const createApp = (options = {}) => {
 
   app.get('/ads.txt', (_req, res) => {
     res.type('text/plain').send('google.com, pub-7010170331010948, DIRECT, f08c47fec0942fa0\n');
+  });
+
+  app.get('/robots.txt', (_req, res) => {
+    res.type('text/plain').send('User-agent: *\nAllow: /\n');
   });
 
   app.get('/api/plans', (_req, res) => {
@@ -1175,8 +1268,24 @@ export const createApp = (options = {}) => {
 
   const frontendDist = path.join(process.cwd(), 'frontend', 'dist');
   if (fs.existsSync(frontendDist)) {
-    app.use(express.static(frontendDist));
+    app.use(
+      '/assets',
+      express.static(path.join(frontendDist, 'assets'), {
+        maxAge: '365d',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(frontendDist, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get(/^\/(?!api|socket\.io).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(frontendDist, 'index.html'));
     });
   }
