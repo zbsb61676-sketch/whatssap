@@ -543,6 +543,37 @@ export const createWhatsAppController = (service = defaultService) => ({
       return next(error);
     }
   },
+
+  listMediaVault: (req, res) => {
+    return res.json({ status: true, data: service.listMediaVault(req.tenantId) });
+  },
+
+  addMediaVaultItem: (req, res, next) => {
+    try {
+      const item = service.addMediaVaultItem(req.tenantId, req.body ?? {});
+      return res.status(201).json({ status: true, data: item });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  deleteMediaVaultItem: (req, res, next) => {
+    try {
+      return res.json({ status: true, data: service.deleteMediaVaultItem(req.tenantId, req.params.id) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  getMediaVaultFile: (req, res) => {
+    const found = service.getMediaVaultFile(req.tenantId, req.params.id);
+    if (!found) {
+      return res.status(404).json({ status: false, error: 'Media Vault item not found' });
+    }
+    res.setHeader('Content-Type', found.item.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `inline; filename="${found.item.fileName || 'file'}"`);
+    return res.send(found.buffer);
+  },
 });
 
 export const whatsappController = createWhatsAppController();

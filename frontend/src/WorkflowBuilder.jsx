@@ -119,6 +119,14 @@ const NODE_CATALOG = [
     defaultConfig: { text: '{{aiReply}}' },
   },
   {
+    type: 'action_send_media',
+    category: 'action',
+    label: 'Send Vault Media',
+    subtitle: 'PDF, image, price list',
+    outputs: [{ id: 'out', label: 'Out' }],
+    defaultConfig: { mediaId: '', caption: '' },
+  },
+  {
     type: 'action_tag_lead',
     category: 'action',
     label: 'Tag CRM Lead',
@@ -345,6 +353,8 @@ function summarizeNode(node) {
     case 'action_send_message':
     case 'action_tts':
       return String(c.text || '{{aiReply}}').slice(0, 32);
+    case 'action_send_media':
+      return c.mediaId ? `Media: ${c.mediaId}` : 'Pick vault file';
     case 'ai_reply':
       return String(c.systemPrompt || 'Nemotron 3 Ultra').slice(0, 32);
     case 'ai_image':
@@ -1048,6 +1058,29 @@ export default function WorkflowBuilder({
                     onChange={(e) => updateSelectedConfig('text', e.target.value)}
                   />
                 </label>
+              )}
+
+              {selectedNode.type === 'action_send_media' && (
+                <>
+                  <label>
+                    <span>Vault Media ID or Keyword</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.mediaId || ''}
+                      onChange={(e) => updateSelectedConfig('mediaId', e.target.value)}
+                      placeholder="mv_... or brochure"
+                    />
+                  </label>
+                  <label>
+                    <span>Caption Override (optional)</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.caption || ''}
+                      onChange={(e) => updateSelectedConfig('caption', e.target.value)}
+                      placeholder="Here is our latest brochure!"
+                    />
+                  </label>
+                </>
               )}
 
               {selectedNode.type === 'condition_menu' && (

@@ -42,6 +42,7 @@ import { OrderLookupService, orderLookupService, extractOrderQueryId } from './o
 import { documentService } from './document.service.js';
 import { imageGenerationService } from './image.service.js';
 import { linkService } from './link.service.js';
+import { MediaVaultService } from './media.vault.service.js';
 import { MessagePacer } from './message.pacer.js';
 import {
   BUSY_PRESETS,
@@ -183,6 +184,11 @@ export class WhatsAppService {
     this.documentService = options.documentService ?? documentService;
     this.imageService = options.imageService ?? imageGenerationService;
     this.linkService = options.linkService ?? linkService;
+    this.mediaVault =
+      options.mediaVault ??
+      new MediaVaultService({
+        sessionsRoot: getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName),
+      });
     this.reminders =
       options.reminders ??
       (options.sessionsBaseDir || options.sessionsDirName
@@ -369,6 +375,7 @@ export class WhatsAppService {
     this.sequences.deleteTenant(cleanTenantId);
     this.bookings.deleteTenant(cleanTenantId);
     this.catalog.deleteTenant(cleanTenantId);
+    this.mediaVault.deleteTenant(cleanTenantId);
     this.pacer.clearTenant(cleanTenantId);
     this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
       tenantId: cleanTenantId,
@@ -601,6 +608,11 @@ export class WhatsAppService {
         if (session?.sock && img?.buffer) {
           await session.sock.sendMessage(safeJid, { image: img.buffer, caption: prompt.slice(0, 120) });
         }
+      },
+      sendMedia: async (_ctx, { mediaId, caption } = {}) => {
+        if (!canonicalRemote || !mediaId) return;
+        const safeJid = assertDirectChatJid(canonicalRemote);
+        await this.sendVaultMedia(cleanTenantId, safeJid, mediaId, caption);
       },
       tagLead: async (_ctx, stage) => {
         if (!canonicalRemote) return;
@@ -2256,6 +2268,65 @@ export class WhatsAppService {
     });
   }
 
+  listMediaVault(tenantId) {
+    return this.mediaVault.listItems(tenantId);
+  }
+
+  addMediaVaultItem(tenantId, payload) {
+    const entry = this.mediaVault.addItem(tenantId, payload);
+    this.onStateMutated?.();
+    return entry;
+  }
+
+  deleteMediaVaultItem(tenantId, itemId) {
+    const res = this.mediaVault.deleteItem(tenantId, itemId);
+    this.onStateMutated?.();
+    return res;
+  }
+
+  getMediaVaultFile(tenantId, itemId) {
+    return this.mediaVault.getItemBuffer(tenantId, itemId);
+  }
+
+  async sendVaultMedia(tenantId, jidOrPhone, itemIdOrQuery, captionOverride = '') {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const session = this.sessions.get(cleanTenantId);
+    if (!session || session.status !== SESSION_STATUS.CONNECTED || !session.sock) {
+      return null;
+    }
+    const safeJid = String(jidOrPhone || '').includes('@')
+      ? assertDirectChatJid(stripDeviceFromJid(jidOrPhone))
+      : assertDirectChatJid(toWhatsAppChatId(jidOrPhone));
+
+    let found = this.mediaVault.getItemBuffer(cleanTenantId, itemIdOrQuery);
+    if (!found) {
+      const matched = this.mediaVault.findMatchingItem(cleanTenantId, itemIdOrQuery);
+      if (matched) found = this.mediaVault.getItemBuffer(cleanTenantId, matched.id);
+    }
+    if (!found) return null;
+
+    const { item, buffer } = found;
+    const caption = String(captionOverride || item.caption || item.title || '').trim();
+    const mime = String(item.mimeType || '').toLowerCase();
+    let payload;
+    if (mime.startsWith('image/')) {
+      payload = { image: buffer, mimetype: item.mimeType, ...(caption ? { caption } : {}) };
+    } else if (mime.startsWith('audio/')) {
+      payload = { audio: buffer, mimetype: item.mimeType, ptt: false };
+    } else {
+      payload = {
+        document: buffer,
+        fileName: item.fileName || `${item.title}.pdf`,
+        mimetype: item.mimeType || 'application/pdf',
+        ...(caption ? { caption } : {}),
+      };
+    }
+
+    const sent = await session.sock.sendMessage(safeJid, payload);
+    this.trackBotSentId(sent?.key?.id);
+    return item;
+  }
+
   formatMenuMessage(question, options = []) {
     const emojis = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
     const lines = options.map((opt, idx) => `${emojis[idx] || `${idx + 1}.`} ${opt}`);
@@ -3368,6 +3439,11 @@ export class WhatsAppService {
         );
       }
 
+      const vaultCtx = this.mediaVault.buildAiPromptContext(cleanTenantId);
+      if (vaultCtx) {
+        contextParts.push(vaultCtx);
+      }
+
       if (contextParts.length > 0) {
         linkContext = {
           ...(linkContext && typeof linkContext === 'object' ? linkContext : {}),
@@ -3383,6 +3459,18 @@ export class WhatsAppService {
         command,
         isSelfChat,
       });
+
+      const mediaTagMatch = String(aiResult.replyText || '').match(/\[\[SEND_MEDIA:([^\]]+)\]\]/i);
+      let vaultMediaTarget = mediaTagMatch ? mediaTagMatch[1].trim() : null;
+      if (mediaTagMatch) {
+        aiResult.replyText = aiResult.replyText.replace(/\[\[SEND_MEDIA:[^\]]+\]\]/gi, '').trim();
+        if (!aiResult.replyText) {
+          aiResult.replyText = 'Here is the file you requested.';
+        }
+      } else if (!isSelfChat) {
+        const kwMatch = this.mediaVault.findMatchingItem(cleanTenantId, previewText);
+        if (kwMatch) vaultMediaTarget = kwMatch.id;
+      }
 
       const bookingCmd = bookingCfg.enabled ? extractBookingTag(aiResult.replyText) : null;
       if (bookingCmd) {
@@ -3536,6 +3624,10 @@ export class WhatsAppService {
         skipQuietHours: isSelfChat || aiPublic.skipQuietHours,
       });
       delivered = true;
+
+      if (vaultMediaTarget) {
+        await this.sendVaultMedia(cleanTenantId, safeJid, vaultMediaTarget).catch(() => null);
+      }
 
       if (aiPublic.busyModeEnabled && !isSelfChat) {
         this.nemotron.recordCatchupItem(cleanTenantId, {

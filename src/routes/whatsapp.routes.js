@@ -88,6 +88,11 @@ export const createWhatsAppRouter = (service) => {
   router.post('/workflows', ctrl.saveWorkflow);
   router.put('/workflows/:id', ctrl.saveWorkflow);
   router.delete('/workflows/:id', ctrl.deleteWorkflow);
+
+  router.get('/media-vault', ctrl.listMediaVault);
+  router.post('/media-vault', ctrl.addMediaVaultItem);
+  router.delete('/media-vault/:id', ctrl.deleteMediaVaultItem);
+  router.get('/media-vault/:id/file', ctrl.getMediaVaultFile);
   router.post('/workflows/:id/test', ctrl.testWorkflow);
 
   return router;

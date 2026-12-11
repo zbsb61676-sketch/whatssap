@@ -111,6 +111,14 @@ export const WORKFLOW_NODE_CATALOG = Object.freeze([
     defaultConfig: { text: '{{aiReply}}' },
   },
   {
+    type: 'action_send_media',
+    category: 'action',
+    label: 'Send Vault Media',
+    description: 'Send a PDF brochure, price list, or image from Media Vault.',
+    outputs: ['out'],
+    defaultConfig: { mediaId: '', caption: '' },
+  },
+  {
     type: 'action_tag_lead',
     category: 'action',
     label: 'Tag CRM Lead',
@@ -491,6 +499,18 @@ export class WorkflowService {
             }
             if (text) handledReply = true;
             outputSummary = text ? `${ctx.dryRun ? '[Dry Run] ' : ''}Voice: ${text.slice(0, 90)}` : 'Skipped empty text';
+            break;
+          }
+          case 'action_send_media': {
+            const mediaId = interpolateTemplate(node.config?.mediaId || '', ctx).trim();
+            const caption = interpolateTemplate(node.config?.caption || '', ctx).trim();
+            if (mediaId && !ctx.dryRun && typeof handlers.sendMedia === 'function') {
+              await handlers.sendMedia(ctx, { mediaId, caption });
+            }
+            if (mediaId) handledReply = true;
+            outputSummary = mediaId
+              ? `${ctx.dryRun ? '[Dry Run] ' : ''}Vault Media: ${mediaId}`
+              : 'Skipped empty mediaId';
             break;
           }
           case 'action_tag_lead': {

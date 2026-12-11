@@ -4,6 +4,7 @@ const AdminPanel = lazy(() => import('./AdminPanel.jsx'));
 const CampaignsPanel = lazy(() => import('./CampaignsPanel.jsx'));
 const DeveloperPanel = lazy(() => import('./DeveloperPanel.jsx'));
 const LegalModal = lazy(() => import('./LegalModal.jsx'));
+const MediaVaultPanel = lazy(() => import('./MediaVaultPanel.jsx'));
 const PlansPanel = lazy(() => import('./PlansPanel.jsx'));
 const WorkflowBuilder = lazy(() => import('./WorkflowBuilder.jsx'));
 import {
@@ -758,6 +759,7 @@ export default function App() {
     { id: 'overview', label: 'Device & Messaging', Icon: DeviceIcon },
     { id: 'ai', label: 'AI & Automation', Icon: BotIcon },
     { id: 'workflows', label: 'Flow Builder', Icon: ZapIcon },
+    { id: 'media-vault', label: 'Media Vault', Icon: PlusIcon },
     { id: 'campaigns', label: 'Campaigns', Icon: MegaphoneIcon },
     { id: 'chats', label: 'Chats & Leads', badge: contacts.length > 0 ? contacts.length : null, Icon: ChatIcon },
     { id: 'developer', label: 'API & Webhooks', Icon: CodeIcon },
@@ -1649,6 +1651,12 @@ export default function App() {
             busyAction={busyAction}
             setFeedback={setFeedback}
           />
+        </Suspense>
+      )}
+
+      {activeTab === 'media-vault' && (
+        <Suspense fallback={<div className="card">Loading Media Vault...</div>}>
+          <MediaVaultPanel tenantId={tenantId} setFeedback={setFeedback} />
         </Suspense>
       )}
 
