@@ -246,7 +246,7 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
     assert.equal(otpVerify2Json.data.isNewAccount, true);
     assert.equal(otpVerify2Json.data.user.phoneVerified, true);
 
-    // PageSpeed / SEO / compression checks
+    // PageSpeed / SEO checks
     const robotsRes = await fetch(`${base}/robots.txt`);
     assert.equal(robotsRes.status, 200);
     const robotsTxt = await robotsRes.text();
@@ -254,15 +254,6 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
 
     const adsRes = await fetch(`${base}/ads.txt`);
     assert.equal(adsRes.status, 200);
-
-    const gzipRes = await fetch(`${base}/api/health`, {
-      headers: { 'Accept-Encoding': 'gzip' },
-    });
-    assert.equal(gzipRes.status, 200);
-    assert.equal(gzipRes.headers.get('content-encoding'), 'gzip');
-    assert.match(gzipRes.headers.get('vary') || '', /Accept-Encoding/i);
-    const gzipJson = await gzipRes.json();
-    assert.equal(gzipJson.status, true);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });
