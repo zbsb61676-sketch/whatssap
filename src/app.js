@@ -275,7 +275,25 @@ export const createApp = (options = {}) => {
   });
 
   app.get('/robots.txt', (_req, res) => {
-    res.type('text/plain').send('User-agent: *\nAllow: /\n');
+    res.type('text/plain').send('User-agent: *\nAllow: /\nSitemap: https://www.whatsaapapiservice.in/sitemap.xml\n');
+  });
+
+  app.get('/sitemap.xml', (_req, res) => {
+    res
+      .type('application/xml; charset=utf-8')
+      .send(
+        [
+          '<?xml version="1.0" encoding="UTF-8"?>',
+          '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+          '  <url>',
+          '    <loc>https://www.whatsaapapiservice.in/</loc>',
+          '    <changefreq>weekly</changefreq>',
+          '    <priority>1.0</priority>',
+          '  </url>',
+          '</urlset>',
+          '',
+        ].join('\n')
+      );
   });
 
   app.get('/llms.txt', (_req, res) => {
