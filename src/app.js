@@ -278,6 +278,54 @@ export const createApp = (options = {}) => {
     res.type('text/plain').send('User-agent: *\nAllow: /\n');
   });
 
+  app.get('/llms.txt', (_req, res) => {
+    res
+      .type('text/markdown; charset=utf-8')
+      .send(
+        [
+          '# WhatsApp AI Studio',
+          '',
+          '> Multi-tenant WhatsApp Business API & AI Automation Gateway with n8n-style visual flows, Quick Menus, Google Sheets sync, and passwordless WhatsApp OTP sign-in.',
+          '',
+          '## Core Resources',
+          '- [WhatsApp AI Studio](https://www.whatsaapapiservice.in/): Main portal, features, and WhatsApp OTP sign-in.',
+          '- [Public Plans API](https://www.whatsaapapiservice.in/api/plans): Weekly and Monthly subscription plans.',
+          '- [Service Health](https://www.whatsaapapiservice.in/api/health): Live service health status.',
+          '',
+        ].join('\n')
+      );
+  });
+
+  app.get('/.well-known/ard.json', (_req, res) => {
+    res.json({
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      specVersion: '0.91',
+      host: 'www.whatsaapapiservice.in',
+      entries: [
+        {
+          identifier: 'urn:air:www.whatsaapapiservice.in:content:llms',
+          displayName: 'WhatsApp AI Studio Documentation',
+          type: 'text/markdown',
+          url: 'https://www.whatsaapapiservice.in/llms.txt',
+          representativeQueries: [
+            'WhatsApp AI Studio features and capabilities',
+            'How to sign in with WhatsApp OTP and automate chats',
+          ],
+        },
+        {
+          identifier: 'urn:air:www.whatsaapapiservice.in:api:plans',
+          displayName: 'WhatsApp AI Studio Plans API',
+          type: 'application/json',
+          url: 'https://www.whatsaapapiservice.in/api/plans',
+          representativeQueries: [
+            'List WhatsApp AI Studio subscription plans',
+            'Check weekly and monthly plan pricing',
+          ],
+        },
+      ],
+    });
+  });
+
   app.get('/api/plans', (_req, res) => {
     res.json({
       status: true,
@@ -1195,7 +1243,7 @@ export const createApp = (options = {}) => {
         },
       })
     );
-    app.get(/^\/(?!api|socket\.io).*/, (_req, res) => {
+    app.get(/^\/(?!api|socket\.io|\.well-known).*/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(frontendDist, 'index.html'));
     });

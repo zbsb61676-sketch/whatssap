@@ -254,6 +254,19 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
 
     const adsRes = await fetch(`${base}/ads.txt`);
     assert.equal(adsRes.status, 200);
+
+    const llmsRes = await fetch(`${base}/llms.txt`);
+    assert.equal(llmsRes.status, 200);
+    const llmsTxt = await llmsRes.text();
+    assert.match(llmsTxt, /^# WhatsApp AI Studio/m);
+    assert.match(llmsTxt, /\[.*\]\(https:\/\//);
+
+    const ardRes = await fetch(`${base}/.well-known/ard.json`);
+    assert.equal(ardRes.status, 200);
+    const ardJson = await ardRes.json();
+    assert.equal(ardJson.specVersion, '0.91');
+    assert.ok(Array.isArray(ardJson.entries) && ardJson.entries.length >= 1);
+    assert.match(ardJson.entries[0].identifier, /^urn:air:/);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });
