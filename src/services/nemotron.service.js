@@ -157,6 +157,9 @@ export const parseSlashCommand = (rawText) => {
   if (rawCmd === 'meme') {
     return { name: 'meme', arg };
   }
+  if (rawCmd === 'pay' || rawCmd === 'upi') {
+    return { name: 'pay', arg };
+  }
   if (rawCmd === 'chats' || rawCmd === 'contacts' || rawCmd === 'list') {
     return { name: 'chats', arg };
   }

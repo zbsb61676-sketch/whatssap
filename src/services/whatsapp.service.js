@@ -1390,6 +1390,13 @@ export class WhatsAppService {
       return `🤖 AI Auto-Reply is currently *${cfg.enabled ? 'ON' : 'OFF'}* (${cfg.model}). Use \`/ai on\` or \`/ai off\`.`;
     }
 
+    if (slashCmd.name === 'pay') {
+      const parts = String(slashCmd.arg || '').trim().split(/\s+/).filter(Boolean);
+      const amount = parts[0] && /^\d+(?:\.\d+)?$/.test(parts[0]) ? parts.shift() : '499';
+      const note = parts.join(' ') || 'Order Payment';
+      return this.buildUpiPaymentMessage(cleanTenantId, { amount, note });
+    }
+
     if (slashCmd.name === 'flows_ctrl') {
       const flows = this.workflows.listWorkflows(cleanTenantId);
       const parts = String(slashCmd.arg || '').trim().split(/\s+/).filter(Boolean);
@@ -2714,6 +2721,7 @@ export class WhatsAppService {
       'tag_chat',
       'ai_toggle',
       'flows_ctrl',
+      'pay',
     ]);
     const isDirectCommand =
       slashCmd &&
@@ -3531,7 +3539,7 @@ export class WhatsAppService {
           '[LANGUAGE_POLICY: Automatically detect the language of the customer message (e.g., English, Hindi, Odia, Bengali, Tamil, Arabic, Spanish) and reply naturally in that same language.]'
         );
       }
-      if (!isSelfChat && fullAiConfig.upiId) {
+      if (fullAiConfig.upiId) {
         contextParts.push(
           `[UPI_PAYMENT: If the customer asks to pay or checkout, you can include [[PAYMENT_LINK:<amount>|<short note>]] once to send a UPI payment link for ${fullAiConfig.upiId}.]`
         );

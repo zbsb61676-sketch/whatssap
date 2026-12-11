@@ -134,6 +134,14 @@ test('Website widget, UPI payment links, Flow presets, multi-language config, an
     assert.equal(unblockRes.status, 200);
     const unblockJson = await unblockRes.json();
     assert.equal(unblockJson.data.spamBlockedSenders.length, 0);
+
+    // 4. Self-chat /pay slash command
+    const selfPayReply = await service.executeSelfChatControlCommand(tenantId, {
+      name: 'pay',
+      arg: '299 Order #55',
+    });
+    assert.match(selfPayReply, /upi:\/\/pay\?pa=studio%40okicici/);
+    assert.match(selfPayReply, /am=299/);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });
