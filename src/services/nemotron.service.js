@@ -488,6 +488,12 @@ export class NemotronService {
       imageGenEndpoint: config.imageGenEndpoint || '',
       linkReaderEnabled: config.linkReaderEnabled !== false,
       autoLanguageVoice: config.autoLanguageVoice !== false,
+      autoLanguageMatch: config.autoLanguageMatch !== false,
+      upiId: String(config.upiId || '').trim(),
+      merchantName: String(config.merchantName || '').trim(),
+      spamShieldEnabled: config.spamShieldEnabled !== false,
+      spamBlockLinks: config.spamBlockLinks !== false,
+      spamBlockedSenders: Array.isArray(config.spamBlockedSenders) ? config.spamBlockedSenders : [],
       vipVoiceName: config.vipVoiceName ? resolveVoiceName(config.vipVoiceName) : '',
       busyModeEnabled: Boolean(config.busyModeEnabled),
       busyProfile: BUSY_PRESETS[config.busyProfile] ? config.busyProfile : 'none',
@@ -798,6 +804,29 @@ export class NemotronService {
         updates.autoLanguageVoice !== undefined
           ? Boolean(updates.autoLanguageVoice)
           : current.autoLanguageVoice !== false,
+      autoLanguageMatch:
+        updates.autoLanguageMatch !== undefined
+          ? Boolean(updates.autoLanguageMatch)
+          : current.autoLanguageMatch !== false,
+      upiId:
+        updates.upiId !== undefined ? String(updates.upiId || '').trim().slice(0, 100) : String(current.upiId || ''),
+      merchantName:
+        updates.merchantName !== undefined
+          ? String(updates.merchantName || '').trim().slice(0, 80)
+          : String(current.merchantName || ''),
+      spamShieldEnabled:
+        updates.spamShieldEnabled !== undefined
+          ? Boolean(updates.spamShieldEnabled)
+          : current.spamShieldEnabled !== false,
+      spamBlockLinks:
+        updates.spamBlockLinks !== undefined
+          ? Boolean(updates.spamBlockLinks)
+          : current.spamBlockLinks !== false,
+      spamBlockedSenders: Array.isArray(updates.spamBlockedSenders)
+        ? updates.spamBlockedSenders.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 200)
+        : Array.isArray(current.spamBlockedSenders)
+          ? current.spamBlockedSenders
+          : [],
       vipVoiceName,
       busyModeEnabled,
       busyProfile: busyModeEnabled ? busyProfile : 'none',

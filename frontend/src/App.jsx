@@ -192,6 +192,12 @@ export default function App() {
   const [aiImageGenEndpoint, setAiImageGenEndpoint] = useState('');
   const [aiLinkReaderEnabled, setAiLinkReaderEnabled] = useState(true);
   const [aiAutoLanguageVoice, setAiAutoLanguageVoice] = useState(true);
+  const [aiAutoLanguageMatch, setAiAutoLanguageMatch] = useState(true);
+  const [aiUpiId, setAiUpiId] = useState('');
+  const [aiMerchantName, setAiMerchantName] = useState('');
+  const [aiSpamShieldEnabled, setAiSpamShieldEnabled] = useState(true);
+  const [aiSpamBlockLinks, setAiSpamBlockLinks] = useState(true);
+  const [aiSpamBlockedSenders, setAiSpamBlockedSenders] = useState([]);
   const [aiVipVoiceName, setAiVipVoiceName] = useState('');
   const [aiFloodShieldEnabled, setAiFloodShieldEnabled] = useState(true);
   const [aiFloodMaxMessages, setAiFloodMaxMessages] = useState(8);
@@ -381,6 +387,12 @@ export default function App() {
     setAiImageGenEndpoint(session.ai.imageGenEndpoint || '');
     setAiLinkReaderEnabled(session.ai.linkReaderEnabled !== false);
     setAiAutoLanguageVoice(session.ai.autoLanguageVoice !== false);
+    setAiAutoLanguageMatch(session.ai.autoLanguageMatch !== false);
+    setAiUpiId(session.ai.upiId || '');
+    setAiMerchantName(session.ai.merchantName || '');
+    setAiSpamShieldEnabled(session.ai.spamShieldEnabled !== false);
+    setAiSpamBlockLinks(session.ai.spamBlockLinks !== false);
+    setAiSpamBlockedSenders(Array.isArray(session.ai.spamBlockedSenders) ? session.ai.spamBlockedSenders : []);
     setAiVipVoiceName(session.ai.vipVoiceName || '');
     setAiFloodShieldEnabled(session.ai.floodShieldEnabled !== false);
     setAiFloodMaxMessages(session.ai.floodMaxMessages ?? 8);
@@ -592,6 +604,11 @@ export default function App() {
     imageGenEndpoint: aiImageGenEndpoint,
     linkReaderEnabled: aiLinkReaderEnabled,
     autoLanguageVoice: aiAutoLanguageVoice,
+    autoLanguageMatch: aiAutoLanguageMatch,
+    upiId: aiUpiId,
+    merchantName: aiMerchantName,
+    spamShieldEnabled: aiSpamShieldEnabled,
+    spamBlockLinks: aiSpamBlockLinks,
     vipVoiceName: aiVipVoiceName,
     floodShieldEnabled: aiFloodShieldEnabled,
     floodMaxMessages: Number(aiFloodMaxMessages),
@@ -1949,7 +1966,75 @@ export default function App() {
               />
               <span>Anti-Spam Flood Shield (auto-cooldown rapid spam bursts)</span>
             </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiAutoLanguageMatch}
+                onChange={(e) => setAiAutoLanguageMatch(e.target.checked)}
+              />
+              <span>Multi-Language Auto-Match (reply in customer&apos;s native language)</span>
+            </label>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={aiSpamShieldEnabled}
+                onChange={(e) => setAiSpamShieldEnabled(e.target.checked)}
+              />
+              <span>Smart Abusive &amp; Phishing Link Shield (auto-block + Self-Chat alert)</span>
+            </label>
           </div>
+
+          <div className="two-col" style={{ marginBottom: 12 }}>
+            <div>
+              <label className="label">UPI Payment ID (for AI &amp; Flow UPI links)</label>
+              <input
+                type="text"
+                value={aiUpiId}
+                onChange={(e) => setAiUpiId(e.target.value)}
+                placeholder="e.g. yourbusiness@okicici"
+              />
+            </div>
+            <div>
+              <label className="label">Merchant Display Name</label>
+              <input
+                type="text"
+                value={aiMerchantName}
+                onChange={(e) => setAiMerchantName(e.target.value)}
+                placeholder="e.g. WhatsApp AI Studio"
+              />
+            </div>
+          </div>
+
+          {aiSpamBlockedSenders.length > 0 && (
+            <div className="subpanel" style={{ marginBottom: 12 }}>
+              <span className="label">Spam-Blocked Senders ({aiSpamBlockedSenders.length})</span>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                {aiSpamBlockedSenders.map((sender) => (
+                  <button
+                    key={sender}
+                    type="button"
+                    className="chip"
+                    onClick={() =>
+                      runAction(`unblock-${sender}`, async () => {
+                        await fetch(`${import.meta.env.VITE_API_URL || ''}/api/whatsapp/spam-shield/unblock`, {
+                          method: 'POST',
+                          credentials: 'include',
+                          headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+                          body: JSON.stringify({ sender }),
+                        });
+                        setAiSpamBlockedSenders((prev) => prev.filter((x) => x !== sender));
+                        setFeedback({ type: 'success', text: `Unblocked ${sender}` });
+                      })
+                    }
+                  >
+                    {sender} ✕
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="ai-grid">
             <div>

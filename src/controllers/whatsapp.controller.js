@@ -516,6 +516,19 @@ export const createWhatsAppController = (service = defaultService) => ({
     return res.json({ status: true, data: service.getWorkflowCatalog() });
   },
 
+  listWorkflowPresets: (_req, res) => {
+    return res.json({ status: true, data: service.listWorkflowPresets() });
+  },
+
+  unblockSpamSender: (req, res, next) => {
+    try {
+      const { sender } = req.body ?? {};
+      return res.json({ status: true, data: service.unblockSpamSender(req.tenantId, sender) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   listWorkflows: (req, res) => {
     return res.json({ status: true, data: service.listWorkflows(req.tenantId) });
   },

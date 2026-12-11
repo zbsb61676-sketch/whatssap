@@ -119,6 +119,14 @@ export const WORKFLOW_NODE_CATALOG = Object.freeze([
     defaultConfig: { mediaId: '', caption: '' },
   },
   {
+    type: 'action_payment_link',
+    category: 'action',
+    label: 'Send UPI Payment',
+    description: 'Generate and send a UPI payment link & amount.',
+    outputs: ['out'],
+    defaultConfig: { amount: '499', note: 'Order Payment', upiId: '', merchantName: '' },
+  },
+  {
     type: 'action_tag_lead',
     category: 'action',
     label: 'Tag CRM Lead',
@@ -168,6 +176,75 @@ function interpolateTemplate(template, ctx) {
     return val === undefined || val === null ? '' : String(val);
   });
 }
+
+export const WORKFLOW_PRESETS = Object.freeze([
+  {
+    id: 'preset_ecommerce',
+    name: 'E-Commerce Order & Payment Bot',
+    description: 'Greets shoppers, looks up live orders from Google Sheets, and sends a UPI payment link.',
+    nodes: [
+      { id: 't1', type: 'trigger_message', position: { x: 40, y: 120 }, config: { matchType: 'any', keyword: '' } },
+      { id: 'c1', type: 'condition_if', position: { x: 280, y: 120 }, config: { operator: 'contains', value: 'order' } },
+      { id: 'o1', type: 'action_order_lookup', position: { x: 540, y: 40 }, config: { orderId: '{{message}}', url: '' } },
+      { id: 'm1', type: 'action_send_message', position: { x: 800, y: 40 }, config: { text: '📦 {{orderSummary}}' } },
+      { id: 'a1', type: 'ai_reply', position: { x: 540, y: 210 }, config: { systemPrompt: 'Help the shopper pick a product and offer payment.' } },
+      { id: 'm2', type: 'action_send_message', position: { x: 800, y: 210 }, config: { text: '{{aiReply}}' } },
+    ],
+    edges: [
+      { id: 'e1', source: 't1', sourceHandle: 'out', target: 'c1' },
+      { id: 'e2', source: 'c1', sourceHandle: 'true', target: 'o1' },
+      { id: 'e3', source: 'o1', sourceHandle: 'found', target: 'm1' },
+      { id: 'e4', source: 'c1', sourceHandle: 'false', target: 'a1' },
+      { id: 'e5', source: 'a1', sourceHandle: 'out', target: 'm2' },
+    ],
+  },
+  {
+    id: 'preset_clinic',
+    name: 'Clinic & Salon Booking Bot',
+    description: 'Sends a Quick Menu for appointments, pricing, or support and tags qualified leads.',
+    nodes: [
+      { id: 't1', type: 'trigger_new_lead', position: { x: 40, y: 120 }, config: {} },
+      { id: 'p1', type: 'action_poll', position: { x: 300, y: 120 }, config: { mode: 'menu', question: 'Welcome! How can we help?', options: 'Book Appointment, View Prices, Talk to Staff', selectableCount: 1 } },
+      { id: 'tag1', type: 'action_tag_lead', position: { x: 560, y: 120 }, config: { stage: 'interested' } },
+    ],
+    edges: [
+      { id: 'e1', source: 't1', sourceHandle: 'out', target: 'p1' },
+      { id: 'e2', source: 'p1', sourceHandle: 'out', target: 'tag1' },
+    ],
+  },
+  {
+    id: 'preset_realestate',
+    name: 'Real Estate Lead Qualifier',
+    description: 'Qualifies buyer budget & location via AI, tags hot leads, and syncs to Google Sheets.',
+    nodes: [
+      { id: 't1', type: 'trigger_message', position: { x: 40, y: 120 }, config: { matchType: 'any', keyword: '' } },
+      { id: 'a1', type: 'ai_reply', position: { x: 290, y: 120 }, config: { systemPrompt: 'Qualify buyer budget, preferred locality, and timeline concisely.' } },
+      { id: 'm1', type: 'action_send_message', position: { x: 540, y: 120 }, config: { text: '{{aiReply}}' } },
+      { id: 's1', type: 'action_sheets', position: { x: 790, y: 120 }, config: { url: '', sheetTag: 'real_estate_lead' } },
+    ],
+    edges: [
+      { id: 'e1', source: 't1', sourceHandle: 'out', target: 'a1' },
+      { id: 'e2', source: 'a1', sourceHandle: 'out', target: 'm1' },
+      { id: 'e3', source: 'm1', sourceHandle: 'out', target: 's1' },
+    ],
+  },
+  {
+    id: 'preset_coaching',
+    name: 'Coaching / Course Inquiry Bot',
+    description: 'Answers course questions, sends a brochure from Media Vault, and collects UPI fees.',
+    nodes: [
+      { id: 't1', type: 'trigger_message', position: { x: 40, y: 120 }, config: { matchType: 'contains', keyword: 'course' } },
+      { id: 'a1', type: 'ai_reply', position: { x: 290, y: 120 }, config: { systemPrompt: 'Explain our course curriculum and batch timings warmly.' } },
+      { id: 'm1', type: 'action_send_message', position: { x: 540, y: 120 }, config: { text: '{{aiReply}}' } },
+      { id: 'pay1', type: 'action_payment_link', position: { x: 790, y: 120 }, config: { amount: '999', note: 'Course Seat Booking', upiId: '', merchantName: '' } },
+    ],
+    edges: [
+      { id: 'e1', source: 't1', sourceHandle: 'out', target: 'a1' },
+      { id: 'e2', source: 'a1', sourceHandle: 'out', target: 'm1' },
+      { id: 'e3', source: 'm1', sourceHandle: 'out', target: 'pay1' },
+    ],
+  },
+]);
 
 function isSafeExternalUrl(rawUrl) {
   try {
@@ -246,6 +323,10 @@ export class WorkflowService {
     const filePath = this.getFilePath(tenantId);
     fs.writeFileSync(filePath, JSON.stringify(workflows, null, 2), 'utf8');
     this.onStateMutated?.();
+  }
+
+  listPresets() {
+    return WORKFLOW_PRESETS;
   }
 
   listWorkflows(tenantId) {
@@ -511,6 +592,18 @@ export class WorkflowService {
             outputSummary = mediaId
               ? `${ctx.dryRun ? '[Dry Run] ' : ''}Vault Media: ${mediaId}`
               : 'Skipped empty mediaId';
+            break;
+          }
+          case 'action_payment_link': {
+            const amount = interpolateTemplate(node.config?.amount || '499', ctx).trim();
+            const note = interpolateTemplate(node.config?.note || 'Payment', ctx).trim();
+            const upiId = interpolateTemplate(node.config?.upiId || '', ctx).trim();
+            const merchantName = interpolateTemplate(node.config?.merchantName || '', ctx).trim();
+            if (!ctx.dryRun && typeof handlers.sendPaymentLink === 'function') {
+              await handlers.sendPaymentLink(ctx, { amount, note, upiId, merchantName });
+            }
+            handledReply = true;
+            outputSummary = `${ctx.dryRun ? '[Dry Run] ' : ''}UPI ₹${amount} (${note})`;
             break;
           }
           case 'action_tag_lead': {

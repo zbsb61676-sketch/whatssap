@@ -127,6 +127,14 @@ const NODE_CATALOG = [
     defaultConfig: { mediaId: '', caption: '' },
   },
   {
+    type: 'action_payment_link',
+    category: 'action',
+    label: 'Send UPI Payment',
+    subtitle: 'UPI pay link & amount',
+    outputs: [{ id: 'out', label: 'Out' }],
+    defaultConfig: { amount: '499', note: 'Order Payment', upiId: '', merchantName: '' },
+  },
+  {
     type: 'action_tag_lead',
     category: 'action',
     label: 'Tag CRM Lead',
@@ -355,6 +363,8 @@ function summarizeNode(node) {
       return String(c.text || '{{aiReply}}').slice(0, 32);
     case 'action_send_media':
       return c.mediaId ? `Media: ${c.mediaId}` : 'Pick vault file';
+    case 'action_payment_link':
+      return `UPI ₹${c.amount || '499'}`;
     case 'ai_reply':
       return String(c.systemPrompt || 'Nemotron 3 Ultra').slice(0, 32);
     case 'ai_image':
@@ -383,6 +393,19 @@ export default function WorkflowBuilder({
   const [testInput, setTestInput] = useState('Hi, what is the price?');
   const [traceMap, setTraceMap] = useState({});
   const [lastTrace, setLastTrace] = useState([]);
+  const [presets, setPresets] = useState([]);
+
+  useEffect(() => {
+    fetch(`${import.meta.env.VITE_API_URL || ''}/api/whatsapp/workflows/presets`, {
+      credentials: 'include',
+      headers: tenantId ? { 'x-tenant-id': tenantId } : undefined,
+    })
+      .then((r) => r.json())
+      .then((j) => {
+        if (j?.status && Array.isArray(j.data)) setPresets(j.data);
+      })
+      .catch(() => {});
+  }, [tenantId]);
 
   const canvasRef = useRef(null);
   const dragRef = useRef(null);
@@ -699,6 +722,35 @@ export default function WorkflowBuilder({
           >
             Menu Template
           </button>
+          {presets.length > 0 && (
+            <select
+              aria-label="Import Flow Preset"
+              value=""
+              onChange={(e) => {
+                const chosen = presets.find((p) => p.id === e.target.value);
+                if (!chosen) return;
+                setDraft({
+                  id: null,
+                  name: chosen.name,
+                  enabled: true,
+                  nodes: chosen.nodes.map((n) => ({ ...n, config: { ...(n.config || {}) } })),
+                  edges: chosen.edges.map((ed) => ({ ...ed })),
+                });
+                setSelectedNodeId(chosen.nodes[0]?.id || null);
+                setTraceMap({});
+                setLastTrace([]);
+                setFeedback?.({ type: 'success', text: `Loaded preset "${chosen.name}". Click Save Flow to activate.` });
+              }}
+              style={{ maxWidth: 190 }}
+            >
+              <option value="">+ Flow Presets...</option>
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
             className="btn btn-primary btn-sm"
@@ -1078,6 +1130,38 @@ export default function WorkflowBuilder({
                       value={selectedNode.config?.caption || ''}
                       onChange={(e) => updateSelectedConfig('caption', e.target.value)}
                       placeholder="Here is our latest brochure!"
+                    />
+                  </label>
+                </>
+              )}
+
+              {selectedNode.type === 'action_payment_link' && (
+                <>
+                  <label>
+                    <span>Amount (INR)</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.amount || ''}
+                      onChange={(e) => updateSelectedConfig('amount', e.target.value)}
+                      placeholder="499"
+                    />
+                  </label>
+                  <label>
+                    <span>Payment Note</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.note || ''}
+                      onChange={(e) => updateSelectedConfig('note', e.target.value)}
+                      placeholder="Order Payment"
+                    />
+                  </label>
+                  <label>
+                    <span>UPI ID Override (optional)</span>
+                    <input
+                      type="text"
+                      value={selectedNode.config?.upiId || ''}
+                      onChange={(e) => updateSelectedConfig('upiId', e.target.value)}
+                      placeholder="merchant@upi (uses AI settings if blank)"
                     />
                   </label>
                 </>

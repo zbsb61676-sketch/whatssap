@@ -64,7 +64,12 @@ import { sessionSyncStore } from './session.sync.js';
 import { TemplateService, templateService } from './template.service.js';
 import { ttsService } from './tts.service.js';
 import { WebhookService, webhookService } from './webhook.service.js';
-import { WORKFLOW_NODE_CATALOG, WorkflowService, workflowService } from './workflow.service.js';
+import {
+  WORKFLOW_NODE_CATALOG,
+  WORKFLOW_PRESETS,
+  WorkflowService,
+  workflowService,
+} from './workflow.service.js';
 
 export const SESSION_STATUS = Object.freeze({
   DISCONNECTED: 'DISCONNECTED',
@@ -537,6 +542,36 @@ export class WhatsAppService {
     return WORKFLOW_NODE_CATALOG;
   }
 
+  listWorkflowPresets() {
+    return WORKFLOW_PRESETS;
+  }
+
+  unblockSpamSender(tenantId, sender) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const target = String(sender || '').trim();
+    if (!target) throw new ValidationError('Sender phone or JID is required');
+    const cfg = this.nemotron.getConfig(cleanTenantId);
+    const current = Array.isArray(cfg.spamBlockedSenders) ? cfg.spamBlockedSenders : [];
+    const next = current.filter((s) => s !== target && !s.includes(target));
+    this.nemotron.updateConfig(cleanTenantId, { spamBlockedSenders: next });
+    this.floodTracker.delete(`${cleanTenantId}:${target}`);
+    this.onStateMutated?.();
+    return { unblocked: true, spamBlockedSenders: next };
+  }
+
+  buildUpiPaymentMessage(tenantId, { amount = '499', note = 'Payment', upiId = '', merchantName = '' } = {}) {
+    const cfg = this.nemotron.getConfig(tenantId);
+    const pa = String(upiId || cfg.upiId || '').trim();
+    const pn = String(merchantName || cfg.merchantName || 'WhatsApp AI Studio').trim();
+    const am = String(amount || '0').replace(/[^\d.]/g, '') || '499';
+    const tn = String(note || 'Order Payment').trim().slice(0, 80);
+    if (!pa) {
+      return `💳 *Payment Request*\nAmount: ₹${am}\nNote: ${tn}\n_(Set your UPI ID in AI & Automation settings to include a direct UPI pay link.)_`;
+    }
+    const upiUrl = `upi://pay?pa=${encodeURIComponent(pa)}&pn=${encodeURIComponent(pn)}&am=${encodeURIComponent(am)}&cu=INR&tn=${encodeURIComponent(tn)}`;
+    return `💳 *UPI Payment Request*\nPayee: ${pn}\nAmount: ₹${am}\nNote: ${tn}\n\nTap to pay via any UPI app:\n${upiUrl}`;
+  }
+
   listWorkflows(tenantId) {
     return this.workflows.listWorkflows(sanitizeTenantId(tenantId));
   }
@@ -613,6 +648,12 @@ export class WhatsAppService {
         if (!canonicalRemote || !mediaId) return;
         const safeJid = assertDirectChatJid(canonicalRemote);
         await this.sendVaultMedia(cleanTenantId, safeJid, mediaId, caption);
+      },
+      sendPaymentLink: async (_ctx, { amount, note, upiId, merchantName } = {}) => {
+        if (!canonicalRemote) return;
+        const safeJid = assertDirectChatJid(canonicalRemote);
+        const payText = this.buildUpiPaymentMessage(cleanTenantId, { amount, note, upiId, merchantName });
+        await this.dispatchWhatsAppReply(cleanTenantId, { safeJid, targetKey, replyText: payText });
       },
       tagLead: async (_ctx, stage) => {
         if (!canonicalRemote) return;
@@ -2615,6 +2656,48 @@ export class WhatsAppService {
     }
 
     const aiPublic = this.nemotron.getPublicConfig(cleanTenantId);
+    const canonicalFlood = stripDeviceFromJid(remoteJid);
+    if (!isSelfChat && aiPublic.spamShieldEnabled !== false) {
+      const blockedList = Array.isArray(aiPublic.spamBlockedSenders) ? aiPublic.spamBlockedSenders : [];
+      const senderPhone = extractPhoneFromJid(canonicalFlood);
+      if (blockedList.includes(canonicalFlood) || (senderPhone && blockedList.includes(senderPhone))) {
+        this.emitToTenant(cleanTenantId, 'whatsapp:autoreply_skipped', {
+          tenantId: cleanTenantId,
+          remoteJid,
+          reason: 'spam_shield_blocked',
+          timestamp: this.formatTimestamp(),
+        });
+        return { skipped: true, reason: 'spam_shield_blocked', remoteJid };
+      }
+
+      const lowerMsg = String(incomingText || '').toLowerCase();
+      const hasSuspiciousLink =
+        aiPublic.spamBlockLinks !== false &&
+        /(bit\.ly|tinyurl\.com|t\.me\/|wa\.me\/|rb\.gy|cutt\.ly|free\s*crypto|claim\s*prize|lottery\s*winner)/i.test(lowerMsg);
+      const hasAbuse = /\b(fuck\s*you|motherfucker|bitch|scammer|chutiya|madarchod|bhosdike)\b/i.test(lowerMsg);
+      if (hasSuspiciousLink || hasAbuse) {
+        const nextBlocked = Array.from(new Set([...blockedList, senderPhone || canonicalFlood])).slice(0, 200);
+        this.nemotron.updateConfig(cleanTenantId, { spamBlockedSenders: nextBlocked });
+        this.emitToTenant(cleanTenantId, 'whatsapp:spam_blocked', {
+          tenantId: cleanTenantId,
+          sender: senderPhone || canonicalFlood,
+          reason: hasSuspiciousLink ? 'suspicious_link' : 'abusive_language',
+          timestamp: this.formatTimestamp(),
+        });
+        const session = this.sessions.get(cleanTenantId);
+        const ownerNum = session?.phoneNumber;
+        if (session?.sock && ownerNum) {
+          const ownerJid = toWhatsAppChatId(ownerNum);
+          session.sock
+            .sendMessage(ownerJid, {
+              text: `🛡️ *Spam Shield Auto-Blocked*\nSender: ${senderPhone || canonicalFlood}\nReason: ${hasSuspiciousLink ? 'Suspicious link / spam' : 'Abusive language'}\nSnippet: "${String(incomingText || '').slice(0, 100)}"`,
+            })
+            .catch(() => null);
+        }
+        return { skipped: true, reason: 'spam_shield_blocked', remoteJid };
+      }
+    }
+
     const slashCmd = aiPublic.slashCommandsEnabled ? parseSlashCommand(incomingText) : null;
     const ownerOnlyCommands = new Set([
       'busy',
@@ -2673,7 +2756,6 @@ export class WhatsAppService {
 
     // Anti-spam Flood Shield check for non-self-chat DMs (with expired-entry pruning for multi-user scaling)
     if (!isSelfChat && aiPublic.floodShieldEnabled) {
-      const canonicalFlood = stripDeviceFromJid(remoteJid);
       const floodKey = `${cleanTenantId}:${canonicalFlood}`;
       const nowMs = Date.now();
       const windowMs = Math.max(5000, Number(aiPublic.floodWindowSeconds ?? 30) * 1000);
@@ -3444,6 +3526,17 @@ export class WhatsAppService {
         contextParts.push(vaultCtx);
       }
 
+      if (!isSelfChat && fullAiConfig.autoLanguageMatch !== false) {
+        contextParts.push(
+          '[LANGUAGE_POLICY: Automatically detect the language of the customer message (e.g., English, Hindi, Odia, Bengali, Tamil, Arabic, Spanish) and reply naturally in that same language.]'
+        );
+      }
+      if (!isSelfChat && fullAiConfig.upiId) {
+        contextParts.push(
+          `[UPI_PAYMENT: If the customer asks to pay or checkout, you can include [[PAYMENT_LINK:<amount>|<short note>]] once to send a UPI payment link for ${fullAiConfig.upiId}.]`
+        );
+      }
+
       if (contextParts.length > 0) {
         linkContext = {
           ...(linkContext && typeof linkContext === 'object' ? linkContext : {}),
@@ -3470,6 +3563,17 @@ export class WhatsAppService {
       } else if (!isSelfChat) {
         const kwMatch = this.mediaVault.findMatchingItem(cleanTenantId, previewText);
         if (kwMatch) vaultMediaTarget = kwMatch.id;
+      }
+
+      const payTagMatch = String(aiResult.replyText || '').match(/\[\[PAYMENT_LINK:([^|\]]+)(?:\|([^\]]*))?\]\]/i);
+      if (payTagMatch) {
+        const payBlock = this.buildUpiPaymentMessage(cleanTenantId, {
+          amount: payTagMatch[1].trim(),
+          note: (payTagMatch[2] || 'Order Payment').trim(),
+        });
+        aiResult.replyText = aiResult.replyText
+          .replace(/\[\[PAYMENT_LINK:[^\]]+\]\]/gi, `\n\n${payBlock}`)
+          .trim();
       }
 
       const bookingCmd = bookingCfg.enabled ? extractBookingTag(aiResult.replyText) : null;

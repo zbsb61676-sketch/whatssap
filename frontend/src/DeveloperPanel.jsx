@@ -396,6 +396,31 @@ export default function DeveloperPanel({
           </div>
         </div>
       )}
+
+      <div className="subpanel" style={{ marginTop: 16 }}>
+        <h3>1-Line Website Chat Widget Embed</h3>
+        <p className="muted">
+          Paste this single line before <code>&lt;/body&gt;</code> on any website to add a floating AI + WhatsApp chat bubble:
+        </p>
+        <div className="inline-form" style={{ marginTop: 8 }}>
+          <input
+            type="text"
+            readOnly
+            value={`<script src="${typeof window !== 'undefined' ? window.location.origin : 'https://www.whatsaapapiservice.in'}/widget.js" data-tenant="${tenantId}" data-title="Chat with AI" async></script>`}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              const snippet = `<script src="${typeof window !== 'undefined' ? window.location.origin : 'https://www.whatsaapapiservice.in'}/widget.js" data-tenant="${tenantId}" data-title="Chat with AI" async></script>`;
+              navigator.clipboard?.writeText(snippet);
+              setFeedback?.({ type: 'success', text: 'Copied 1-line website widget script!' });
+            }}
+          >
+            Copy Script
+          </button>
+        </div>
+      </div>
     </section>
   );
 }

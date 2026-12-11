@@ -356,6 +356,96 @@ export const createApp = (options = {}) => {
     });
   });
 
+  app.get('/widget.js', (req, res) => {
+    const baseOrigin = `${req.protocol}://${req.get('host')}`;
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.type('application/javascript; charset=utf-8').send(`(function(){
+  if (window.__waAiWidgetLoaded) return;
+  window.__waAiWidgetLoaded = true;
+  var s = document.currentScript;
+  var tenant = (s && s.getAttribute('data-tenant')) || 'default';
+  var phone = ((s && s.getAttribute('data-phone')) || '').replace(/\\D/g, '');
+  var title = (s && s.getAttribute('data-title')) || 'Chat with AI';
+  var color = (s && s.getAttribute('data-color')) || '#0f766e';
+  var origin = (s && s.src ? new URL(s.src).origin : '${baseOrigin}');
+  var visitorId = 'web_' + Math.random().toString(36).slice(2, 10);
+
+  var btn = document.createElement('button');
+  btn.textContent = '💬 ' + title;
+  btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:99999;background:' + color + ';color:#fff;border:none;border-radius:999px;padding:12px 18px;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.22)';
+
+  var box = document.createElement('div');
+  box.style.cssText = 'display:none;position:fixed;right:20px;bottom:76px;width:330px;max-width:calc(100vw - 32px);background:#fff;color:#0f172a;border:1px solid #e2e8f0;border-radius:14px;box-shadow:0 16px 40px rgba(0,0,0,.2);z-index:99999;font:14px/1.45 system-ui,sans-serif;overflow:hidden';
+  box.innerHTML = '<div style="background:' + color + ';color:#fff;padding:12px 14px;font-weight:700;display:flex;justify-content:space-between;align-items:center"><span>' + title + '</span><button type="button" id="wa-w-close" style="background:none;border:none;color:#fff;font-size:18px;cursor:pointer">&times;</button></div>'
+    + '<div id="wa-w-log" style="height:230px;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px"><div style="background:#e2e8f0;padding:8px 10px;border-radius:10px;align-self:flex-start;max-width:85%">Hi! Ask me anything or tap WhatsApp below.</div></div>'
+    + '<form id="wa-w-form" style="display:flex;gap:6px;padding:10px;border-top:1px solid #e2e8f0;background:#fff"><input id="wa-w-in" placeholder="Type a message..." style="flex:1;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px;font:13px system-ui" /><button type="submit" style="background:' + color + ';color:#fff;border:none;border-radius:8px;padding:8px 12px;font-weight:600;cursor:pointer">Send</button></form>'
+    + (phone ? '<div style="padding:0 10px 10px;text-align:center"><a id="wa-w-link" href="https://wa.me/' + phone + '" target="_blank" rel="noreferrer" style="font-size:12px;font-weight:600;color:' + color + ';text-decoration:none">Continue on WhatsApp →</a></div>' : '');
+
+  document.body.appendChild(btn);
+  document.body.appendChild(box);
+  btn.onclick = function(){ box.style.display = box.style.display === 'none' ? 'block' : 'none'; };
+  box.querySelector('#wa-w-close').onclick = function(){ box.style.display = 'none'; };
+
+  var log = box.querySelector('#wa-w-log');
+  var input = box.querySelector('#wa-w-in');
+  box.querySelector('#wa-w-form').onsubmit = function(e){
+    e.preventDefault();
+    var text = (input.value || '').trim();
+    if (!text) return;
+    input.value = '';
+    var u = document.createElement('div');
+    u.textContent = text;
+    u.style.cssText = 'background:' + color + ';color:#fff;padding:8px 10px;border-radius:10px;align-self:flex-end;max-width:85%';
+    log.appendChild(u);
+    log.scrollTop = log.scrollHeight;
+    var waLink = box.querySelector('#wa-w-link');
+    if (waLink && phone) waLink.href = 'https://wa.me/' + phone + '?text=' + encodeURIComponent(text);
+    fetch(origin + '/api/public/widget/' + encodeURIComponent(tenant) + '/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, visitorId: visitorId })
+    }).then(function(r){ return r.json(); }).then(function(j){
+      var b = document.createElement('div');
+      b.textContent = (j && j.data && j.data.reply) || (j && j.error) || 'Thanks! Please continue on WhatsApp.';
+      b.style.cssText = 'background:#e2e8f0;padding:8px 10px;border-radius:10px;align-self:flex-start;max-width:85%';
+      log.appendChild(b);
+      log.scrollTop = log.scrollHeight;
+    }).catch(function(){});
+  };
+})();`);
+  });
+
+  app.options('/api/public/widget/:tenantId/chat', (_req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.sendStatus(204);
+  });
+
+  app.post('/api/public/widget/:tenantId/chat', probeRateLimit, async (req, res) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    try {
+      const cleanId = sanitizeTenantId(req.params.tenantId);
+      const message = String(req.body?.message || '').trim().slice(0, 500);
+      if (!message) {
+        return res.status(400).json({ status: false, error: 'Message is required' });
+      }
+      const visitorId = String(req.body?.visitorId || 'visitor').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'visitor';
+      const widgetJid = `widget_${visitorId}@s.whatsapp.net`;
+      const result = await service.nemotron.generateReply(cleanId, widgetJid, message, {
+        pushName: 'Website Visitor',
+        isSelfChat: false,
+      });
+      return res.json({ status: true, data: { reply: result?.replyText || '' } });
+    } catch (err) {
+      return res.status(err?.statusCode || 400).json({
+        status: false,
+        error: err?.message || 'Unable to process widget message',
+      });
+    }
+  });
+
   app.get('/api/plans', (_req, res) => {
     res.json({
       status: true,

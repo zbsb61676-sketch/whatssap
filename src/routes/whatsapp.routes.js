@@ -84,6 +84,8 @@ export const createWhatsAppRouter = (service) => {
   router.post('/developer/webhook/test', ctrl.testDeveloperWebhook);
 
   router.get('/workflows/catalog', ctrl.getWorkflowCatalog);
+  router.get('/workflows/presets', ctrl.listWorkflowPresets);
+  router.post('/spam-shield/unblock', ctrl.unblockSpamSender);
   router.get('/workflows', ctrl.listWorkflows);
   router.post('/workflows', ctrl.saveWorkflow);
   router.put('/workflows/:id', ctrl.saveWorkflow);
