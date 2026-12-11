@@ -6,6 +6,32 @@ import webpack from 'webpack';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
+class InlineCssMinifyPlugin {
+  apply(compiler) {
+    compiler.hooks.thisCompilation.tap('InlineCssMinifyPlugin', (compilation) => {
+      compilation.hooks.processAssets.tap(
+        {
+          name: 'InlineCssMinifyPlugin',
+          stage: webpack.Compilation.PROCESS_ASSETS_STAGE_OPTIMIZE_SIZE,
+        },
+        (assets) => {
+          for (const [name, asset] of Object.entries(assets)) {
+            if (!name.endsWith('.css')) continue;
+            const raw = asset.source().toString();
+            const minified = raw
+              .replace(/\/\*[\s\S]*?\*\//g, '')
+              .replace(/\s+/g, ' ')
+              .replace(/\s*([{}:;,>+~])\s*/g, '$1')
+              .replace(/;}/g, '}')
+              .trim();
+            compilation.updateAsset(name, new webpack.sources.RawSource(minified));
+          }
+        }
+      );
+    });
+  }
+}
+
 export default (_env, argv) => {
   const isProd = argv.mode === 'production';
 
@@ -49,6 +75,7 @@ export default (_env, argv) => {
         'import.meta.env.VITE_API_URL': JSON.stringify(process.env.VITE_API_URL || ''),
         'import.meta.env.VITE_SOCKET_URL': JSON.stringify(process.env.VITE_SOCKET_URL || ''),
       }),
+      ...(isProd ? [new InlineCssMinifyPlugin()] : []),
     ],
     optimization: isProd
       ? {

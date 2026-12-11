@@ -130,8 +130,9 @@ export default function LandingPage({
         </div>
       </header>
 
-      {/* Hero + Auth Split */}
-      <section className="lp-hero-section">
+      <main>
+        {/* Hero + Auth Split */}
+        <section className="lp-hero-section">
         <div className="lp-hero-grid">
           {auth.configured && (
             <div className="lp-hero-copy">
@@ -647,6 +648,7 @@ export default function LandingPage({
           </footer>
         </>
       )}
+      </main>
     </div>
   );
 }

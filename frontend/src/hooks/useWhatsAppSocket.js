@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { io } from 'socket.io-client';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || (typeof window !== 'undefined' ? window.location.origin : '');
@@ -141,8 +140,13 @@ export function useWhatsAppSocket(tenantId) {
       return;
     }
 
-    const socket = io(SOCKET_URL, { withCredentials: true });
-    socketRef.current = socket;
+    let cancelled = false;
+    let socket = null;
+
+    import('socket.io-client').then(({ io }) => {
+      if (cancelled) return;
+      socket = io(SOCKET_URL, { withCredentials: true });
+      socketRef.current = socket;
 
     socket.on('connect', () => {
       setSocketConnected(true);
@@ -313,9 +317,13 @@ export function useWhatsAppSocket(tenantId) {
         appendLog(`admin:${entry.type || 'alert'}`, entry.message);
       }
     });
+    });
 
     return () => {
-      socket.disconnect();
+      cancelled = true;
+      if (socket) {
+        socket.disconnect();
+      }
       socketRef.current = null;
     };
   }, [auth.authenticated, appendLog, fetchAllTenants]);

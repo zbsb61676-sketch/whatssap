@@ -6,7 +6,7 @@
   --border: #e2e8f0;
   --border-strong: #cbd5e1;
   --text: #0f172a;
-  --muted: #64748b;
+  --muted: #475569;
   --accent: #0f766e;
   --accent-hover: #0d9488;
   --accent-soft: #ecfdf5;
@@ -107,7 +107,7 @@ code, pre, .pairing-code, .log-time {
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
-  color: #0d9488;
+  color: #115e59;
 }
 
 h1 {
@@ -201,7 +201,7 @@ h3 {
 }
 
 .muted {
-  color: #64748b;
+  color: #475569;
   font-size: 13px;
   margin: 4px 0 0;
 }
