@@ -718,24 +718,12 @@ export default function App() {
     }
   };
 
-  if (auth.loading) {
-    return (
-      <div className="auth-shell">
-        <div className="card auth-card">
-          <div className="stage-center">
-            <div className="spinner" />
-            <p className="muted">Checking gateway lock status...</p>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   if (!auth.authenticated) {
+    const effectiveAuth = auth.loading ? { ...auth, configured: true } : auth;
     return (
       <>
         <LandingPage
-          auth={auth}
+          auth={effectiveAuth}
           authMode={authMode}
           setAuthMode={setAuthMode}
           authDisplayName={authDisplayName}

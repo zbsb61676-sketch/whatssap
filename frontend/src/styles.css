@@ -740,7 +740,7 @@ select:focus {
 }
 
 .btn-primary {
-  background: linear-gradient(135deg, #0d9488, #0f766e);
+  background: linear-gradient(135deg, #0f766e, #115e59);
   color: #ffffff;
   box-shadow: 0 2px 8px rgba(15, 118, 110, 0.25);
 }
@@ -768,7 +768,7 @@ select:focus {
 .link-btn {
   border: none;
   background: transparent;
-  color: #dc2626;
+  color: #b91c1c;
   cursor: pointer;
   font-weight: 600;
 }
@@ -1670,9 +1670,17 @@ input, textarea, select {
 }
 
 [data-theme="dark"] .chip-active {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: #0f766e;
+  border-color: #14b8a6;
   color: #ffffff;
+}
+
+[data-theme="dark"] .eyebrow {
+  color: #5eead4;
+}
+
+[data-theme="dark"] .link-btn {
+  color: #f87171;
 }
 
 [data-theme="dark"] .bubble-in {
