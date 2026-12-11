@@ -1683,6 +1683,26 @@ input, textarea, select {
   color: #f87171;
 }
 
+.lp-seo-wrap {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 28px 20px 12px;
+}
+
+.lp-seo-breadcrumb {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.lp-seo-switch {
+  display: flex;
+  gap: 8px;
+}
+
 [data-theme="dark"] .bubble-in {
   background: #1e293b;
   color: #f1f5f9;

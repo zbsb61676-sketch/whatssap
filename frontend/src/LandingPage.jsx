@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { lazy, Suspense, useEffect, useState } from 'react';
 import {
   BotIcon,
   ChatIcon,
@@ -12,6 +12,16 @@ import {
   SunIcon,
   ZapIcon,
 } from './Icons.jsx';
+
+const PublicSeoPages = lazy(() => import('./PublicSeoPages.jsx'));
+
+function resolveRoutePage() {
+  if (typeof window === 'undefined') return 'home';
+  const p = window.location.pathname.replace(/\/+$/, '');
+  if (p === '/docs') return 'docs';
+  if (p === '/use-cases') return 'use-cases';
+  return 'home';
+}
 
 const FAQ_ITEMS = [
   {
@@ -72,14 +82,53 @@ export default function LandingPage({
   const [recNewPass, setRecNewPass] = useState('');
   const [recStatus, setRecStatus] = useState(null);
   const [recBusy, setRecBusy] = useState(false);
+  const [activePage, setActivePage] = useState(resolveRoutePage);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onPop = () => setActivePage(resolveRoutePage());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    if (activePage === 'docs') {
+      document.title = 'Documentation · WhatsApp AI Studio';
+    } else if (activePage === 'use-cases') {
+      document.title = 'Use Cases · WhatsApp AI Studio';
+    } else {
+      document.title = 'WhatsApp AI Studio · Multi-User Gateway';
+    }
+  }, [activePage]);
+
+  const navigateTo = (page, hashId = null) => {
+    setActivePage(page);
+    if (typeof window !== 'undefined') {
+      const targetPath = page === 'docs' ? '/docs' : page === 'use-cases' ? '/use-cases' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+      }
+      if (hashId) {
+        setTimeout(() => document.getElementById(hashId)?.scrollIntoView({ behavior: 'smooth' }), 40);
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    }
+  };
 
   const jumpToAuth = (mode) => {
+    if (activePage !== 'home') {
+      navigateTo('home', 'auth-card');
+    }
     if (mode && (mode === 'login' || canRegister)) {
       setAuthMode(mode);
       setAuthError(null);
     }
     if (typeof document !== 'undefined') {
-      document.getElementById('auth-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => {
+        document.getElementById('auth-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, activePage !== 'home' ? 60 : 0);
     }
   };
 
@@ -100,10 +149,11 @@ export default function LandingPage({
 
           {auth.configured && (
             <nav className="lp-nav-links" aria-label="Landing sections">
-              <a href="#features">Features</a>
-              <a href="#how-it-works">How It Works</a>
-              <a href="#pricing">Pricing</a>
-              <a href="#faq">FAQ</a>
+              <a href="#features" onClick={(e) => { e.preventDefault(); navigateTo('home', 'features'); }}>Features</a>
+              <a href="#how-it-works" onClick={(e) => { e.preventDefault(); navigateTo('home', 'how-it-works'); }}>How It Works</a>
+              <a href="#pricing" onClick={(e) => { e.preventDefault(); navigateTo('home', 'pricing'); }}>Pricing</a>
+              <a href="/use-cases" onClick={(e) => { e.preventDefault(); navigateTo('use-cases'); }}>Use Cases</a>
+              <a href="/docs" onClick={(e) => { e.preventDefault(); navigateTo('docs'); }}>Docs</a>
             </nav>
           )}
 
@@ -131,6 +181,17 @@ export default function LandingPage({
       </header>
 
       <main>
+        {activePage !== 'home' ? (
+          <Suspense fallback={null}>
+            <PublicSeoPages
+              page={activePage}
+              onNavigateHome={() => navigateTo('home')}
+              onNavigatePage={(p) => navigateTo(p)}
+              onStartFree={() => jumpToAuth('login')}
+            />
+          </Suspense>
+        ) : (
+        <>
         {/* Hero + Auth Split */}
         <section className="lp-hero-section">
         <div className="lp-hero-grid">
@@ -640,6 +701,8 @@ export default function LandingPage({
             <div className="lp-footer-inner">
               <span>© {new Date().getFullYear()} WhatsApp AI Studio · Multi-User Gateway</span>
               <div className="legal-links" style={{ marginTop: 0 }}>
+                <a className="link-btn" href="/docs" onClick={(e) => { e.preventDefault(); navigateTo('docs'); }}>Docs</a>
+                <a className="link-btn" href="/use-cases" onClick={(e) => { e.preventDefault(); navigateTo('use-cases'); }}>Use Cases</a>
                 <button type="button" className="link-btn" onClick={() => onOpenLegal('terms')}>Terms of Service</button>
                 <button type="button" className="link-btn" onClick={() => onOpenLegal('privacy')}>Privacy Policy</button>
                 <button type="button" className="link-btn" onClick={() => onOpenLegal('refund')}>Refund Policy</button>
@@ -647,6 +710,8 @@ export default function LandingPage({
             </div>
           </footer>
         </>
+      )}
+      </>
       )}
       </main>
     </div>

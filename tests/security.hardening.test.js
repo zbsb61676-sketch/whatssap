@@ -257,6 +257,8 @@ test('Security hardening: headers, CORS restriction, token revocation on passwor
     assert.equal(sitemapRes.status, 200);
     const sitemapXml = await sitemapRes.text();
     assert.match(sitemapXml, /<loc>https:\/\/www\.whatsaapapiservice\.in\/<\/loc>/);
+    assert.match(sitemapXml, /<loc>https:\/\/www\.whatsaapapiservice\.in\/docs<\/loc>/);
+    assert.match(sitemapXml, /<loc>https:\/\/www\.whatsaapapiservice\.in\/use-cases<\/loc>/);
 
     const adsRes = await fetch(`${base}/ads.txt`);
     assert.equal(adsRes.status, 200);
