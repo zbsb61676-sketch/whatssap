@@ -494,6 +494,7 @@ export class NemotronService {
       autoLanguageMatch: config.autoLanguageMatch !== false,
       upiId: String(config.upiId || '').trim(),
       merchantName: String(config.merchantName || '').trim(),
+      upiMode: config.upiMode === 'test' ? 'test' : 'real',
       spamShieldEnabled: config.spamShieldEnabled !== false,
       spamBlockLinks: config.spamBlockLinks !== false,
       spamBlockedSenders: Array.isArray(config.spamBlockedSenders) ? config.spamBlockedSenders : [],
@@ -817,6 +818,14 @@ export class NemotronService {
         updates.merchantName !== undefined
           ? String(updates.merchantName || '').trim().slice(0, 80)
           : String(current.merchantName || ''),
+      upiMode:
+        updates.upiMode !== undefined
+          ? updates.upiMode === 'test'
+            ? 'test'
+            : 'real'
+          : current.upiMode === 'test'
+            ? 'test'
+            : 'real',
       spamShieldEnabled:
         updates.spamShieldEnabled !== undefined
           ? Boolean(updates.spamShieldEnabled)

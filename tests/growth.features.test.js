@@ -79,6 +79,13 @@ test('Website widget, UPI payment links, Flow presets, multi-language config, an
     const payMsg = service.buildUpiPaymentMessage(tenantId, { amount: '499', note: 'Pro Plan' });
     assert.match(payMsg, /upi:\/\/pay\?pa=studio@okicici/);
     assert.match(payMsg, /am=499/);
+    assert.doesNotMatch(payMsg, /TEST PAYMENT MODE/);
+
+    service.nemotron.updateConfig(tenantId, { upiMode: 'test' });
+    const testPayMsg = service.buildUpiPaymentMessage(tenantId, { amount: '1', note: 'Sandbox Check' });
+    assert.match(testPayMsg, /TEST PAYMENT MODE/);
+    assert.match(testPayMsg, /upi:\/\/pay\?pa=test@upi/);
+    service.nemotron.updateConfig(tenantId, { upiMode: 'real' });
 
     const wfService = new WorkflowService({ sessionsBaseDir: tmpDir, sessionsDirName: 'sessions' });
     const payWf = wfService.saveWorkflow(tenantId, {

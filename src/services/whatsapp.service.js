@@ -559,21 +559,26 @@ export class WhatsAppService {
     return { unblocked: true, spamBlockedSenders: next };
   }
 
-  buildUpiPaymentPayload(tenantId, { amount = '499', note = 'Order Payment', upiId = '', merchantName = '' } = {}) {
+  buildUpiPaymentPayload(tenantId, { amount = '499', note = 'Order Payment', upiId = '', merchantName = '', mode = '' } = {}) {
     const cfg = this.nemotron.getConfig(tenantId);
-    const pa = String(upiId || cfg.upiId || '').trim();
-    const pn = String(merchantName || cfg.merchantName || 'WhatsApp AI Studio').trim();
+    const effectiveMode = (mode || cfg.upiMode) === 'test' ? 'test' : 'real';
+    const isTest = effectiveMode === 'test';
+    const pa = isTest ? 'test@upi' : String(upiId || cfg.upiId || '').trim();
+    const pn = isTest ? 'Test Merchant (Sandbox)' : String(merchantName || cfg.merchantName || 'WhatsApp AI Studio').trim();
     const am = String(amount || '0').replace(/[^\d.]/g, '') || '499';
     const tn = String(note || 'Order Payment').trim().slice(0, 80);
     if (!pa) {
       return {
         upiUrl: null,
+        mode: effectiveMode,
         text: `💳 *Payment Request*\nAmount: ₹${am}\nNote: ${tn}\n_(Set your UPI ID in AI & Automation settings to generate a scannable UPI QR code.)_`,
       };
     }
     const upiUrl = `upi://pay?pa=${pa}&pn=${encodeURIComponent(pn)}&am=${encodeURIComponent(am)}&cu=INR&tn=${encodeURIComponent(tn)}`;
-    const text = `💳 *UPI Payment Request*\nPayee: ${pn}\nUPI ID: \`${pa}\`\nAmount: ₹${am}\nNote: ${tn}\n\nScan the QR code with GPay, PhonePe, Paytm, or BHIM to pay.`;
-    return { upiUrl, text, pa, pn, am, tn };
+    const text = isTest
+      ? `🧪 *[TEST PAYMENT MODE — Sandbox]*\nPayee: ${pn}\nUPI ID: \`${pa}\`\nAmount: ₹${am}\nNote: ${tn}\n\n_(Test mode is ON: switch Payment Mode to Real/Live in AI & Automation to collect actual UPI payments.)_`
+      : `💳 *UPI Payment Request*\nPayee: ${pn}\nUPI ID: \`${pa}\`\nAmount: ₹${am}\nNote: ${tn}\n\nScan the QR code with GPay, PhonePe, Paytm, or BHIM to pay.`;
+    return { upiUrl, text, pa, pn, am, tn, mode: effectiveMode };
   }
 
   buildUpiPaymentMessage(tenantId, opts = {}) {

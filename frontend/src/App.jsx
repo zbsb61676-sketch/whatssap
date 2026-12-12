@@ -195,6 +195,7 @@ export default function App() {
   const [aiAutoLanguageMatch, setAiAutoLanguageMatch] = useState(true);
   const [aiUpiId, setAiUpiId] = useState('');
   const [aiMerchantName, setAiMerchantName] = useState('');
+  const [aiUpiMode, setAiUpiMode] = useState('real');
   const [aiSpamShieldEnabled, setAiSpamShieldEnabled] = useState(true);
   const [aiSpamBlockLinks, setAiSpamBlockLinks] = useState(true);
   const [aiSpamBlockedSenders, setAiSpamBlockedSenders] = useState([]);
@@ -390,6 +391,7 @@ export default function App() {
     setAiAutoLanguageMatch(session.ai.autoLanguageMatch !== false);
     setAiUpiId(session.ai.upiId || '');
     setAiMerchantName(session.ai.merchantName || '');
+    setAiUpiMode(session.ai.upiMode === 'test' ? 'test' : 'real');
     setAiSpamShieldEnabled(session.ai.spamShieldEnabled !== false);
     setAiSpamBlockLinks(session.ai.spamBlockLinks !== false);
     setAiSpamBlockedSenders(Array.isArray(session.ai.spamBlockedSenders) ? session.ai.spamBlockedSenders : []);
@@ -607,6 +609,7 @@ export default function App() {
     autoLanguageMatch: aiAutoLanguageMatch,
     upiId: aiUpiId,
     merchantName: aiMerchantName,
+    upiMode: aiUpiMode,
     spamShieldEnabled: aiSpamShieldEnabled,
     spamBlockLinks: aiSpamBlockLinks,
     vipVoiceName: aiVipVoiceName,
@@ -1986,7 +1989,14 @@ export default function App() {
             </label>
           </div>
 
-          <div className="two-col" style={{ marginBottom: 12 }}>
+          <div className="ai-grid" style={{ marginBottom: 12 }}>
+            <div>
+              <label className="label">Payment Mode</label>
+              <select value={aiUpiMode} onChange={(e) => setAiUpiMode(e.target.value)}>
+                <option value="real">🟢 Real / Live UPI Payments</option>
+                <option value="test">🧪 Test / Sandbox Mode (No real charge)</option>
+              </select>
+            </div>
             <div>
               <label className="label">UPI Payment ID (for AI &amp; Flow UPI links)</label>
               <input
