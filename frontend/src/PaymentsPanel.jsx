@@ -18,6 +18,9 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   const [phone, setPhone] = useState('');
   const [amount, setAmount] = useState('499');
   const [note, setNote] = useState('Order Payment');
+  const [verifyTargetId, setVerifyTargetId] = useState('');
+  const [verifyFile, setVerifyFile] = useState(null);
+  const [verifyResult, setVerifyResult] = useState(null);
 
   const loadPayments = useCallback(async () => {
     if (!tenantId) return;
@@ -176,6 +179,101 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
             </button>
           </div>
         </form>
+      </section>
+
+      <section className="card">
+        <h3>Verify UPI Screenshot &amp; Match ZapUPI UTR</h3>
+        <p className="muted">
+          Upload a customer&apos;s UPI payment screenshot to extract the 12-digit UTR with Vision AI, detect Photoshop/AI edits, and cross-verify against ZapUPI.
+        </p>
+        <form
+          className="ai-grid"
+          style={{ marginTop: 10, alignItems: 'end' }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!verifyFile) {
+              setFeedback?.({ type: 'error', text: 'Choose a UPI payment screenshot image first.' });
+              return;
+            }
+            await runAction('verify-screenshot', async () => {
+              const dataBase64 = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = () => reject(new Error('Failed to read image'));
+                reader.readAsDataURL(verifyFile);
+              });
+              const res = await fetch(`${API_BASE}/api/whatsapp/payments/verify-screenshot`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+                body: JSON.stringify({
+                  paymentId: verifyTargetId || '',
+                  orderId: verifyTargetId || '',
+                  mimeType: verifyFile.type || 'image/jpeg',
+                  dataBase64,
+                }),
+              });
+              const json = await res.json();
+              if (!res.ok || !json.status) throw new Error(json.error || 'Screenshot verification failed');
+              setVerifyResult(json.data);
+              setFeedback?.({
+                type: json.data.verified ? 'success' : json.data.flaggedFraud ? 'error' : 'info',
+                text: json.data.message || 'Screenshot analyzed.',
+              });
+              await loadPayments();
+            });
+          }}
+        >
+          <div>
+            <label className="label">Match Against Payment / Order (optional)</label>
+            <select value={verifyTargetId} onChange={(e) => setVerifyTargetId(e.target.value)}>
+              <option value="">Auto / Latest Manual Proof</option>
+              {payments
+                .filter((p) => p.status !== 'verified')
+                .map((p) => (
+                  <option key={p.id} value={p.orderId || p.id}>
+                    {p.orderId || p.id} · ₹{p.manualTotal || p.baseAmount} (+{p.jid?.split('@')[0]})
+                  </option>
+                ))}
+            </select>
+          </div>
+          <div>
+            <label className="label">Payment Screenshot (PNG / JPG / WEBP)</label>
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={(e) => setVerifyFile(e.target.files?.[0] || null)}
+            />
+          </div>
+          <div>
+            <button type="submit" className="btn btn-primary" disabled={busyAction !== null}>
+              {busyAction === 'verify-screenshot' ? 'Analyzing...' : 'Extract UTR & Verify'}
+            </button>
+          </div>
+        </form>
+
+        {verifyResult && (
+          <div className="subpanel" style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+              {verifyResult.verified ? (
+                <span className="badge badge-success">✓ Verified</span>
+              ) : verifyResult.flaggedFraud ? (
+                <span className="badge badge-danger">🚨 Fraud / Edited Detected</span>
+              ) : (
+                <span className="badge badge-warn">⏳ {verifyResult.awaitingApproval ? 'Awaiting Approval' : 'Mismatch'}</span>
+              )}
+              {verifyResult.zapUpiCheck && (
+                <span className={`badge ${verifyResult.zapUpiCheck.utrMatched ? 'badge-success' : 'badge-warn'}`}>
+                  ZapUPI: {verifyResult.zapUpiCheck.status} (UTR {verifyResult.zapUpiCheck.utr || 'N/A'})
+                </span>
+              )}
+            </div>
+            <p className="muted" style={{ marginTop: 6 }}>
+              Extracted UTR: <code>{verifyResult.extracted?.utr || 'Not found'}</code> · Amount: ₹{verifyResult.extracted?.amount || '?'} · Status: {verifyResult.extracted?.statusText || '?'} · UPI: {verifyResult.extracted?.upiId || '?'}
+            </p>
+            <p style={{ margin: '4px 0 0', fontSize: 13 }}>{verifyResult.message}</p>
+          </div>
+        )}
       </section>
 
       <section className="card">

@@ -234,6 +234,42 @@ test('WhatsAppService sends PDF bill first, then UPI QR, handles fraud alerts, a
     assert.equal(whJson.data.verified, true);
     assert.equal(whJson.data.payment.status, 'verified');
     assert.ok(sentMsgs.some((m) => m.jid === '919777666555@s.whatsapp.net' && /Instant ZapUPI Payment Confirmed/.test(m.payload.text || '')));
+
+    // 7. In-Site Screenshot Upload -> Vision UTR Extraction + ZapUPI UTR Match
+    const zapOrder2 = await service.sendUpiPayment(tenantId, '919666555444@s.whatsapp.net', {
+      amount: '250',
+      note: 'Screenshot Match Test',
+    });
+    service.zapupi.checkOrderStatus = async () => ({
+      httpOk: true,
+      status: 'success',
+      amount: 250,
+      txnId: 'ZAPTXN2',
+      utr: '712345678901',
+    });
+    service.nemotron.generateReply = async () => ({
+      replyText: '[[VERIFY_PAYMENT:paid|250|712345678901|6372971148@postbank|no|]]',
+    });
+    const fakePngBase64 = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    ).toString('base64');
+
+    const ssRes = await fetch(`${base}/api/whatsapp/payments/verify-screenshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({
+        orderId: zapOrder2.orderId,
+        mimeType: 'image/png',
+        dataBase64: `data:image/png;base64,${fakePngBase64}`,
+      }),
+    });
+    assert.equal(ssRes.status, 200);
+    const ssJson = await ssRes.json();
+    assert.equal(ssJson.data.verified, true);
+    assert.equal(ssJson.data.zapUpiMatched, true);
+    assert.equal(ssJson.data.extracted.utr, '712345678901');
+    assert.equal(ssJson.data.zapUpiCheck.utrMatched, true);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

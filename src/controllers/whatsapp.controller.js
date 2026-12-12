@@ -564,6 +564,15 @@ export const createWhatsAppController = (service = defaultService) => ({
     }
   },
 
+  verifyPaymentScreenshot: async (req, res, next) => {
+    try {
+      const result = await service.verifyPaymentScreenshot(req.tenantId, req.body ?? {});
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   listWorkflows: (req, res) => {
     return res.json({ status: true, data: service.listWorkflows(req.tenantId) });
   },

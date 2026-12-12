@@ -90,6 +90,7 @@ export const createWhatsAppRouter = (service) => {
   router.post('/payments/send', ctrl.sendPaymentRequest);
   router.post('/payments/:id/approve', ctrl.approvePayment);
   router.post('/payments/:id/reject', ctrl.rejectPayment);
+  router.post('/payments/verify-screenshot', ctrl.verifyPaymentScreenshot);
   router.get('/workflows', ctrl.listWorkflows);
   router.post('/workflows', ctrl.saveWorkflow);
   router.put('/workflows/:id', ctrl.saveWorkflow);

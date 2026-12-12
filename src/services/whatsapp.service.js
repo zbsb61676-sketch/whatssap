@@ -615,6 +615,138 @@ export class WhatsAppService {
     return this.paymentVerify.listPayments(sanitizeTenantId(tenantId));
   }
 
+  async verifyPaymentScreenshot(tenantId, { paymentId = '', orderId = '', dataBase64, mimeType = 'image/jpeg' } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const rawB64 = String(dataBase64 || '').trim();
+    if (!rawB64) {
+      throw new ValidationError('Payment screenshot image is required');
+    }
+    const stripped = rawB64.replace(/^data:[^;]+;base64,/, '');
+    const buffer = Buffer.from(stripped, 'base64');
+    if (!buffer.length || buffer.length > 4 * 1024 * 1024) {
+      throw new ValidationError('Screenshot must be between 1 byte and 4 MB');
+    }
+
+    const targetPayment =
+      (paymentId || orderId ? this.paymentVerify.getByOrderId(cleanTenantId, paymentId || orderId) : null) || null;
+    const expectedAmt = targetPayment ? targetPayment.manualTotal || targetPayment.baseAmount : 'any';
+    const expectedUpi = targetPayment?.upiId || this.nemotron.getConfig(cleanTenantId).upiId || '';
+
+    const prompt = [
+      'Analyze this UPI payment screenshot strictly.',
+      `Expected amount: ${expectedAmt}. Expected payee UPI: ${expectedUpi || 'any'}.`,
+      'Check for any signs of Photoshop editing, misaligned fonts, pasted UTR digits, or AI generation.',
+      'Respond ONLY with: [[VERIFY_PAYMENT:<status>|<amount>|<12_digit_utr>|<payee_upi>|<edited_yes_or_no>|<short_fraud_reason>]]',
+    ].join(' ');
+
+    const aiRes = await this.nemotron.generateReply(
+      cleanTenantId,
+      targetPayment?.jid || 'upi_screenshot_verify@s.whatsapp.net',
+      prompt,
+      {
+        media: { kind: 'image', buffer, mimetype: String(mimeType || 'image/jpeg').split(';')[0].trim() },
+        isSelfChat: false,
+      }
+    );
+
+    const rawReply = String(aiRes?.replyText || '');
+    const tagMatch = rawReply.match(/\[\[VERIFY_PAYMENT:([^\]]+)\]\]/i);
+    const parts = tagMatch ? tagMatch[1].split('|').map((s) => s.trim()) : [];
+    const fallbackUtr = rawReply.match(/\b(\d{12})\b/)?.[1] || '';
+
+    const extracted = {
+      statusText: parts[0] || (/success|paid|completed/i.test(rawReply) ? 'paid' : ''),
+      amount: parts[1] || '',
+      utr: (parts[2] || fallbackUtr).replace(/\D/g, ''),
+      upiId: parts[3] || '',
+      editedSuspected: /^(yes|true|edited|fake|ai|tampered)$/i.test(parts[4] || ''),
+      fraudReason: parts[5] || '',
+    };
+
+    if (extracted.editedSuspected) {
+      const fraudRes = this.paymentVerify.submitPaymentProof(cleanTenantId, {
+        jid: targetPayment?.jid || '',
+        utr: extracted.utr,
+        amount: extracted.amount,
+        upiId: extracted.upiId,
+        statusText: extracted.statusText,
+        editedSuspected: true,
+        fraudReason: extracted.fraudReason || 'Edited/AI screenshot detected by Vision AI',
+      });
+      if (targetPayment?.jid) {
+        this.notifyPaymentFraud(cleanTenantId, targetPayment.jid, fraudRes);
+      }
+      return {
+        verified: false,
+        flaggedFraud: true,
+        extracted,
+        payment: fraudRes.payment,
+        message: fraudRes.message,
+      };
+    }
+
+    const fullCfg = this.nemotron.getConfig(cleanTenantId);
+    const zapOrderId = targetPayment?.orderId || orderId;
+    if (zapOrderId && fullCfg.zapUpiKey) {
+      const zCheck = await this.zapupi.checkOrderStatus({
+        zapKey: fullCfg.zapUpiKey,
+        orderId: zapOrderId,
+      });
+      const zapStatus = String(zCheck.status || '').toLowerCase();
+      const zapUtr = String(zCheck.utr || '').replace(/\D/g, '');
+      const utrMatched = Boolean(extracted.utr && zapUtr && extracted.utr === zapUtr);
+
+      if (zapStatus === 'success' && (!zapUtr || utrMatched)) {
+        const marked = this.paymentVerify.markZapUpiVerified(cleanTenantId, zapOrderId, {
+          utr: zapUtr || extracted.utr,
+          txnId: zCheck.txnId,
+          paidAmount: zCheck.amount ?? zCheck.payAmount ?? null,
+        });
+        if (marked && !marked.alreadyVerified && marked.payment?.jid) {
+          this.handleVerifiedPayment(cleanTenantId, marked.payment.jid, {
+            verified: true,
+            utr: marked.payment.utr,
+            payment: marked.payment,
+          });
+        }
+        return {
+          verified: true,
+          zapUpiMatched: true,
+          extracted,
+          zapUpiCheck: { status: zCheck.status, utr: zapUtr, amount: zCheck.amount, utrMatched },
+          payment: marked?.payment || targetPayment,
+          message: `Verified! Screenshot UTR ${extracted.utr || zapUtr} matches ZapUPI (${zCheck.status}).`,
+        };
+      }
+
+      return {
+        verified: false,
+        zapUpiMatched: false,
+        extracted,
+        zapUpiCheck: { status: zCheck.status, utr: zapUtr, amount: zCheck.amount, utrMatched },
+        payment: targetPayment,
+        message: `ZapUPI status is "${zCheck.status || 'unknown'}" (ZapUPI UTR: ${zapUtr || 'none'}, Screenshot UTR: ${extracted.utr || 'none'}).`,
+      };
+    }
+
+    const proof = this.paymentVerify.submitPaymentProof(cleanTenantId, {
+      jid: targetPayment?.jid || '',
+      utr: extracted.utr,
+      amount: extracted.amount,
+      upiId: extracted.upiId,
+      statusText: extracted.statusText || 'paid',
+    });
+    return {
+      verified: false,
+      awaitingApproval: Boolean(proof.awaitingApproval),
+      extracted,
+      payment: proof.payment || targetPayment,
+      message: proof.awaitingApproval
+        ? `Extracted UTR ${proof.utr}. Moved to Awaiting Approval.`
+        : proof.message,
+    };
+  }
+
   notifyPaymentFraud(cleanTenantId, safeJid, proofResult) {
     const customerPhone = extractPhoneFromJid(safeJid) || safeJid;
     const reason = proofResult?.fraudReason || 'Possible edited or AI-generated screenshot detected';
