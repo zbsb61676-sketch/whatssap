@@ -573,7 +573,7 @@ export class WhatsAppService {
     return { unblocked: true, spamBlockedSenders: next };
   }
 
-  buildUpiPaymentPayload(tenantId, { amount = '499', note = 'Order Payment', upiId = '', merchantName = '', mode = '', checkoutUrl = '' } = {}) {
+  buildUpiPaymentPayload(tenantId, { amount = '499', note = 'Order Payment', upiId = '', merchantName = '', mode = '', checkoutUrl = '', zapError = '' } = {}) {
     const cfg = this.nemotron.getConfig(tenantId);
     const effectiveMode = (mode || cfg.upiMode) === 'test' ? 'test' : 'real';
     const isTest = effectiveMode === 'test';
@@ -596,7 +596,9 @@ export class WhatsAppService {
     const upiUrl = `upi://pay?pa=${pa}&pn=${encodeURIComponent(pn)}&am=${encodeURIComponent(String(manualTotal))}&cu=INR&tn=${encodeURIComponent(tn)}`;
     const autoLine = checkoutUrl
       ? `1️⃣ *Instant Auto-Verified Checkout (0% Fee):* ₹${baseAmount}\n${checkoutUrl}`
-      : `1️⃣ *Instant Auto-Verified (ZapUPI / 0% Fee):* ₹${baseAmount} _(ask for instant checkout link)_`;
+      : zapError
+        ? `1️⃣ *Instant Auto-Verified (0% Fee):* ₹${baseAmount} _(${zapError})_`
+        : `1️⃣ *Instant Auto-Verified (ZapUPI / 0% Fee):* ₹${baseAmount} _(Add your ZapUPI Key in AI & Automation for instant links)_`;
     const manualLine = `2️⃣ *Manual UPI QR Review (+2% Fee):* Base ₹${baseAmount} + ₹${manualFee} (2% fee) = *₹${manualTotal}*\nPayee: ${pn} · UPI ID: \`${pa}\``;
     const text = isTest
       ? `🧪 *[TEST PAYMENT MODE — Sandbox]*\nNote: ${tn}\n\n${autoLine}\n\n${manualLine}\n\n_(Test mode is ON: switch Payment Mode to Real/Live in AI & Automation for actual payments.)_`
@@ -764,16 +766,21 @@ export class WhatsAppService {
       ? assertDirectChatJid(stripDeviceFromJid(jidOrPhone))
       : assertDirectChatJid(toWhatsAppChatId(jidOrPhone));
 
-    const fullCfg = this.nemotron.getConfig(cleanTenantId);
+    const fullCfg = this.nemotron.getConfig(tenantId);
     const effectiveMode = (opts.mode || fullCfg.upiMode) === 'test' ? 'test' : 'real';
+    const isTest = effectiveMode === 'test';
     let checkoutUrl = String(opts.checkoutUrl || '').trim();
+    let zapError = '';
     let orderId = String(opts.orderId || '').trim();
 
-    if (!checkoutUrl && effectiveMode !== 'test' && fullCfg.zapUpiKey) {
+    if (!checkoutUrl && isTest) {
+      orderId = orderId || `TEST_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      checkoutUrl = `${this.publicBaseUrl}/?payment=sandbox&order_id=${encodeURIComponent(orderId)}&amount=${encodeURIComponent(String(calculatePaymentAmounts(opts.amount).baseAmount))}`;
+    } else if (!checkoutUrl && !isTest && fullCfg.zapUpiKey) {
       const calc = calculatePaymentAmounts(opts.amount);
       const genOrderId = `CUST_${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
-      const zOrder = await this.zapupi
-        .createOrder({
+      try {
+        const zOrder = await this.zapupi.createOrder({
           zapKey: fullCfg.zapUpiKey,
           orderId: genOrderId,
           amount: calc.baseAmount,
@@ -782,17 +789,19 @@ export class WhatsAppService {
           webhookUrl: `${this.publicBaseUrl}/api/public/zapupi/customer-webhook/${cleanTenantId}`,
           successUrl: `${this.publicBaseUrl}/?payment=success&order_id=${encodeURIComponent(genOrderId)}`,
           failedUrl: `${this.publicBaseUrl}/?payment=failed&order_id=${encodeURIComponent(genOrderId)}`,
-        })
-        .catch(() => null);
-      if (zOrder?.paymentUrl) {
-        checkoutUrl = zOrder.paymentUrl;
-        orderId = zOrder.orderId || genOrderId;
+        });
+        if (zOrder?.paymentUrl) {
+          checkoutUrl = zOrder.paymentUrl;
+          orderId = zOrder.orderId || genOrderId;
+        }
+      } catch (err) {
+        zapError = err?.message || 'ZapUPI order error';
       }
     }
 
     const { upiUrl, text, pa, pn, baseAmount, manualFee, manualTotal, tn, mode } = this.buildUpiPaymentPayload(
       cleanTenantId,
-      { ...opts, checkoutUrl }
+      { ...opts, checkoutUrl, zapError }
     );
     const pending = this.paymentVerify.recordPendingPayment(cleanTenantId, {
       orderId,
