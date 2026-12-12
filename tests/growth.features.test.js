@@ -77,7 +77,7 @@ test('Website widget, UPI payment links, Flow presets, multi-language config, an
     assert.equal(cfg.autoLanguageMatch, true);
 
     const payMsg = service.buildUpiPaymentMessage(tenantId, { amount: '499', note: 'Pro Plan' });
-    assert.match(payMsg, /upi:\/\/pay\?pa=studio%40okicici/);
+    assert.match(payMsg, /upi:\/\/pay\?pa=studio@okicici/);
     assert.match(payMsg, /am=499/);
 
     const wfService = new WorkflowService({ sessionsBaseDir: tmpDir, sessionsDirName: 'sessions' });
@@ -140,7 +140,7 @@ test('Website widget, UPI payment links, Flow presets, multi-language config, an
       name: 'pay',
       arg: '299 Order #55',
     });
-    assert.match(selfPayReply, /upi:\/\/pay\?pa=studio%40okicici/);
+    assert.match(selfPayReply, /upi:\/\/pay\?pa=studio@okicici/);
     assert.match(selfPayReply, /am=299/);
   } finally {
     await new Promise((r) => server.close(r));

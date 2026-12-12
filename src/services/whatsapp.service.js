@@ -559,17 +559,55 @@ export class WhatsAppService {
     return { unblocked: true, spamBlockedSenders: next };
   }
 
-  buildUpiPaymentMessage(tenantId, { amount = '499', note = 'Payment', upiId = '', merchantName = '' } = {}) {
+  buildUpiPaymentPayload(tenantId, { amount = '499', note = 'Order Payment', upiId = '', merchantName = '' } = {}) {
     const cfg = this.nemotron.getConfig(tenantId);
     const pa = String(upiId || cfg.upiId || '').trim();
     const pn = String(merchantName || cfg.merchantName || 'WhatsApp AI Studio').trim();
     const am = String(amount || '0').replace(/[^\d.]/g, '') || '499';
     const tn = String(note || 'Order Payment').trim().slice(0, 80);
     if (!pa) {
-      return `💳 *Payment Request*\nAmount: ₹${am}\nNote: ${tn}\n_(Set your UPI ID in AI & Automation settings to include a direct UPI pay link.)_`;
+      return {
+        upiUrl: null,
+        text: `💳 *Payment Request*\nAmount: ₹${am}\nNote: ${tn}\n_(Set your UPI ID in AI & Automation settings to generate a scannable UPI QR code.)_`,
+      };
     }
-    const upiUrl = `upi://pay?pa=${encodeURIComponent(pa)}&pn=${encodeURIComponent(pn)}&am=${encodeURIComponent(am)}&cu=INR&tn=${encodeURIComponent(tn)}`;
-    return `💳 *UPI Payment Request*\nPayee: ${pn}\nAmount: ₹${am}\nNote: ${tn}\n\nTap to pay via any UPI app:\n${upiUrl}`;
+    const upiUrl = `upi://pay?pa=${pa}&pn=${encodeURIComponent(pn)}&am=${encodeURIComponent(am)}&cu=INR&tn=${encodeURIComponent(tn)}`;
+    const text = `💳 *UPI Payment Request*\nPayee: ${pn}\nUPI ID: \`${pa}\`\nAmount: ₹${am}\nNote: ${tn}\n\nScan the QR code with GPay, PhonePe, Paytm, or BHIM to pay.`;
+    return { upiUrl, text, pa, pn, am, tn };
+  }
+
+  buildUpiPaymentMessage(tenantId, opts = {}) {
+    const { text, upiUrl } = this.buildUpiPaymentPayload(tenantId, opts);
+    return upiUrl ? `${text}\n${upiUrl}` : text;
+  }
+
+  async sendUpiPayment(tenantId, jidOrPhone, opts = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const safeJid = String(jidOrPhone || '').includes('@')
+      ? assertDirectChatJid(stripDeviceFromJid(jidOrPhone))
+      : assertDirectChatJid(toWhatsAppChatId(jidOrPhone));
+    const { upiUrl, text } = this.buildUpiPaymentPayload(cleanTenantId, opts);
+    const session = this.sessions.get(cleanTenantId);
+    if (upiUrl && session?.sock) {
+      try {
+        const qrBuffer = await qrcode.toBuffer(upiUrl, { width: 512, margin: 2 });
+        const sent = await session.sock.sendMessage(safeJid, {
+          image: qrBuffer,
+          mimetype: 'image/png',
+          caption: text,
+        });
+        this.trackBotSentId(sent?.key?.id);
+        return { qrSent: true, upiUrl };
+      } catch {
+        // Fallback to text message below
+      }
+    }
+    await this.dispatchWhatsAppReply(cleanTenantId, {
+      safeJid,
+      targetKey: opts.targetKey,
+      replyText: upiUrl ? `${text}\n${upiUrl}` : text,
+    });
+    return { qrSent: false, upiUrl };
   }
 
   listWorkflows(tenantId) {
@@ -652,8 +690,7 @@ export class WhatsAppService {
       sendPaymentLink: async (_ctx, { amount, note, upiId, merchantName } = {}) => {
         if (!canonicalRemote) return;
         const safeJid = assertDirectChatJid(canonicalRemote);
-        const payText = this.buildUpiPaymentMessage(cleanTenantId, { amount, note, upiId, merchantName });
-        await this.dispatchWhatsAppReply(cleanTenantId, { safeJid, targetKey, replyText: payText });
+        await this.sendUpiPayment(cleanTenantId, safeJid, { amount, note, upiId, merchantName, targetKey });
       },
       tagLead: async (_ctx, stage) => {
         if (!canonicalRemote) return;
@@ -1265,7 +1302,7 @@ export class WhatsAppService {
     );
   }
 
-  async executeSelfChatControlCommand(cleanTenantId, slashCmd) {
+  async executeSelfChatControlCommand(cleanTenantId, slashCmd, { safeJid = null } = {}) {
     const contacts = this.listControllableChats(cleanTenantId);
     const formatContactLabel = (c) => {
       const phone = extractPhoneFromJid(c.jid) || c.jid;
@@ -1394,6 +1431,10 @@ export class WhatsAppService {
       const parts = String(slashCmd.arg || '').trim().split(/\s+/).filter(Boolean);
       const amount = parts[0] && /^\d+(?:\.\d+)?$/.test(parts[0]) ? parts.shift() : '499';
       const note = parts.join(' ') || 'Order Payment';
+      if (safeJid) {
+        const res = await this.sendUpiPayment(cleanTenantId, safeJid, { amount, note });
+        if (res.qrSent) return '';
+      }
       return this.buildUpiPaymentMessage(cleanTenantId, { amount, note });
     }
 
@@ -3365,7 +3406,8 @@ export class WhatsAppService {
           'flows_ctrl',
         ].includes(slashCmd.name)
       ) {
-        replyText = await this.executeSelfChatControlCommand(cleanTenantId, slashCmd);
+        replyText = await this.executeSelfChatControlCommand(cleanTenantId, slashCmd, { safeJid });
+        if (!replyText) return { handled: true, command: slashCmd.name, remoteJid };
       }
 
       const replyFormat = voiceAudio?.buffer
@@ -3574,14 +3616,14 @@ export class WhatsAppService {
       }
 
       const payTagMatch = String(aiResult.replyText || '').match(/\[\[PAYMENT_LINK:([^|\]]+)(?:\|([^\]]*))?\]\]/i);
+      const upiPaymentReq = payTagMatch
+        ? { amount: payTagMatch[1].trim(), note: (payTagMatch[2] || 'Order Payment').trim() }
+        : null;
       if (payTagMatch) {
-        const payBlock = this.buildUpiPaymentMessage(cleanTenantId, {
-          amount: payTagMatch[1].trim(),
-          note: (payTagMatch[2] || 'Order Payment').trim(),
-        });
-        aiResult.replyText = aiResult.replyText
-          .replace(/\[\[PAYMENT_LINK:[^\]]+\]\]/gi, `\n\n${payBlock}`)
-          .trim();
+        aiResult.replyText = aiResult.replyText.replace(/\[\[PAYMENT_LINK:[^\]]+\]\]/gi, '').trim();
+        if (!aiResult.replyText) {
+          aiResult.replyText = `Please scan the UPI QR code below to pay ₹${upiPaymentReq.amount}.`;
+        }
       }
 
       const bookingCmd = bookingCfg.enabled ? extractBookingTag(aiResult.replyText) : null;
@@ -3739,6 +3781,10 @@ export class WhatsAppService {
 
       if (vaultMediaTarget) {
         await this.sendVaultMedia(cleanTenantId, safeJid, vaultMediaTarget).catch(() => null);
+      }
+
+      if (upiPaymentReq) {
+        await this.sendUpiPayment(cleanTenantId, safeJid, upiPaymentReq).catch(() => null);
       }
 
       if (aiPublic.busyModeEnabled && !isSelfChat) {
