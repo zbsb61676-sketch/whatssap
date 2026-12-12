@@ -1,13 +1,21 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { getSessionsRoot, sanitizeTenantId } from './whatsapp.helpers.js';
+import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
 
 const MAX_PAYMENT_RECORDS = 300;
 
+export function calculatePaymentAmounts(rawBaseAmount) {
+  const numeric = Number(String(rawBaseAmount || '0').replace(/[^\d.]/g, ''));
+  const baseAmount = Number.isFinite(numeric) && numeric > 0 ? +numeric.toFixed(2) : 499;
+  const manualFee = +(baseAmount * 0.02).toFixed(2);
+  const manualTotal = +(baseAmount + manualFee).toFixed(2);
+  return { baseAmount, manualFee, manualTotal };
+}
+
 /**
- * Per-tenant UPI payment ledger & UTR verification service.
- * Tracks pending QR payment requests and prevents duplicate 12-digit UTR reuse.
+ * Per-tenant UPI payment ledger, 2% manual-review fee calculator,
+ * AI fraud/tampering flag tracker, and owner approval workflow.
  */
 export class PaymentVerifyService {
   constructor({ sessionsRoot = getSessionsRoot() } = {}) {
@@ -44,17 +52,24 @@ export class PaymentVerifyService {
     return this.readState(tenantId).payments;
   }
 
-  recordPendingPayment(tenantId, { jid, amount, note, upiId, mode = 'real' } = {}) {
+  recordPendingPayment(tenantId, { jid, amount, baseAmount, manualFee, manualTotal, note, upiId, mode = 'real', checkoutUrl = '' } = {}) {
     const state = this.readState(tenantId);
+    const calc = calculatePaymentAmounts(baseAmount ?? amount);
+    const finalManualTotal = manualTotal !== undefined ? Number(manualTotal) : calc.manualTotal;
     const entry = {
       id: `pay_${crypto.randomBytes(5).toString('hex')}`,
       jid: String(jid || ''),
-      amount: String(amount || '0'),
+      baseAmount: String(baseAmount ?? calc.baseAmount),
+      manualFee: String(manualFee ?? calc.manualFee),
+      manualTotal: String(finalManualTotal),
+      amount: String(finalManualTotal),
       note: String(note || 'Order Payment').slice(0, 100),
       upiId: String(upiId || ''),
+      checkoutUrl: String(checkoutUrl || ''),
       mode: mode === 'test' ? 'test' : 'real',
       status: 'pending',
       utr: '',
+      fraudReason: '',
       createdAt: new Date().toISOString(),
       verifiedAt: null,
     };
@@ -70,16 +85,54 @@ export class PaymentVerifyService {
     return state.payments.find((p) => p.jid === target && p.status === 'pending') || null;
   }
 
-  verifyPaymentProof(tenantId, { jid, utr, amount = '', upiId = '', statusText = 'paid' } = {}) {
+  submitPaymentProof(tenantId, { jid, utr = '', amount = '', upiId = '', statusText = 'paid', editedSuspected = false, fraudReason = '' } = {}) {
+    const state = this.readState(tenantId);
+    const pending = state.payments.find((p) => p.jid === String(jid || '') && p.status === 'pending') || null;
     const cleanUtr = String(utr || '').replace(/\D/g, '');
-    if (!/^\d{12}$/.test(cleanUtr)) {
-      return { verified: false, reason: 'invalid_utr', message: 'Please provide a valid 12-digit UPI UTR / Reference number.' };
+
+    if (editedSuspected) {
+      const reasonText = String(fraudReason || 'Possible edited or AI-generated payment screenshot detected').slice(0, 200);
+      if (pending) {
+        pending.status = 'flagged_fraud';
+        pending.utr = cleanUtr;
+        pending.fraudReason = reasonText;
+      } else {
+        state.payments.unshift({
+          id: `pay_${crypto.randomBytes(5).toString('hex')}`,
+          jid: String(jid || ''),
+          baseAmount: String(amount || '0'),
+          manualFee: '0',
+          manualTotal: String(amount || '0'),
+          amount: String(amount || '0'),
+          note: 'Flagged Screenshot',
+          upiId: String(upiId || ''),
+          mode: 'real',
+          status: 'flagged_fraud',
+          utr: cleanUtr,
+          fraudReason: reasonText,
+          createdAt: new Date().toISOString(),
+          verifiedAt: null,
+        });
+      }
+      this.writeState(tenantId, state);
+      return {
+        submitted: false,
+        flaggedFraud: true,
+        reason: 'edited_screenshot_fraud',
+        utr: cleanUtr,
+        fraudReason: reasonText,
+        payment: pending || state.payments[0],
+        message: 'This payment screenshot appears edited or tampered with. An admin has been notified for manual inspection.',
+      };
     }
 
-    const state = this.readState(tenantId);
+    if (!/^\d{12}$/.test(cleanUtr)) {
+      return { submitted: false, reason: 'invalid_utr', message: 'Please provide a valid 12-digit UPI UTR / Reference number.' };
+    }
+
     if (state.usedUtrs.includes(cleanUtr)) {
       return {
-        verified: false,
+        submitted: false,
         reason: 'duplicate_utr',
         utr: cleanUtr,
         message: `UTR ${cleanUtr} has already been used for another payment.`,
@@ -89,63 +142,100 @@ export class PaymentVerifyService {
     const statusLower = String(statusText || '').toLowerCase();
     if (statusLower && !/(paid|success|completed|successful|credited|done)/i.test(statusLower)) {
       return {
-        verified: false,
+        submitted: false,
         reason: 'payment_not_successful',
         utr: cleanUtr,
         message: `Payment status "${statusText}" is not confirmed as paid.`,
       };
     }
 
-    const pending = state.payments.find((p) => p.jid === String(jid || '') && p.status === 'pending') || null;
-
     if (pending && amount) {
-      const expectedNum = Number(String(pending.amount).replace(/[^\d.]/g, ''));
+      const expectedNum = Number(String(pending.manualTotal || pending.amount).replace(/[^\d.]/g, ''));
       const actualNum = Number(String(amount).replace(/[^\d.]/g, ''));
       if (Number.isFinite(expectedNum) && Number.isFinite(actualNum) && actualNum > 0 && actualNum < expectedNum) {
         return {
-          verified: false,
+          submitted: false,
           reason: 'amount_mismatch',
           utr: cleanUtr,
-          message: `Paid amount ₹${actualNum} is less than requested ₹${expectedNum}.`,
+          message: `Manual review requires ₹${expectedNum} (includes 2% manual review fee), but screenshot shows ₹${actualNum}.`,
         };
       }
     }
 
     if (pending && upiId && pending.upiId && !pending.upiId.toLowerCase().includes(upiId.toLowerCase()) && !upiId.toLowerCase().includes(pending.upiId.toLowerCase())) {
       return {
-        verified: false,
+        submitted: false,
         reason: 'upi_mismatch',
         utr: cleanUtr,
         message: `Payee UPI ID (${upiId}) does not match expected (${pending.upiId}).`,
       };
     }
 
-    const nowIso = new Date().toISOString();
     if (pending) {
-      pending.status = 'verified';
+      pending.status = 'awaiting_approval';
       pending.utr = cleanUtr;
-      pending.verifiedAt = nowIso;
     } else {
       state.payments.unshift({
         id: `pay_${crypto.randomBytes(5).toString('hex')}`,
         jid: String(jid || ''),
+        baseAmount: String(amount || ''),
+        manualFee: '0',
+        manualTotal: String(amount || ''),
         amount: String(amount || ''),
-        note: 'Verified via UTR',
+        note: 'Manual Proof Submitted',
         upiId: String(upiId || ''),
         mode: 'real',
-        status: 'verified',
+        status: 'awaiting_approval',
         utr: cleanUtr,
-        createdAt: nowIso,
-        verifiedAt: nowIso,
+        fraudReason: '',
+        createdAt: new Date().toISOString(),
+        verifiedAt: null,
       });
       state.payments = state.payments.slice(0, MAX_PAYMENT_RECORDS);
     }
 
-    state.usedUtrs.push(cleanUtr);
+    this.writeState(tenantId, state);
+    return {
+      submitted: true,
+      awaitingApproval: true,
+      utr: cleanUtr,
+      payment: pending || state.payments[0],
+    };
+  }
+
+  approvePayment(tenantId, utrOrId) {
+    const key = String(utrOrId || '').trim();
+    if (!key) throw new ValidationError('Provide a UTR or Payment ID to approve');
+    const state = this.readState(tenantId);
+    const target = state.payments.find(
+      (p) => (p.utr === key || p.id === key) && (p.status === 'awaiting_approval' || p.status === 'pending' || p.status === 'flagged_fraud')
+    );
+    if (!target) {
+      throw new ValidationError(`No pending payment found for "${key}"`, 404);
+    }
+    if (target.utr && state.usedUtrs.includes(target.utr)) {
+      throw new ValidationError(`UTR ${target.utr} was already approved previously`, 409);
+    }
+    target.status = 'verified';
+    target.verifiedAt = new Date().toISOString();
+    if (target.utr) state.usedUtrs.push(target.utr);
     if (state.usedUtrs.length > 1000) state.usedUtrs = state.usedUtrs.slice(-1000);
     this.writeState(tenantId, state);
+    return { approved: true, payment: target };
+  }
 
-    return { verified: true, utr: cleanUtr, payment: pending || state.payments[0] };
+  rejectPayment(tenantId, utrOrId, reason = 'Payment not received in bank') {
+    const key = String(utrOrId || '').trim();
+    if (!key) throw new ValidationError('Provide a UTR or Payment ID to reject');
+    const state = this.readState(tenantId);
+    const target = state.payments.find((p) => p.utr === key || p.id === key);
+    if (!target) {
+      throw new ValidationError(`Payment "${key}" not found`, 404);
+    }
+    target.status = 'rejected';
+    target.fraudReason = String(reason || 'Rejected by owner').slice(0, 200);
+    this.writeState(tenantId, state);
+    return { rejected: true, payment: target };
   }
 
   deleteTenant(tenantId) {

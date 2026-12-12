@@ -41,10 +41,11 @@ import { CatalogService, catalogService } from './catalog.service.js';
 import { OrderLookupService, orderLookupService, extractOrderQueryId } from './order.service.js';
 import { documentService } from './document.service.js';
 import { imageGenerationService } from './image.service.js';
+import { buildPaymentBillPdfBuffer } from './invoice.service.js';
 import { linkService } from './link.service.js';
 import { MediaVaultService } from './media.vault.service.js';
 import { MessagePacer } from './message.pacer.js';
-import { PaymentVerifyService } from './payment.verify.service.js';
+import { calculatePaymentAmounts, PaymentVerifyService } from './payment.verify.service.js';
 import {
   BUSY_PRESETS,
   extractGeneratedImageTag,
@@ -566,26 +567,35 @@ export class WhatsAppService {
     return { unblocked: true, spamBlockedSenders: next };
   }
 
-  buildUpiPaymentPayload(tenantId, { amount = '499', note = 'Order Payment', upiId = '', merchantName = '', mode = '' } = {}) {
+  buildUpiPaymentPayload(tenantId, { amount = '499', note = 'Order Payment', upiId = '', merchantName = '', mode = '', checkoutUrl = '' } = {}) {
     const cfg = this.nemotron.getConfig(tenantId);
     const effectiveMode = (mode || cfg.upiMode) === 'test' ? 'test' : 'real';
     const isTest = effectiveMode === 'test';
     const pa = isTest ? 'test@upi' : String(upiId || cfg.upiId || '').trim();
     const pn = isTest ? 'Test Merchant (Sandbox)' : String(merchantName || cfg.merchantName || 'WhatsApp AI Studio').trim();
-    const am = String(amount || '0').replace(/[^\d.]/g, '') || '499';
+    const { baseAmount, manualFee, manualTotal } = calculatePaymentAmounts(amount);
     const tn = String(note || 'Order Payment').trim().slice(0, 80);
     if (!pa) {
       return {
         upiUrl: null,
         mode: effectiveMode,
-        text: `💳 *Payment Request*\nAmount: ₹${am}\nNote: ${tn}\n_(Set your UPI ID in AI & Automation settings to generate a scannable UPI QR code.)_`,
+        baseAmount,
+        manualFee,
+        manualTotal,
+        pn,
+        tn,
+        text: `💳 *Payment Request*\nBase Amount: ₹${baseAmount}\nManual Review (+2%): ₹${manualTotal}\nNote: ${tn}\n_(Set your UPI ID in AI & Automation settings to generate a scannable UPI QR code.)_`,
       };
     }
-    const upiUrl = `upi://pay?pa=${pa}&pn=${encodeURIComponent(pn)}&am=${encodeURIComponent(am)}&cu=INR&tn=${encodeURIComponent(tn)}`;
+    const upiUrl = `upi://pay?pa=${pa}&pn=${encodeURIComponent(pn)}&am=${encodeURIComponent(String(manualTotal))}&cu=INR&tn=${encodeURIComponent(tn)}`;
+    const autoLine = checkoutUrl
+      ? `1️⃣ *Instant Auto-Verified Checkout (0% Fee):* ₹${baseAmount}\n${checkoutUrl}`
+      : `1️⃣ *Instant Auto-Verified (ZapUPI / 0% Fee):* ₹${baseAmount} _(ask for instant checkout link)_`;
+    const manualLine = `2️⃣ *Manual UPI QR Review (+2% Fee):* Base ₹${baseAmount} + ₹${manualFee} (2% fee) = *₹${manualTotal}*\nPayee: ${pn} · UPI ID: \`${pa}\``;
     const text = isTest
-      ? `🧪 *[TEST PAYMENT MODE — Sandbox]*\nPayee: ${pn}\nUPI ID: \`${pa}\`\nAmount: ₹${am}\nNote: ${tn}\n\n_(Test mode is ON: switch Payment Mode to Real/Live in AI & Automation to collect actual UPI payments.)_`
-      : `💳 *UPI Payment Request*\nPayee: ${pn}\nUPI ID: \`${pa}\`\nAmount: ₹${am}\nNote: ${tn}\n\nScan the QR code with GPay, PhonePe, Paytm, or BHIM to pay.`;
-    return { upiUrl, text, pa, pn, am, tn, mode: effectiveMode };
+      ? `🧪 *[TEST PAYMENT MODE — Sandbox]*\nNote: ${tn}\n\n${autoLine}\n\n${manualLine}\n\n_(Test mode is ON: switch Payment Mode to Real/Live in AI & Automation for actual payments.)_`
+      : `💳 *Payment Options*\nNote: ${tn}\n\n${autoLine}\n\n${manualLine}\n\nScan the QR code below with GPay, PhonePe, Paytm, or BHIM, then send your *12-digit UTR* or *payment screenshot*.`;
+    return { upiUrl, text, pa, pn, am: String(manualTotal), baseAmount, manualFee, manualTotal, tn, mode: effectiveMode };
   }
 
   buildUpiPaymentMessage(tenantId, opts = {}) {
@@ -595,6 +605,81 @@ export class WhatsAppService {
 
   listPayments(tenantId) {
     return this.paymentVerify.listPayments(sanitizeTenantId(tenantId));
+  }
+
+  notifyPaymentFraud(cleanTenantId, safeJid, proofResult) {
+    const customerPhone = extractPhoneFromJid(safeJid) || safeJid;
+    const reason = proofResult?.fraudReason || 'Possible edited or AI-generated screenshot detected';
+    this.alerts?.recordAlert?.({
+      type: 'payment_fraud_suspected',
+      severity: 'critical',
+      tenantId: cleanTenantId,
+      message: `Suspected edited/AI payment screenshot from +${customerPhone} (UTR: ${proofResult?.utr || 'N/A'}): ${reason}`,
+    });
+    this.emitToTenant(cleanTenantId, 'whatsapp:payment_fraud', {
+      tenantId: cleanTenantId,
+      sender: customerPhone,
+      utr: proofResult?.utr || '',
+      reason,
+      timestamp: this.formatTimestamp(),
+    });
+    const session = this.sessions.get(cleanTenantId);
+    const ownerNum = session?.phoneNumber;
+    if (session?.sock && ownerNum) {
+      session.sock
+        .sendMessage(toWhatsAppChatId(ownerNum), {
+          text: `🚨 *FRAUD ALERT: Suspected Edited/AI Payment Screenshot*\nFrom: +${customerPhone}\nUTR: ${proofResult?.utr || 'N/A'}\nAI Analysis: ${reason}\n\nDo NOT deliver order unless bank credit is confirmed.`,
+        })
+        .catch(() => null);
+    }
+  }
+
+  notifyOwnerPaymentProof(cleanTenantId, safeJid, proofResult) {
+    const session = this.sessions.get(cleanTenantId);
+    const ownerNum = session?.phoneNumber;
+    if (session?.sock && ownerNum && proofResult?.payment) {
+      const p = proofResult.payment;
+      const customerPhone = extractPhoneFromJid(safeJid) || safeJid;
+      session.sock
+        .sendMessage(toWhatsAppChatId(ownerNum), {
+          text: `⏳ *Manual Payment Proof Received*\nFrom: +${customerPhone}\nAmount: ₹${p.manualTotal || p.amount}\nUTR: \`${proofResult.utr}\`\nNote: ${p.note}\n\nCheck your UPI app & reply:\n\`/approve ${proofResult.utr}\`\nor\n\`/reject ${proofResult.utr}\``,
+        })
+        .catch(() => null);
+    }
+  }
+
+  async approvePayment(tenantId, utrOrId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.paymentVerify.approvePayment(cleanTenantId, utrOrId);
+    this.handleVerifiedPayment(cleanTenantId, res.payment.jid, {
+      verified: true,
+      utr: res.payment.utr || res.payment.id,
+      payment: res.payment,
+    });
+    const session = this.sessions.get(cleanTenantId);
+    if (session?.sock && res.payment.jid) {
+      await this.dispatchWhatsAppReply(cleanTenantId, {
+        safeJid: assertDirectChatJid(res.payment.jid),
+        replyText: `✅ *Payment Confirmed!*\nAmount: ₹${res.payment.manualTotal || res.payment.amount}\nUTR: \`${res.payment.utr || res.payment.id}\`\nNote: ${res.payment.note}\n\nThank you for your payment!`,
+        skipQuietHours: true,
+      }).catch(() => null);
+    }
+    return res;
+  }
+
+  async rejectPayment(tenantId, utrOrId, reason = 'Payment not received in bank') {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.paymentVerify.rejectPayment(cleanTenantId, utrOrId, reason);
+    this.onStateMutated?.();
+    const session = this.sessions.get(cleanTenantId);
+    if (session?.sock && res.payment.jid) {
+      await this.dispatchWhatsAppReply(cleanTenantId, {
+        safeJid: assertDirectChatJid(res.payment.jid),
+        replyText: `❌ *Payment Not Approved*\nUTR: \`${res.payment.utr || res.payment.id}\`\nReason: ${res.payment.fraudReason || reason}\n\nPlease verify your transaction and send a valid screenshot/UTR.`,
+        skipQuietHours: true,
+      }).catch(() => null);
+    }
+    return res;
   }
 
   handleVerifiedPayment(cleanTenantId, safeJid, proofResult) {
@@ -612,7 +697,7 @@ export class WhatsAppService {
       const customerPhone = extractPhoneFromJid(safeJid) || safeJid;
       session.sock
         .sendMessage(toWhatsAppChatId(ownerNum), {
-          text: `✅ *UPI Payment Verified*\nFrom: +${customerPhone}\nAmount: ₹${p.amount || '?'}\nUTR: \`${proofResult.utr}\`\nNote: ${p.note || 'Order Payment'}`,
+          text: `✅ *UPI Payment Approved*\nFrom: +${customerPhone}\nAmount: ₹${p.manualTotal || p.amount}\nUTR: \`${proofResult.utr}\`\nNote: ${p.note || 'Order Payment'}`,
         })
         .catch(() => null);
     }
@@ -624,18 +709,41 @@ export class WhatsAppService {
     const safeJid = String(jidOrPhone || '').includes('@')
       ? assertDirectChatJid(stripDeviceFromJid(jidOrPhone))
       : assertDirectChatJid(toWhatsAppChatId(jidOrPhone));
-    const { upiUrl, text, pa, am, tn, mode } = this.buildUpiPaymentPayload(cleanTenantId, opts);
-    if (pa) {
-      this.paymentVerify.recordPendingPayment(cleanTenantId, {
-        jid: safeJid,
-        amount: am,
-        note: tn,
-        upiId: pa,
-        mode,
-      });
-      this.onStateMutated?.();
-    }
+    const { upiUrl, text, pa, pn, baseAmount, manualFee, manualTotal, tn, mode } = this.buildUpiPaymentPayload(cleanTenantId, opts);
+    const pending = this.paymentVerify.recordPendingPayment(cleanTenantId, {
+      jid: safeJid,
+      baseAmount,
+      manualFee,
+      manualTotal,
+      note: tn,
+      upiId: pa,
+      mode,
+      checkoutUrl: opts.checkoutUrl || '',
+    });
+    this.onStateMutated?.();
+
     const session = this.sessions.get(cleanTenantId);
+    // 1. Send itemized PDF Bill first
+    if (session?.sock) {
+      try {
+        const billPdf = buildPaymentBillPdfBuffer({
+          ...pending,
+          merchantName: pn,
+          customerLabel: `+${extractPhoneFromJid(safeJid) || safeJid}`,
+        });
+        const sentBill = await session.sock.sendMessage(safeJid, {
+          document: billPdf,
+          fileName: `bill_${pending.id}.pdf`,
+          mimetype: 'application/pdf',
+          caption: `📄 *Bill #${pending.id}*\nBase: ₹${baseAmount} · Manual Review (+2%): ₹${manualTotal}`,
+        });
+        this.trackBotSentId(sentBill?.key?.id);
+      } catch {
+        // Continue to payment link/QR if PDF send fails
+      }
+    }
+
+    // 2. Then send Payment QR + both payment options
     if (upiUrl && session?.sock) {
       try {
         const qrBuffer = await qrcode.toBuffer(upiUrl, { width: 512, margin: 2 });
@@ -645,7 +753,7 @@ export class WhatsAppService {
           caption: text,
         });
         this.trackBotSentId(sent?.key?.id);
-        return { qrSent: true, upiUrl };
+        return { qrSent: true, billSent: true, paymentId: pending.id, upiUrl, baseAmount, manualFee, manualTotal };
       } catch {
         // Fallback to text message below
       }
@@ -655,7 +763,7 @@ export class WhatsAppService {
       targetKey: opts.targetKey,
       replyText: upiUrl ? `${text}\n${upiUrl}` : text,
     });
-    return { qrSent: false, upiUrl };
+    return { qrSent: false, billSent: true, paymentId: pending.id, upiUrl, baseAmount, manualFee, manualTotal };
   }
 
   listWorkflows(tenantId) {
@@ -1484,6 +1592,30 @@ export class WhatsAppService {
         if (res.qrSent) return '';
       }
       return this.buildUpiPaymentMessage(cleanTenantId, { amount, note });
+    }
+
+    if (slashCmd.name === 'approve_payment') {
+      const utrOrId = String(slashCmd.arg || '').trim();
+      if (!utrOrId) return 'Usage: `/approve <12-digit-utr-or-pay-id>`';
+      try {
+        const res = await this.approvePayment(cleanTenantId, utrOrId);
+        return `✅ Approved payment *${res.payment.id}* (₹${res.payment.manualTotal || res.payment.amount}, UTR: \`${res.payment.utr || '-'}\`). Customer notified!`;
+      } catch (err) {
+        return `⚠️ ${err?.message || 'Could not approve payment'}`;
+      }
+    }
+
+    if (slashCmd.name === 'reject_payment') {
+      const parts = String(slashCmd.arg || '').trim().split(/\s+/).filter(Boolean);
+      const utrOrId = parts.shift() || '';
+      const reason = parts.join(' ') || 'Payment not received in bank';
+      if (!utrOrId) return 'Usage: `/reject <12-digit-utr-or-pay-id> [reason]`';
+      try {
+        const res = await this.rejectPayment(cleanTenantId, utrOrId, reason);
+        return `❌ Rejected payment *${res.payment.id}* (UTR: \`${res.payment.utr || '-'}\`). Customer notified.`;
+      } catch (err) {
+        return `⚠️ ${err?.message || 'Could not reject payment'}`;
+      }
     }
 
     if (slashCmd.name === 'flows_ctrl') {
@@ -2811,6 +2943,8 @@ export class WhatsAppService {
       'ai_toggle',
       'flows_ctrl',
       'pay',
+      'approve_payment',
+      'reject_payment',
     ]);
     const isDirectCommand =
       slashCmd &&
@@ -3452,6 +3586,9 @@ export class WhatsAppService {
           'tag_chat',
           'ai_toggle',
           'flows_ctrl',
+          'pay',
+          'approve_payment',
+          'reject_payment',
         ].includes(slashCmd.name)
       ) {
         replyText = await this.executeSelfChatControlCommand(cleanTenantId, slashCmd, { safeJid });
@@ -3586,16 +3723,16 @@ export class WhatsAppService {
       if (pendingPayment && !mediaPayload) {
         const utrMatch = String(combinedText || '').match(/\b(\d{12})\b/);
         if (utrMatch) {
-          const proof = this.paymentVerify.verifyPaymentProof(cleanTenantId, {
+          const proof = this.paymentVerify.submitPaymentProof(cleanTenantId, {
             jid: safeJid,
             utr: utrMatch[1],
             statusText: 'paid',
           });
-          const replyMsg = proof.verified
-            ? `✅ *Payment Confirmed!*\nAmount: ₹${proof.payment.amount}\nUTR: \`${proof.utr}\`\nNote: ${proof.payment.note}\n\nThank you for your payment!`
-            : `⚠️ *Payment Verification Failed:* ${proof.message}`;
-          if (proof.verified) {
-            this.handleVerifiedPayment(cleanTenantId, safeJid, proof);
+          const replyMsg = proof.awaitingApproval
+            ? `⏳ *Payment Proof Received!*\nUTR: \`${proof.utr}\`\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount} (includes 2% manual review fee)\n\nOur team is verifying the bank credit and will confirm shortly.`
+            : `⚠️ *Payment Verification Issue:* ${proof.message}`;
+          if (proof.awaitingApproval) {
+            this.notifyOwnerPaymentProof(cleanTenantId, safeJid, proof);
           }
           await this.dispatchWhatsAppReply(cleanTenantId, {
             safeJid,
@@ -3605,12 +3742,12 @@ export class WhatsAppService {
             skipQuietHours: aiPublic.skipQuietHours,
           });
           delivered = true;
-          return { replied: true, paymentVerified: proof.verified, utr: proof.utr };
+          return { replied: true, awaitingApproval: Boolean(proof.awaitingApproval), utr: proof.utr };
         }
       }
       if (pendingPayment && mediaPayload?.kind === 'image') {
         contextParts.push(
-          `[PAYMENT_PROOF_CHECK: Customer has a pending ₹${pendingPayment.amount} UPI payment to ${pendingPayment.upiId}. If this image is a UPI payment screenshot, read the status (Paid/Success/Failed), amount, 12-digit UTR/UPI Ref No, and payee UPI ID, and include [[VERIFY_PAYMENT:<status>|<amount>|<12_digit_utr>|<payee_upi>]] once in your reply.]`
+          `[PAYMENT_PROOF_CHECK: Customer has a pending ₹${pendingPayment.manualTotal || pendingPayment.amount} manual-review UPI payment to ${pendingPayment.upiId}. Inspect this image carefully for ANY signs of Photoshop editing, pasted/misaligned fonts, AI-generated artifacts, or altered UTR/amount. Include [[VERIFY_PAYMENT:<status>|<amount>|<12_digit_utr>|<payee_upi>|<edited_yes_or_no>|<short_fraud_reason>]] once in your reply.]`
         );
       }
       if (fullAiConfig.orderLookupEnabled && fullAiConfig.orderLookupUrl && !mediaPayload) {
@@ -3709,16 +3846,22 @@ export class WhatsAppService {
       if (verifyMatch) {
         aiResult.replyText = aiResult.replyText.replace(/\[\[VERIFY_PAYMENT:[^\]]+\]\]/gi, '').trim();
         const parts = verifyMatch[1].split('|').map((s) => s.trim());
-        const proof = this.paymentVerify.verifyPaymentProof(cleanTenantId, {
+        const editedFlag = /^(yes|true|edited|fake|ai|tampered)$/i.test(parts[4] || '');
+        const proof = this.paymentVerify.submitPaymentProof(cleanTenantId, {
           jid: safeJid,
           statusText: parts[0] || '',
           amount: parts[1] || '',
           utr: parts[2] || '',
           upiId: parts[3] || '',
+          editedSuspected: editedFlag,
+          fraudReason: parts[5] || '',
         });
-        if (proof.verified) {
-          this.handleVerifiedPayment(cleanTenantId, safeJid, proof);
-          aiResult.replyText = `✅ *Payment Confirmed!*\nAmount: ₹${proof.payment.amount}\nUTR: \`${proof.utr}\`\n\nThank you for your payment!`;
+        if (proof.flaggedFraud) {
+          this.notifyPaymentFraud(cleanTenantId, safeJid, proof);
+          aiResult.replyText = `🚨 *Verification Flagged:* ${proof.message}`;
+        } else if (proof.awaitingApproval) {
+          this.notifyOwnerPaymentProof(cleanTenantId, safeJid, proof);
+          aiResult.replyText = `⏳ *Payment Screenshot Received!*\nUTR: \`${proof.utr}\`\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\n\nWaiting for owner confirmation.`;
         } else {
           aiResult.replyText = `⚠️ *Payment Verification Issue:* ${proof.message}`;
         }

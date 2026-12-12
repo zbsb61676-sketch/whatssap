@@ -2048,11 +2048,58 @@ export default function App() {
                     style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, gap: 8, flexWrap: 'wrap' }}
                   >
                     <span>
-                      <strong>₹{p.amount}</strong> · {p.note} ({p.jid?.split('@')[0]})
+                      <strong>₹{p.manualTotal || p.amount}</strong> (Base ₹{p.baseAmount || p.amount}) · {p.note} ({p.jid?.split('@')[0]})
                     </span>
-                    <span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       {p.status === 'verified' ? (
                         <span className="badge badge-success">✓ Verified · UTR {p.utr}</span>
+                      ) : p.status === 'flagged_fraud' ? (
+                        <span className="badge badge-danger">🚨 Fraud Flagged · {p.fraudReason || 'Edited'}</span>
+                      ) : p.status === 'rejected' ? (
+                        <span className="badge badge-danger">✕ Rejected</span>
+                      ) : p.status === 'awaiting_approval' ? (
+                        <>
+                          <span className="badge badge-info">⏳ UTR {p.utr}</span>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() =>
+                              runAction(`approve-${p.id}`, async () => {
+                                const r = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/whatsapp/payments/${encodeURIComponent(p.id)}/approve`, {
+                                  method: 'POST',
+                                  credentials: 'include',
+                                  headers: { 'x-tenant-id': tenantId },
+                                });
+                                const j = await r.json();
+                                if (!r.ok || !j.status) throw new Error(j.error || 'Approve failed');
+                                setUpiPayments((prev) => prev.map((x) => (x.id === p.id ? j.data.payment : x)));
+                                setFeedback({ type: 'success', text: `Approved payment ${p.id} and notified customer.` });
+                              })
+                            }
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            onClick={() =>
+                              runAction(`reject-${p.id}`, async () => {
+                                const r = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/whatsapp/payments/${encodeURIComponent(p.id)}/reject`, {
+                                  method: 'POST',
+                                  credentials: 'include',
+                                  headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+                                  body: JSON.stringify({ reason: 'Payment not received in bank' }),
+                                });
+                                const j = await r.json();
+                                if (!r.ok || !j.status) throw new Error(j.error || 'Reject failed');
+                                setUpiPayments((prev) => prev.map((x) => (x.id === p.id ? j.data.payment : x)));
+                                setFeedback({ type: 'info', text: `Rejected payment ${p.id}.` });
+                              })
+                            }
+                          >
+                            Reject
+                          </button>
+                        </>
                       ) : (
                         <span className="badge badge-warn">⏳ Pending UTR</span>
                       )}

@@ -533,6 +533,24 @@ export const createWhatsAppController = (service = defaultService) => ({
     return res.json({ status: true, data: service.listPayments(req.tenantId) });
   },
 
+  approvePayment: async (req, res, next) => {
+    try {
+      const result = await service.approvePayment(req.tenantId, req.params.id);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  rejectPayment: async (req, res, next) => {
+    try {
+      const result = await service.rejectPayment(req.tenantId, req.params.id, req.body?.reason);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   listWorkflows: (req, res) => {
     return res.json({ status: true, data: service.listWorkflows(req.tenantId) });
   },

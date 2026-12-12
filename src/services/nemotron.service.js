@@ -160,6 +160,12 @@ export const parseSlashCommand = (rawText) => {
   if (rawCmd === 'pay' || rawCmd === 'upi') {
     return { name: 'pay', arg };
   }
+  if (rawCmd === 'approve') {
+    return { name: 'approve_payment', arg };
+  }
+  if (rawCmd === 'reject') {
+    return { name: 'reject_payment', arg };
+  }
   if (rawCmd === 'chats' || rawCmd === 'contacts' || rawCmd === 'list') {
     return { name: 'chats', arg };
   }

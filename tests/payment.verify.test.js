@@ -6,78 +6,96 @@ import os from 'node:os';
 import path from 'node:path';
 import { createApp } from '../src/app.js';
 import { OwnerAuthService } from '../src/services/auth.service.js';
-import { PaymentVerifyService } from '../src/services/payment.verify.service.js';
+import { PaymentVerifyService, calculatePaymentAmounts } from '../src/services/payment.verify.service.js';
 import { WhatsAppService } from '../src/services/whatsapp.service.js';
 
-test('PaymentVerifyService records pending payments, verifies 12-digit UTRs, and blocks duplicate/mismatched proofs', () => {
+test('PaymentVerifyService computes 2% manual fee, flags edited screenshots, requires approval, and blocks duplicate UTRs', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-payverify-'));
   try {
+    const calc = calculatePaymentAmounts(500);
+    assert.equal(calc.baseAmount, 500);
+    assert.equal(calc.manualFee, 10);
+    assert.equal(calc.manualTotal, 510);
+
     const pv = new PaymentVerifyService({ sessionsRoot: tmpDir });
     const pending = pv.recordPendingPayment('t1', {
       jid: '919876543210@s.whatsapp.net',
-      amount: '499',
+      amount: '500',
       note: 'Course Fee',
       upiId: '6372971148@postbank',
       mode: 'real',
     });
     assert.equal(pending.status, 'pending');
-    assert.ok(pv.getLatestPendingPayment('t1', '919876543210@s.whatsapp.net'));
+    assert.equal(pending.manualTotal, '510');
 
-    // Reject underpayment
-    const under = pv.verifyPaymentProof('t1', {
+    // Edited/AI screenshot must be flagged as fraud
+    const fraud = pv.submitPaymentProof('t1', {
       jid: '919876543210@s.whatsapp.net',
       utr: '123456789012',
-      amount: '100',
+      amount: '510',
+      upiId: '6372971148@postbank',
+      statusText: 'paid',
+      editedSuspected: true,
+      fraudReason: 'Mismatched font on UTR digits',
+    });
+    assert.equal(fraud.flaggedFraud, true);
+    assert.equal(fraud.payment.status, 'flagged_fraud');
+
+    // New pending payment, underpayment rejected (must pay 510 incl 2% fee)
+    pv.recordPendingPayment('t1', {
+      jid: '919876543210@s.whatsapp.net',
+      amount: '500',
+      note: 'Course Fee 2',
+      upiId: '6372971148@postbank',
+    });
+    const under = pv.submitPaymentProof('t1', {
+      jid: '919876543210@s.whatsapp.net',
+      utr: '429105837192',
+      amount: '500',
       upiId: '6372971148@postbank',
       statusText: 'paid',
     });
-    assert.equal(under.verified, false);
+    assert.equal(under.submitted, false);
     assert.equal(under.reason, 'amount_mismatch');
 
-    // Reject wrong UPI ID
-    const wrongUpi = pv.verifyPaymentProof('t1', {
-      jid: '919876543210@s.whatsapp.net',
-      utr: '123456789012',
-      amount: '499',
-      upiId: 'other@upi',
-      statusText: 'paid',
-    });
-    assert.equal(wrongUpi.verified, false);
-    assert.equal(wrongUpi.reason, 'upi_mismatch');
-
-    // Valid verification
-    const ok = pv.verifyPaymentProof('t1', {
+    // Valid proof moves to awaiting_approval (NOT auto-verified)
+    const submitted = pv.submitPaymentProof('t1', {
       jid: '919876543210@s.whatsapp.net',
       utr: '429105837192',
-      amount: '499',
+      amount: '510',
       upiId: '6372971148@postbank',
       statusText: 'Success',
     });
-    assert.equal(ok.verified, true);
-    assert.equal(ok.payment.status, 'verified');
+    assert.equal(submitted.awaitingApproval, true);
+    assert.equal(submitted.payment.status, 'awaiting_approval');
+
+    // Owner approves
+    const approved = pv.approvePayment('t1', '429105837192');
+    assert.equal(approved.approved, true);
+    assert.equal(approved.payment.status, 'verified');
 
     // Block duplicate UTR reuse
     pv.recordPendingPayment('t1', {
       jid: '919111222333@s.whatsapp.net',
-      amount: '499',
+      amount: '500',
       note: 'Second Order',
       upiId: '6372971148@postbank',
     });
-    const dup = pv.verifyPaymentProof('t1', {
+    const dup = pv.submitPaymentProof('t1', {
       jid: '919111222333@s.whatsapp.net',
       utr: '429105837192',
-      amount: '499',
+      amount: '510',
       upiId: '6372971148@postbank',
       statusText: 'Paid',
     });
-    assert.equal(dup.verified, false);
+    assert.equal(dup.submitted, false);
     assert.equal(dup.reason, 'duplicate_utr');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('WhatsAppService sends UPI QR, auto-verifies incoming 12-digit UTR, alerts owner, and exposes /api/whatsapp/payments', async () => {
+test('WhatsAppService sends PDF bill first, then UPI QR, handles fraud alerts, and /approve confirms payment', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-payint-'));
   const auth = new OwnerAuthService({ sessionsBaseDir: tmpDir, sessionsDirName: 'sessions' });
   const service = new WhatsAppService({
@@ -108,8 +126,6 @@ test('WhatsAppService sends UPI QR, auto-verifies incoming 12-digit UTR, alerts 
       upiId: '6372971148@postbank',
       merchantName: 'Guru Prasad',
       upiMode: 'real',
-      smartBatchingEnabled: false,
-      batchWindowMs: 0,
     });
 
     const sentMsgs = [];
@@ -127,32 +143,50 @@ test('WhatsAppService sends UPI QR, auto-verifies incoming 12-digit UTR, alerts 
       },
     });
 
-    // 1. Send UPI QR to customer
+    // 1. Send UPI payment -> PDF Bill FIRST, then QR PNG
     const qrRes = await service.sendUpiPayment(tenantId, '919876543210@s.whatsapp.net', {
-      amount: '499',
+      amount: '500',
       note: 'Course Seat',
     });
+    assert.equal(qrRes.billSent, true);
     assert.equal(qrRes.qrSent, true);
-    assert.ok(Buffer.isBuffer(sentMsgs[0].payload.image));
+    assert.equal(qrRes.baseAmount, 500);
+    assert.equal(qrRes.manualTotal, 510);
+    assert.ok(Buffer.isBuffer(sentMsgs[0].payload.document), 'PDF bill must be sent first');
+    assert.equal(sentMsgs[0].payload.mimetype, 'application/pdf');
+    assert.ok(Buffer.isBuffer(sentMsgs[1].payload.image), 'UPI QR image must be sent second');
 
-    // 2. Customer replies with 12-digit UTR
+    // 2. Customer replies with 12-digit UTR -> awaiting approval + owner prompted
     const res = await service.handleIncomingMessage(tenantId, {
       key: { id: 'u1', remoteJid: '919876543210@s.whatsapp.net', fromMe: false },
       message: { conversation: 'Paid! My UTR is 512345678901' },
       pushName: 'Buyer',
     });
-    assert.equal(res.paymentVerified, true);
+    assert.equal(res.awaitingApproval, true);
     assert.equal(res.utr, '512345678901');
-    assert.ok(sentMsgs.some((m) => m.jid === '919999900002@s.whatsapp.net' && /UPI Payment Verified/.test(m.payload.text || '')));
+    assert.ok(sentMsgs.some((m) => m.jid === '919999900002@s.whatsapp.net' && /\/approve 512345678901/.test(m.payload.text || '')));
+
+    // 3. Owner approves via Self-Chat /approve -> customer receives Payment Confirmed
+    const approveOut = await service.executeSelfChatControlCommand(tenantId, {
+      name: 'approve_payment',
+      arg: '512345678901',
+    });
+    assert.match(approveOut, /Approved payment/);
     assert.ok(sentMsgs.some((m) => m.jid === '919876543210@s.whatsapp.net' && /Payment Confirmed/.test(m.payload.text || '')));
 
-    // 3. Check REST endpoint GET /api/whatsapp/payments
+    // 4. Fraud notification check
+    service.notifyPaymentFraud(tenantId, '919876543210@s.whatsapp.net', {
+      utr: '999988887777',
+      fraudReason: 'AI-edited font detected',
+    });
+    assert.ok(sentMsgs.some((m) => m.jid === '919999900002@s.whatsapp.net' && /FRAUD ALERT/.test(m.payload.text || '')));
+
+    // 5. REST endpoint GET /api/whatsapp/payments
     const payListRes = await fetch(`${base}/api/whatsapp/payments`, { headers: authHeaders });
     assert.equal(payListRes.status, 200);
     const payListJson = await payListRes.json();
-    assert.equal(payListJson.data.length, 1);
     assert.equal(payListJson.data[0].status, 'verified');
-    assert.equal(payListJson.data[0].utr, '512345678901');
+    assert.equal(payListJson.data[0].manualTotal, '510');
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

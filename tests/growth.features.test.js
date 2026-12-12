@@ -76,9 +76,9 @@ test('Website widget, UPI payment links, Flow presets, multi-language config, an
     assert.equal(cfg.upiId, 'studio@okicici');
     assert.equal(cfg.autoLanguageMatch, true);
 
-    const payMsg = service.buildUpiPaymentMessage(tenantId, { amount: '499', note: 'Pro Plan' });
+    const payMsg = service.buildUpiPaymentMessage(tenantId, { amount: '500', note: 'Pro Plan' });
     assert.match(payMsg, /upi:\/\/pay\?pa=studio@okicici/);
-    assert.match(payMsg, /am=499/);
+    assert.match(payMsg, /am=510/);
     assert.doesNotMatch(payMsg, /TEST PAYMENT MODE/);
 
     service.nemotron.updateConfig(tenantId, { upiMode: 'test' });
@@ -142,13 +142,13 @@ test('Website widget, UPI payment links, Flow presets, multi-language config, an
     const unblockJson = await unblockRes.json();
     assert.equal(unblockJson.data.spamBlockedSenders.length, 0);
 
-    // 4. Self-chat /pay slash command
+    // 4. Self-chat /pay slash command (with 2% manual review fee: 300 -> 306)
     const selfPayReply = await service.executeSelfChatControlCommand(tenantId, {
       name: 'pay',
-      arg: '299 Order #55',
+      arg: '300 Order #55',
     });
     assert.match(selfPayReply, /upi:\/\/pay\?pa=studio@okicici/);
-    assert.match(selfPayReply, /am=299/);
+    assert.match(selfPayReply, /am=306/);
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });
