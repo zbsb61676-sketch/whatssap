@@ -501,6 +501,8 @@ export class NemotronService {
       upiId: String(config.upiId || '').trim(),
       merchantName: String(config.merchantName || '').trim(),
       upiMode: config.upiMode === 'test' ? 'test' : 'real',
+      hasZapUpiKey: Boolean(String(config.zapUpiKey || '').trim()),
+      zapUpiKeyMasked: maskApiKey(String(config.zapUpiKey || '').trim()),
       spamShieldEnabled: config.spamShieldEnabled !== false,
       spamBlockLinks: config.spamBlockLinks !== false,
       spamBlockedSenders: Array.isArray(config.spamBlockedSenders) ? config.spamBlockedSenders : [],
@@ -832,6 +834,12 @@ export class NemotronService {
           : current.upiMode === 'test'
             ? 'test'
             : 'real',
+      zapUpiKey:
+        updates.zapUpiKey !== undefined
+          ? updates.zapUpiKey === null || updates.zapUpiKey === ''
+            ? ''
+            : String(updates.zapUpiKey).trim()
+          : String(current.zapUpiKey || ''),
       spamShieldEnabled:
         updates.spamShieldEnabled !== undefined
           ? Boolean(updates.spamShieldEnabled)

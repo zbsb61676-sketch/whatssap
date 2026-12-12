@@ -198,6 +198,42 @@ test('WhatsAppService sends PDF bill first, then UPI QR, handles fraud alerts, a
     assert.equal(payListJson.data.length, 2);
     assert.equal(payListJson.data[1].status, 'verified');
     assert.equal(payListJson.data[1].manualTotal, '510');
+
+    // 6. Live ZapUPI Checkout Link + Customer Webhook Auto-Confirmation
+    service.zapupi = {
+      createOrder: async ({ orderId, amount }) => ({
+        orderId,
+        txnId: 'ZAPTXN1',
+        environment: 'live',
+        paymentUrl: `https://pay.zapupi.com/pay/${orderId}?am=${amount}`,
+      }),
+      checkOrderStatus: async ({ orderId }) => ({
+        httpOk: true,
+        status: 'success',
+        amount: 250,
+        txnId: 'ZAPTXN1',
+        utr: '612345678901',
+      }),
+    };
+    service.nemotron.updateConfig(tenantId, { zapUpiKey: 'zap_live_secret_123', upiMode: 'real' });
+    const zapSent = await service.sendUpiPayment(tenantId, '919777666555@s.whatsapp.net', {
+      amount: '250',
+      note: 'Instant Order',
+    });
+    assert.ok(zapSent.orderId.startsWith('CUST_'));
+    assert.match(zapSent.checkoutUrl, /^https:\/\/pay\.zapupi\.com\/pay\/CUST_/);
+    assert.ok(sentMsgs.some((m) => m.jid === '919777666555@s.whatsapp.net' && m.payload.caption?.includes(zapSent.checkoutUrl)));
+
+    const whRes = await fetch(`${base}/api/public/zapupi/customer-webhook/${tenantId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '72.61.225.127' },
+      body: JSON.stringify({ order_id: zapSent.orderId, status: 'success', amount: 250, utr: '612345678901' }),
+    });
+    assert.equal(whRes.status, 200);
+    const whJson = await whRes.json();
+    assert.equal(whJson.data.verified, true);
+    assert.equal(whJson.data.payment.status, 'verified');
+    assert.ok(sentMsgs.some((m) => m.jid === '919777666555@s.whatsapp.net' && /Instant ZapUPI Payment Confirmed/.test(m.payload.text || '')));
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

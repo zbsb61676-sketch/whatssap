@@ -911,6 +911,36 @@ export const createApp = (options = {}) => {
     }
   });
 
+  app.post('/api/public/zapupi/customer-webhook/:tenantId', async (req, res) => {
+    try {
+      const zapCfg = authService?.getZapUpiConfig?.();
+      if (zapCfg?.enforceWebhookIp && zapCfg?.allowedIp) {
+        const clientIp = extractClientIp(req);
+        if (clientIp !== zapCfg.allowedIp) {
+          return res.status(403).json({
+            status: false,
+            error: `Webhook source IP ${clientIp || 'unknown'} is not authorized.`,
+          });
+        }
+      }
+      const body = req.body ?? {};
+      const orderId = String(body.order_id || '').trim();
+      if (!orderId) {
+        return res.status(200).json({ status: 'ignored' });
+      }
+      const result = await service.handleCustomerZapUpiWebhook(req.params.tenantId, {
+        orderId,
+        status: String(body.status || '').trim(),
+        txnId: String(body.txn_id || '').trim(),
+        utr: String(body.utr || '').trim(),
+        amount: body.amount,
+      });
+      return res.json({ status: true, data: result });
+    } catch (err) {
+      return res.status(err?.statusCode || 400).json({ status: false, error: err?.message || 'Webhook error' });
+    }
+  });
+
   app.post('/api/billing/zapupi/webhook', async (req, res) => {
     if (!authService) {
       return res.status(200).json({ status: 'ignored' });

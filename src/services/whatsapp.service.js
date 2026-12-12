@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import dayjs from 'dayjs';
@@ -46,6 +47,7 @@ import { linkService } from './link.service.js';
 import { MediaVaultService } from './media.vault.service.js';
 import { MessagePacer } from './message.pacer.js';
 import { calculatePaymentAmounts, PaymentVerifyService } from './payment.verify.service.js';
+import { ZapUpiService } from './zapupi.service.js';
 import {
   BUSY_PRESETS,
   extractGeneratedImageTag,
@@ -201,6 +203,10 @@ export class WhatsAppService {
       new PaymentVerifyService({
         sessionsRoot: getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName),
       });
+    this.zapupi = options.zapupi ?? new ZapUpiService();
+    this.publicBaseUrl = String(
+      options.publicBaseUrl || process.env.PUBLIC_BASE_URL || 'https://www.whatsaapapiservice.in'
+    ).replace(/\/+$/, '');
     this.reminders =
       options.reminders ??
       (options.sessionsBaseDir || options.sessionsDirName
@@ -704,13 +710,92 @@ export class WhatsAppService {
     this.onStateMutated?.();
   }
 
+  async handleCustomerZapUpiWebhook(tenantId, { orderId, status = '', txnId = '', utr = '', amount = null } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const existing = this.paymentVerify.getByOrderId(cleanTenantId, orderId);
+    if (!existing) {
+      return { ignored: true, reason: 'order_not_found' };
+    }
+    if (existing.status === 'verified') {
+      return { verified: true, alreadyVerified: true, payment: existing };
+    }
+
+    const fullCfg = this.nemotron.getConfig(cleanTenantId);
+    if (!fullCfg.zapUpiKey) {
+      return { ignored: true, reason: 'missing_zap_key' };
+    }
+
+    const verified = await this.zapupi.checkOrderStatus({
+      zapKey: fullCfg.zapUpiKey,
+      orderId: existing.orderId || orderId,
+    });
+    const finalStatus = String(verified.status || status || '').toLowerCase();
+    const paidAmt = verified.amount ?? verified.payAmount ?? (amount !== null ? Number(amount) : Number(existing.baseAmount));
+    if (finalStatus !== 'success' || Number(paidAmt) < Number(existing.baseAmount) - 0.01) {
+      return { verified: false, status: finalStatus, paidAmt };
+    }
+
+    const marked = this.paymentVerify.markZapUpiVerified(cleanTenantId, existing.orderId || orderId, {
+      utr: verified.utr || utr,
+      txnId: verified.txnId || txnId,
+      paidAmount: paidAmt,
+    });
+    if (marked && !marked.alreadyVerified) {
+      this.handleVerifiedPayment(cleanTenantId, marked.payment.jid, {
+        verified: true,
+        utr: marked.payment.utr,
+        payment: marked.payment,
+      });
+      const session = this.sessions.get(cleanTenantId);
+      if (session?.sock && marked.payment.jid) {
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(marked.payment.jid),
+          replyText: `✅ *Instant ZapUPI Payment Confirmed!*\nOrder: \`${marked.payment.orderId || marked.payment.id}\`\nAmount: ₹${paidAmt}\nUTR: \`${marked.payment.utr}\`\n\nThank you for your payment!`,
+          skipQuietHours: true,
+        }).catch(() => null);
+      }
+    }
+    return { verified: true, alreadyVerified: Boolean(marked?.alreadyVerified), payment: marked?.payment || existing };
+  }
+
   async sendUpiPayment(tenantId, jidOrPhone, opts = {}) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const safeJid = String(jidOrPhone || '').includes('@')
       ? assertDirectChatJid(stripDeviceFromJid(jidOrPhone))
       : assertDirectChatJid(toWhatsAppChatId(jidOrPhone));
-    const { upiUrl, text, pa, pn, baseAmount, manualFee, manualTotal, tn, mode } = this.buildUpiPaymentPayload(cleanTenantId, opts);
+
+    const fullCfg = this.nemotron.getConfig(cleanTenantId);
+    const effectiveMode = (opts.mode || fullCfg.upiMode) === 'test' ? 'test' : 'real';
+    let checkoutUrl = String(opts.checkoutUrl || '').trim();
+    let orderId = String(opts.orderId || '').trim();
+
+    if (!checkoutUrl && effectiveMode !== 'test' && fullCfg.zapUpiKey) {
+      const calc = calculatePaymentAmounts(opts.amount);
+      const genOrderId = `CUST_${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+      const zOrder = await this.zapupi
+        .createOrder({
+          zapKey: fullCfg.zapUpiKey,
+          orderId: genOrderId,
+          amount: calc.baseAmount,
+          customerMobile: extractPhoneFromJid(safeJid),
+          remark: opts.note || 'Order Payment',
+          webhookUrl: `${this.publicBaseUrl}/api/public/zapupi/customer-webhook/${cleanTenantId}`,
+          successUrl: `${this.publicBaseUrl}/?payment=success&order_id=${encodeURIComponent(genOrderId)}`,
+          failedUrl: `${this.publicBaseUrl}/?payment=failed&order_id=${encodeURIComponent(genOrderId)}`,
+        })
+        .catch(() => null);
+      if (zOrder?.paymentUrl) {
+        checkoutUrl = zOrder.paymentUrl;
+        orderId = zOrder.orderId || genOrderId;
+      }
+    }
+
+    const { upiUrl, text, pa, pn, baseAmount, manualFee, manualTotal, tn, mode } = this.buildUpiPaymentPayload(
+      cleanTenantId,
+      { ...opts, checkoutUrl }
+    );
     const pending = this.paymentVerify.recordPendingPayment(cleanTenantId, {
+      orderId,
       jid: safeJid,
       baseAmount,
       manualFee,
@@ -718,7 +803,7 @@ export class WhatsAppService {
       note: tn,
       upiId: pa,
       mode,
-      checkoutUrl: opts.checkoutUrl || '',
+      checkoutUrl,
     });
     this.onStateMutated?.();
 
@@ -735,7 +820,7 @@ export class WhatsAppService {
           document: billPdf,
           fileName: `bill_${pending.id}.pdf`,
           mimetype: 'application/pdf',
-          caption: `📄 *Bill #${pending.id}*\nBase: ₹${baseAmount} · Manual Review (+2%): ₹${manualTotal}`,
+          caption: `📄 *Bill #${pending.id}*\nInstant (0% fee): ₹${baseAmount} · Manual Review (+2%): ₹${manualTotal}`,
         });
         this.trackBotSentId(sentBill?.key?.id);
       } catch {
@@ -753,7 +838,7 @@ export class WhatsAppService {
           caption: `${text}\n\n🔗 *UPI Payment Link:*\n${upiUrl}`,
         });
         this.trackBotSentId(sent?.key?.id);
-        return { qrSent: true, billSent: true, paymentId: pending.id, upiUrl, baseAmount, manualFee, manualTotal };
+        return { qrSent: true, billSent: true, paymentId: pending.id, orderId, checkoutUrl, upiUrl, baseAmount, manualFee, manualTotal };
       } catch {
         // Fallback to text message below
       }
@@ -763,7 +848,7 @@ export class WhatsAppService {
       targetKey: opts.targetKey,
       replyText: upiUrl ? `${text}\n${upiUrl}` : text,
     });
-    return { qrSent: false, billSent: true, paymentId: pending.id, upiUrl, baseAmount, manualFee, manualTotal };
+    return { qrSent: false, billSent: true, paymentId: pending.id, orderId, checkoutUrl, upiUrl, baseAmount, manualFee, manualTotal };
   }
 
   listWorkflows(tenantId) {

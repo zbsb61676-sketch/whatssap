@@ -52,12 +52,13 @@ export class PaymentVerifyService {
     return this.readState(tenantId).payments;
   }
 
-  recordPendingPayment(tenantId, { jid, amount, baseAmount, manualFee, manualTotal, note, upiId, mode = 'real', checkoutUrl = '' } = {}) {
+  recordPendingPayment(tenantId, { id = '', orderId = '', jid, amount, baseAmount, manualFee, manualTotal, note, upiId, mode = 'real', checkoutUrl = '' } = {}) {
     const state = this.readState(tenantId);
     const calc = calculatePaymentAmounts(baseAmount ?? amount);
     const finalManualTotal = manualTotal !== undefined ? Number(manualTotal) : calc.manualTotal;
     const entry = {
-      id: `pay_${crypto.randomBytes(5).toString('hex')}`,
+      id: id || `pay_${crypto.randomBytes(5).toString('hex')}`,
+      orderId: String(orderId || ''),
       jid: String(jid || ''),
       baseAmount: String(baseAmount ?? calc.baseAmount),
       manualFee: String(manualFee ?? calc.manualFee),
@@ -67,6 +68,7 @@ export class PaymentVerifyService {
       upiId: String(upiId || ''),
       checkoutUrl: String(checkoutUrl || ''),
       mode: mode === 'test' ? 'test' : 'real',
+      method: checkoutUrl ? 'zapupi_or_manual' : 'manual_upi',
       status: 'pending',
       utr: '',
       fraudReason: '',
@@ -83,6 +85,34 @@ export class PaymentVerifyService {
     if (!target) return null;
     const state = this.readState(tenantId);
     return state.payments.find((p) => p.jid === target && p.status === 'pending') || null;
+  }
+
+  getByOrderId(tenantId, orderId) {
+    const target = String(orderId || '').trim();
+    if (!target) return null;
+    const state = this.readState(tenantId);
+    return state.payments.find((p) => p.orderId === target || p.id === target) || null;
+  }
+
+  markZapUpiVerified(tenantId, orderId, { utr = '', txnId = '', paidAmount = null } = {}) {
+    const state = this.readState(tenantId);
+    const target = state.payments.find((p) => p.orderId === orderId || p.id === orderId);
+    if (!target) return null;
+    if (target.status === 'verified') {
+      return { alreadyVerified: true, payment: target };
+    }
+    target.status = 'verified';
+    target.method = 'zapupi';
+    target.utr = String(utr || txnId || orderId);
+    if (paidAmount !== null && Number.isFinite(Number(paidAmount))) {
+      target.amount = String(paidAmount);
+    }
+    target.verifiedAt = new Date().toISOString();
+    if (target.utr && /^\d{12}$/.test(target.utr) && !state.usedUtrs.includes(target.utr)) {
+      state.usedUtrs.push(target.utr);
+    }
+    this.writeState(tenantId, state);
+    return { alreadyVerified: false, payment: target };
   }
 
   submitPaymentProof(tenantId, { jid, utr = '', amount = '', upiId = '', statusText = 'paid', editedSuspected = false, fraudReason = '' } = {}) {

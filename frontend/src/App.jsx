@@ -197,6 +197,7 @@ export default function App() {
   const [aiUpiId, setAiUpiId] = useState('');
   const [aiMerchantName, setAiMerchantName] = useState('');
   const [aiUpiMode, setAiUpiMode] = useState('real');
+  const [aiZapUpiKey, setAiZapUpiKey] = useState('');
   const [upiPayments, setUpiPayments] = useState([]);
   const [aiSpamShieldEnabled, setAiSpamShieldEnabled] = useState(true);
   const [aiSpamBlockLinks, setAiSpamBlockLinks] = useState(true);
@@ -612,6 +613,7 @@ export default function App() {
     upiId: aiUpiId,
     merchantName: aiMerchantName,
     upiMode: aiUpiMode,
+    ...(aiZapUpiKey.trim() ? { zapUpiKey: aiZapUpiKey.trim() } : {}),
     spamShieldEnabled: aiSpamShieldEnabled,
     spamBlockLinks: aiSpamBlockLinks,
     vipVoiceName: aiVipVoiceName,
@@ -2027,6 +2029,17 @@ export default function App() {
                 value={aiMerchantName}
                 onChange={(e) => setAiMerchantName(e.target.value)}
                 placeholder="e.g. WhatsApp AI Studio"
+              />
+            </div>
+            <div>
+              <label className="label">
+                ZapUPI Key (0% Fee Auto-Verify){session.ai?.hasZapUpiKey ? ` · Saved (${session.ai.zapUpiKeyMasked})` : ''}
+              </label>
+              <input
+                type="password"
+                value={aiZapUpiKey}
+                onChange={(e) => setAiZapUpiKey(e.target.value)}
+                placeholder={session.ai?.hasZapUpiKey ? 'Leave blank to keep saved key' : 'Enter your ZapUPI API key'}
               />
             </div>
           </div>
