@@ -155,6 +155,7 @@ test('WhatsAppService sends PDF bill first, then UPI QR, handles fraud alerts, a
     assert.ok(Buffer.isBuffer(sentMsgs[0].payload.document), 'PDF bill must be sent first');
     assert.equal(sentMsgs[0].payload.mimetype, 'application/pdf');
     assert.ok(Buffer.isBuffer(sentMsgs[1].payload.image), 'UPI QR image must be sent second');
+    assert.match(sentMsgs[1].payload.caption, /upi:\/\/pay\?pa=/, 'Payment link must be included alongside QR');
 
     // 2. Customer replies with 12-digit UTR -> awaiting approval + owner prompted
     const res = await service.handleIncomingMessage(tenantId, {

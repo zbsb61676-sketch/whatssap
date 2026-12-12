@@ -743,14 +743,14 @@ export class WhatsAppService {
       }
     }
 
-    // 2. Then send Payment QR + both payment options
+    // 2. Then send Payment QR + both payment options + payment link
     if (upiUrl && session?.sock) {
       try {
         const qrBuffer = await qrcode.toBuffer(upiUrl, { width: 512, margin: 2 });
         const sent = await session.sock.sendMessage(safeJid, {
           image: qrBuffer,
           mimetype: 'image/png',
-          caption: text,
+          caption: `${text}\n\n🔗 *UPI Payment Link:*\n${upiUrl}`,
         });
         this.trackBotSentId(sent?.key?.id);
         return { qrSent: true, billSent: true, paymentId: pending.id, upiUrl, baseAmount, manualFee, manualTotal };
