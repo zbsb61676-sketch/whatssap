@@ -182,12 +182,22 @@ test('WhatsAppService sends PDF bill first, then UPI QR, handles fraud alerts, a
     });
     assert.ok(sentMsgs.some((m) => m.jid === '919999900002@s.whatsapp.net' && /FRAUD ALERT/.test(m.payload.text || '')));
 
-    // 5. REST endpoint GET /api/whatsapp/payments
+    // 5. REST endpoints GET /api/whatsapp/payments and POST /api/whatsapp/payments/send
+    const sendApiRes = await fetch(`${base}/api/whatsapp/payments/send`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ phone: '919111222333', amount: '100', note: 'API Bill' }),
+    });
+    assert.equal(sendApiRes.status, 201);
+    const sendApiJson = await sendApiRes.json();
+    assert.equal(sendApiJson.data.manualTotal, 102);
+
     const payListRes = await fetch(`${base}/api/whatsapp/payments`, { headers: authHeaders });
     assert.equal(payListRes.status, 200);
     const payListJson = await payListRes.json();
-    assert.equal(payListJson.data[0].status, 'verified');
-    assert.equal(payListJson.data[0].manualTotal, '510');
+    assert.equal(payListJson.data.length, 2);
+    assert.equal(payListJson.data[1].status, 'verified');
+    assert.equal(payListJson.data[1].manualTotal, '510');
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });

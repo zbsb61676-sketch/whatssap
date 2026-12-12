@@ -533,6 +533,19 @@ export const createWhatsAppController = (service = defaultService) => ({
     return res.json({ status: true, data: service.listPayments(req.tenantId) });
   },
 
+  sendPaymentRequest: async (req, res, next) => {
+    try {
+      const { phone, amount, note } = req.body ?? {};
+      if (!phone) {
+        return res.status(400).json({ status: false, error: 'Customer phone is required' });
+      }
+      const result = await service.sendUpiPayment(req.tenantId, phone, { amount, note });
+      return res.status(201).json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   approvePayment: async (req, res, next) => {
     try {
       const result = await service.approvePayment(req.tenantId, req.params.id);

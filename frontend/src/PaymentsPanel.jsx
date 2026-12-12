@@ -1,0 +1,266 @@
+import { useCallback, useEffect, useState } from 'react';
+
+const API_BASE = import.meta.env.VITE_API_URL || '';
+
+const FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'awaiting_approval', label: 'Awaiting Approval' },
+  { id: 'flagged_fraud', label: 'Fraud Flagged' },
+  { id: 'pending', label: 'Pending UTR' },
+  { id: 'verified', label: 'Verified' },
+  { id: 'rejected', label: 'Rejected' },
+];
+
+export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeedback }) {
+  const [payments, setPayments] = useState([]);
+  const [filter, setFilter] = useState('all');
+  const [loading, setLoading] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [amount, setAmount] = useState('499');
+  const [note, setNote] = useState('Order Payment');
+
+  const loadPayments = useCallback(async () => {
+    if (!tenantId) return;
+    setLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/whatsapp/payments`, {
+        credentials: 'include',
+        headers: { 'x-tenant-id': tenantId },
+      });
+      const json = await res.json();
+      if (res.ok && json.status) {
+        setPayments(Array.isArray(json.data) ? json.data : []);
+      }
+    } catch {
+      // ignore initial load error
+    } finally {
+      setLoading(false);
+    }
+  }, [tenantId]);
+
+  useEffect(() => {
+    loadPayments();
+  }, [loadPayments]);
+
+  const handleSendBillAndQr = async (e) => {
+    e.preventDefault();
+    if (!phone.trim()) {
+      setFeedback?.({ type: 'error', text: 'Enter a customer WhatsApp number.' });
+      return;
+    }
+    await runAction('send-upi-bill', async () => {
+      const res = await fetch(`${API_BASE}/api/whatsapp/payments/send`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+        body: JSON.stringify({ phone: phone.trim(), amount: amount.trim() || '499', note: note.trim() || 'Order Payment' }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.status) throw new Error(json.error || 'Failed to send payment bill & QR');
+      setFeedback?.({
+        type: 'success',
+        text: `Sent PDF Bill + UPI QR (Base ₹${json.data.baseAmount}, Manual +2% ₹${json.data.manualTotal}) to ${phone.trim()}.`,
+      });
+      setPhone('');
+      await loadPayments();
+    });
+  };
+
+  const handleApprove = async (p) => {
+    await runAction(`approve-${p.id}`, async () => {
+      const res = await fetch(`${API_BASE}/api/whatsapp/payments/${encodeURIComponent(p.id)}/approve`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'x-tenant-id': tenantId },
+      });
+      const json = await res.json();
+      if (!res.ok || !json.status) throw new Error(json.error || 'Approve failed');
+      setPayments((prev) => prev.map((x) => (x.id === p.id ? json.data.payment : x)));
+      setFeedback?.({ type: 'success', text: `Approved payment ${p.id} and notified customer.` });
+    });
+  };
+
+  const handleReject = async (p) => {
+    await runAction(`reject-${p.id}`, async () => {
+      const res = await fetch(`${API_BASE}/api/whatsapp/payments/${encodeURIComponent(p.id)}/reject`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+        body: JSON.stringify({ reason: 'Payment not received in bank' }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.status) throw new Error(json.error || 'Reject failed');
+      setPayments((prev) => prev.map((x) => (x.id === p.id ? json.data.payment : x)));
+      setFeedback?.({ type: 'info', text: `Rejected payment ${p.id} and notified customer.` });
+    });
+  };
+
+  const verifiedTotal = payments
+    .filter((p) => p.status === 'verified')
+    .reduce((sum, p) => sum + (Number(p.manualTotal || p.amount) || 0), 0);
+  const awaitingCount = payments.filter((p) => p.status === 'awaiting_approval').length;
+  const fraudCount = payments.filter((p) => p.status === 'flagged_fraud').length;
+  const pendingCount = payments.filter((p) => p.status === 'pending').length;
+
+  const visiblePayments = filter === 'all' ? payments : payments.filter((p) => p.status === filter);
+
+  return (
+    <div className="stack">
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2>UPI Payment Review &amp; Verification</h2>
+            <p className="muted">
+              Review incoming 12-digit UTRs and AI-checked payment screenshots, flag tampered proofs, and approve or reject manual (+2% fee) UPI payments directly from the site.
+            </p>
+          </div>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={loadPayments} disabled={loading}>
+            {loading ? 'Refreshing...' : 'Refresh'}
+          </button>
+        </div>
+
+        <div className="ai-grid" style={{ marginTop: 14 }}>
+          <div className="subpanel">
+            <span className="label">Verified Total</span>
+            <strong style={{ fontSize: 20 }}>₹{verifiedTotal.toFixed(2)}</strong>
+          </div>
+          <div className="subpanel">
+            <span className="label">Awaiting Approval</span>
+            <strong style={{ fontSize: 20 }}>{awaitingCount}</strong>
+          </div>
+          <div className="subpanel">
+            <span className="label">Fraud Flagged</span>
+            <strong style={{ fontSize: 20, color: fraudCount > 0 ? '#dc2626' : undefined }}>{fraudCount}</strong>
+          </div>
+          <div className="subpanel">
+            <span className="label">Pending UTR</span>
+            <strong style={{ fontSize: 20 }}>{pendingCount}</strong>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <h3>Send PDF Bill + Payment QR</h3>
+        <p className="muted">Sends the itemized PDF Bill first, followed by the UPI QR + payment link (including +2% manual review fee).</p>
+        <form className="ai-grid" style={{ marginTop: 10, alignItems: 'end' }} onSubmit={handleSendBillAndQr}>
+          <div>
+            <label className="label">Customer WhatsApp Number *</label>
+            <input
+              type="text"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="e.g. 919876543210"
+            />
+          </div>
+          <div>
+            <label className="label">Base Amount (INR)</label>
+            <input
+              type="text"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="499"
+            />
+          </div>
+          <div>
+            <label className="label">Item / Note</label>
+            <input
+              type="text"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Order Payment"
+            />
+          </div>
+          <div>
+            <button type="submit" className="btn btn-primary" disabled={busyAction !== null}>
+              {busyAction === 'send-upi-bill' ? 'Sending...' : 'Send Bill + QR'}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      <section className="card">
+        <div className="card-header">
+          <h3>Payment Ledger ({visiblePayments.length})</h3>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`chip ${filter === f.id ? 'chip-active' : ''}`}
+                onClick={() => setFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {visiblePayments.length === 0 ? (
+          <p className="muted" style={{ marginTop: 12 }}>
+            No payments in this category yet.
+          </p>
+        ) : (
+          <div className="stack" style={{ marginTop: 12 }}>
+            {visiblePayments.map((p) => (
+              <div
+                key={p.id}
+                className="card"
+                style={{ padding: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}
+              >
+                <div>
+                  <strong>₹{p.manualTotal || p.amount}</strong>{' '}
+                  <span className="muted">(Base ₹{p.baseAmount || p.amount} + 2% fee ₹{p.manualFee || '0'})</span>{' '}
+                  <span className="badge badge-neutral">{p.mode === 'test' ? '🧪 Test' : '🟢 Live'}</span>
+                  <div className="muted" style={{ marginTop: 4 }}>
+                    ID: <code>{p.id}</code> · Customer: +{p.jid?.split('@')[0]} · Note: {p.note}
+                    {p.utr ? ` · UTR: ${p.utr}` : ''}
+                  </div>
+                  {p.fraudReason && (
+                    <div style={{ color: '#dc2626', fontSize: 12.5, marginTop: 4 }}>
+                      ⚠ {p.fraudReason}
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {p.status === 'verified' ? (
+                    <span className="badge badge-success">✓ Verified</span>
+                  ) : p.status === 'flagged_fraud' ? (
+                    <span className="badge badge-danger">🚨 Fraud Flagged</span>
+                  ) : p.status === 'rejected' ? (
+                    <span className="badge badge-danger">✕ Rejected</span>
+                  ) : p.status === 'awaiting_approval' ? (
+                    <span className="badge badge-info">⏳ Awaiting Approval</span>
+                  ) : (
+                    <span className="badge badge-warn">⏳ Pending UTR</span>
+                  )}
+
+                  {(p.status === 'awaiting_approval' || p.status === 'pending' || p.status === 'flagged_fraud') && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={busyAction !== null}
+                        onClick={() => handleApprove(p)}
+                      >
+                        Approve
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={busyAction !== null}
+                        onClick={() => handleReject(p)}
+                      >
+                        Reject
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
