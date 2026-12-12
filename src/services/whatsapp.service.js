@@ -44,6 +44,7 @@ import { imageGenerationService } from './image.service.js';
 import { linkService } from './link.service.js';
 import { MediaVaultService } from './media.vault.service.js';
 import { MessagePacer } from './message.pacer.js';
+import { PaymentVerifyService } from './payment.verify.service.js';
 import {
   BUSY_PRESETS,
   extractGeneratedImageTag,
@@ -192,6 +193,11 @@ export class WhatsAppService {
     this.mediaVault =
       options.mediaVault ??
       new MediaVaultService({
+        sessionsRoot: getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName),
+      });
+    this.paymentVerify =
+      options.paymentVerify ??
+      new PaymentVerifyService({
         sessionsRoot: getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName),
       });
     this.reminders =
@@ -381,6 +387,7 @@ export class WhatsAppService {
     this.bookings.deleteTenant(cleanTenantId);
     this.catalog.deleteTenant(cleanTenantId);
     this.mediaVault.deleteTenant(cleanTenantId);
+    this.paymentVerify.deleteTenant(cleanTenantId);
     this.pacer.clearTenant(cleanTenantId);
     this.emitToTenant(cleanTenantId, 'whatsapp:tenant_deleted', {
       tenantId: cleanTenantId,
@@ -586,12 +593,48 @@ export class WhatsAppService {
     return upiUrl ? `${text}\n${upiUrl}` : text;
   }
 
+  listPayments(tenantId) {
+    return this.paymentVerify.listPayments(sanitizeTenantId(tenantId));
+  }
+
+  handleVerifiedPayment(cleanTenantId, safeJid, proofResult) {
+    if (!proofResult?.verified || !proofResult.payment) return;
+    const p = proofResult.payment;
+    this.setContactTag(cleanTenantId, safeJid, 'converted');
+    this.emitToTenant(cleanTenantId, 'whatsapp:payment_verified', {
+      tenantId: cleanTenantId,
+      payment: p,
+      timestamp: this.formatTimestamp(),
+    });
+    const session = this.sessions.get(cleanTenantId);
+    const ownerNum = session?.phoneNumber;
+    if (session?.sock && ownerNum) {
+      const customerPhone = extractPhoneFromJid(safeJid) || safeJid;
+      session.sock
+        .sendMessage(toWhatsAppChatId(ownerNum), {
+          text: `✅ *UPI Payment Verified*\nFrom: +${customerPhone}\nAmount: ₹${p.amount || '?'}\nUTR: \`${proofResult.utr}\`\nNote: ${p.note || 'Order Payment'}`,
+        })
+        .catch(() => null);
+    }
+    this.onStateMutated?.();
+  }
+
   async sendUpiPayment(tenantId, jidOrPhone, opts = {}) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const safeJid = String(jidOrPhone || '').includes('@')
       ? assertDirectChatJid(stripDeviceFromJid(jidOrPhone))
       : assertDirectChatJid(toWhatsAppChatId(jidOrPhone));
-    const { upiUrl, text } = this.buildUpiPaymentPayload(cleanTenantId, opts);
+    const { upiUrl, text, pa, am, tn, mode } = this.buildUpiPaymentPayload(cleanTenantId, opts);
+    if (pa) {
+      this.paymentVerify.recordPendingPayment(cleanTenantId, {
+        jid: safeJid,
+        amount: am,
+        note: tn,
+        upiId: pa,
+        mode,
+      });
+      this.onStateMutated?.();
+    }
     const session = this.sessions.get(cleanTenantId);
     if (upiUrl && session?.sock) {
       try {
@@ -3539,6 +3582,37 @@ export class WhatsAppService {
       const contextParts = [];
 
       const fullAiConfig = this.nemotron.getConfig(cleanTenantId);
+      const pendingPayment = !isSelfChat ? this.paymentVerify.getLatestPendingPayment(cleanTenantId, safeJid) : null;
+      if (pendingPayment && !mediaPayload) {
+        const utrMatch = String(combinedText || '').match(/\b(\d{12})\b/);
+        if (utrMatch) {
+          const proof = this.paymentVerify.verifyPaymentProof(cleanTenantId, {
+            jid: safeJid,
+            utr: utrMatch[1],
+            statusText: 'paid',
+          });
+          const replyMsg = proof.verified
+            ? `✅ *Payment Confirmed!*\nAmount: ₹${proof.payment.amount}\nUTR: \`${proof.utr}\`\nNote: ${proof.payment.note}\n\nThank you for your payment!`
+            : `⚠️ *Payment Verification Failed:* ${proof.message}`;
+          if (proof.verified) {
+            this.handleVerifiedPayment(cleanTenantId, safeJid, proof);
+          }
+          await this.dispatchWhatsAppReply(cleanTenantId, {
+            safeJid,
+            altJid,
+            targetKey: latest.msg?.key,
+            replyText: replyMsg,
+            skipQuietHours: aiPublic.skipQuietHours,
+          });
+          delivered = true;
+          return { replied: true, paymentVerified: proof.verified, utr: proof.utr };
+        }
+      }
+      if (pendingPayment && mediaPayload?.kind === 'image') {
+        contextParts.push(
+          `[PAYMENT_PROOF_CHECK: Customer has a pending ₹${pendingPayment.amount} UPI payment to ${pendingPayment.upiId}. If this image is a UPI payment screenshot, read the status (Paid/Success/Failed), amount, 12-digit UTR/UPI Ref No, and payee UPI ID, and include [[VERIFY_PAYMENT:<status>|<amount>|<12_digit_utr>|<payee_upi>]] once in your reply.]`
+        );
+      }
       if (fullAiConfig.orderLookupEnabled && fullAiConfig.orderLookupUrl && !mediaPayload) {
         const orderId = extractOrderQueryId(combinedText);
         if (orderId) {
@@ -3628,6 +3702,25 @@ export class WhatsAppService {
         aiResult.replyText = aiResult.replyText.replace(/\[\[PAYMENT_LINK:[^\]]+\]\]/gi, '').trim();
         if (!aiResult.replyText) {
           aiResult.replyText = `Please scan the UPI QR code below to pay ₹${upiPaymentReq.amount}.`;
+        }
+      }
+
+      const verifyMatch = String(aiResult.replyText || '').match(/\[\[VERIFY_PAYMENT:([^\]]+)\]\]/i);
+      if (verifyMatch) {
+        aiResult.replyText = aiResult.replyText.replace(/\[\[VERIFY_PAYMENT:[^\]]+\]\]/gi, '').trim();
+        const parts = verifyMatch[1].split('|').map((s) => s.trim());
+        const proof = this.paymentVerify.verifyPaymentProof(cleanTenantId, {
+          jid: safeJid,
+          statusText: parts[0] || '',
+          amount: parts[1] || '',
+          utr: parts[2] || '',
+          upiId: parts[3] || '',
+        });
+        if (proof.verified) {
+          this.handleVerifiedPayment(cleanTenantId, safeJid, proof);
+          aiResult.replyText = `✅ *Payment Confirmed!*\nAmount: ₹${proof.payment.amount}\nUTR: \`${proof.utr}\`\n\nThank you for your payment!`;
+        } else {
+          aiResult.replyText = `⚠️ *Payment Verification Issue:* ${proof.message}`;
         }
       }
 

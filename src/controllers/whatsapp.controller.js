@@ -529,6 +529,10 @@ export const createWhatsAppController = (service = defaultService) => ({
     }
   },
 
+  listPayments: (req, res) => {
+    return res.json({ status: true, data: service.listPayments(req.tenantId) });
+  },
+
   listWorkflows: (req, res) => {
     return res.json({ status: true, data: service.listWorkflows(req.tenantId) });
   },

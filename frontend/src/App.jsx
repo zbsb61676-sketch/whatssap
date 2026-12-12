@@ -196,6 +196,7 @@ export default function App() {
   const [aiUpiId, setAiUpiId] = useState('');
   const [aiMerchantName, setAiMerchantName] = useState('');
   const [aiUpiMode, setAiUpiMode] = useState('real');
+  const [upiPayments, setUpiPayments] = useState([]);
   const [aiSpamShieldEnabled, setAiSpamShieldEnabled] = useState(true);
   const [aiSpamBlockLinks, setAiSpamBlockLinks] = useState(true);
   const [aiSpamBlockedSenders, setAiSpamBlockedSenders] = useState([]);
@@ -2015,6 +2016,51 @@ export default function App() {
                 placeholder="e.g. WhatsApp AI Studio"
               />
             </div>
+          </div>
+
+          <div className="subpanel" style={{ marginBottom: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span className="label" style={{ margin: 0 }}>
+                Recent UPI Payments &amp; Verified UTRs ({upiPayments.length})
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() =>
+                  runAction('load-upi-payments', async () => {
+                    const res = await fetch(`${import.meta.env.VITE_API_URL || ''}/api/whatsapp/payments`, {
+                      credentials: 'include',
+                      headers: { 'x-tenant-id': tenantId },
+                    });
+                    const json = await res.json();
+                    if (res.ok && json.status) setUpiPayments(json.data || []);
+                  })
+                }
+              >
+                Refresh Payments
+              </button>
+            </div>
+            {upiPayments.length > 0 && (
+              <div className="stack" style={{ marginTop: 8, gap: 6 }}>
+                {upiPayments.slice(0, 8).map((p) => (
+                  <div
+                    key={p.id}
+                    style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, gap: 8, flexWrap: 'wrap' }}
+                  >
+                    <span>
+                      <strong>₹{p.amount}</strong> · {p.note} ({p.jid?.split('@')[0]})
+                    </span>
+                    <span>
+                      {p.status === 'verified' ? (
+                        <span className="badge badge-success">✓ Verified · UTR {p.utr}</span>
+                      ) : (
+                        <span className="badge badge-warn">⏳ Pending UTR</span>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {aiSpamBlockedSenders.length > 0 && (
