@@ -147,13 +147,26 @@ if (!app.requestSingleInstanceLock()) {
       const check = verifyDeviceLicense(token, { machineId, publicKeyPem });
       if (!check.valid) return check;
       vault.writeEncryptedJson('license.enc', { token: String(token).trim(), activatedAt: new Date().toISOString() });
-      await startLocalEngine();
-      return { valid: true, payload: check.payload };
+      try {
+        await startLocalEngine();
+        return { valid: true, payload: check.payload };
+      } catch (err) {
+        return { valid: false, reason: `Engine failed to start: ${err?.message || err}` };
+      }
     });
 
     const initial = checkSavedLicense();
     if (initial.valid) {
-      await startLocalEngine();
+      try {
+        await startLocalEngine();
+      } catch (err) {
+        await mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'license.html'));
+        mainWindow.webContents.once('did-finish-load', () => {
+          mainWindow.webContents.executeJavaScript(
+            `document.getElementById('err').textContent = ${JSON.stringify(`Engine failed to start: ${err?.message || err}`)};`
+          );
+        });
+      }
     } else {
       await mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'license.html'));
     }

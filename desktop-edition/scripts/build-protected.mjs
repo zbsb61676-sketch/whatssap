@@ -35,26 +35,39 @@ await build({
   external: [
     'electron',
     'bytenode',
-    'pg',
     'sharp',
-    '@whiskeysockets/baileys',
-    'qrcode',
-    'pdfkit',
-    'mammoth',
-    'xlsx',
+    'canvas',
+    'bufferutil',
+    'utf-8-validate',
   ],
 });
 console.log('Bundled minified backend:', bundlePath);
 
-// 3. Compile bundle to V8 binary bytecode (.jsc) via bytenode (when available)
-try {
-  const bytenode = (await import('bytenode')).default;
-  const jscPath = path.join(outDir, 'backend.jsc');
-  await bytenode.compileFile({ filename: bundlePath, output: jscPath });
-  fs.unlinkSync(bundlePath);
-  console.log('Compiled V8 bytecode (source removed):', jscPath);
-} catch (err) {
-  console.warn('bytenode not run (keeping minified backend.cjs):', err?.message || err);
+// 3. Compile bundle to V8 binary bytecode (.jsc) using Electron's own V8 (so V8 versions match)
+const electronExe = [
+  path.join(desktopRoot, 'node_modules', 'electron', 'dist', 'electron.exe'),
+  path.join(desktopRoot, 'dist', 'win-unpacked', 'WhatsApp AI Studio.exe'),
+].find((p) => fs.existsSync(p));
+
+if (electronExe) {
+  try {
+    const { execFileSync } = await import('node:child_process');
+    const jscPath = path.join(outDir, 'backend.jsc');
+    const compileCode = `require('bytenode').compileFile({ filename: ${JSON.stringify(bundlePath)}, output: ${JSON.stringify(jscPath)}, compileAsModule: true });`;
+    execFileSync(electronExe, ['-e', compileCode], {
+      cwd: desktopRoot,
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: 'inherit',
+    });
+    if (fs.existsSync(jscPath)) {
+      fs.unlinkSync(bundlePath);
+      console.log('Compiled Electron V8 bytecode (source removed):', jscPath);
+    }
+  } catch (err) {
+    console.warn('bytenode Electron compile skipped (keeping minified backend.cjs):', err?.message || err);
+  }
+} else {
+  console.log('Electron binary not present yet; keeping minified backend.cjs');
 }
 
 // 4. Copy built frontend/dist into dist-protected/frontend/dist
