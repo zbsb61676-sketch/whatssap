@@ -4,3 +4,8 @@ frontend/dist/
 .wa_sessions/
 .env
 *.log
+desktop-edition/.keys/
+desktop-edition/dist-protected/
+desktop-edition/dist/
+desktop-edition/node_modules/
+desktop-edition/security/publicKey.cjs

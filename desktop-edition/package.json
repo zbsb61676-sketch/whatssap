@@ -1,0 +1,49 @@
+{
+  "name": "whatsapp-ai-studio-desktop",
+  "version": "1.0.0",
+  "description": "WhatsApp AI Studio - Encrypted Device-Bound Desktop Edition",
+  "main": "electron/main.cjs",
+  "private": true,
+  "scripts": {
+    "build:protected": "node scripts/build-protected.mjs",
+    "start": "electron .",
+    "pack:win": "node scripts/build-protected.mjs && electron-builder --win --x64",
+    "issue-license": "node scripts/issue-license.mjs"
+  },
+  "dependencies": {
+    "bytenode": "^1.5.7"
+  },
+  "devDependencies": {
+    "electron": "^35.1.5",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.2"
+  },
+  "build": {
+    "appId": "in.whatsaapapiservice.studio.desktop",
+    "productName": "WhatsApp AI Studio",
+    "asar": true,
+    "files": [
+      "electron/**/*",
+      "renderer/**/*",
+      "security/**/*",
+      "dist-protected/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

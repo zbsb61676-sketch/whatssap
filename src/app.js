@@ -1375,7 +1375,7 @@ export const createApp = (options = {}) => {
     }
   });
 
-  const frontendDist = path.join(process.cwd(), 'frontend', 'dist');
+  const frontendDist = options.frontendDistOverride || path.join(process.cwd(), 'frontend', 'dist');
   if (fs.existsSync(frontendDist)) {
     app.use(
       '/assets',
