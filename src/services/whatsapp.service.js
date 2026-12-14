@@ -2304,6 +2304,12 @@ export class WhatsAppService {
       ].filter(Boolean);
       const selectedBrowser = browserChoices[(session.reconnectAttempts || 0) % Math.max(1, browserChoices.length)] || ['Mac OS', 'Chrome', '14.0'];
       const proxyAgent = this.createProxyAgent();
+      console.log(`[WA-Connect] ${cleanTenantId}`, {
+        version,
+        hasProxy: Boolean(proxyAgent),
+        registered: Boolean(state?.creds?.registered),
+        browser: selectedBrowser,
+      });
 
       const sock = this.baileys.makeWASocket({
         version,
@@ -2441,6 +2447,7 @@ export class WhatsAppService {
             update.lastDisconnect?.error?.statusCode;
           const rawMsg = update.lastDisconnect?.error?.message || 'Connection closed';
           const errorMessage = statusCode ? `${rawMsg} (code ${statusCode})` : rawMsg;
+          console.log(`[WA-Close] ${cleanTenantId}`, { statusCode, errorMessage });
 
           if (statusCode === this.baileys.DisconnectReason.loggedOut) {
             session.sock = null;
