@@ -108,7 +108,7 @@ export function normalizeProxyUrl(rawValue) {
 const WATCHDOG_TIMEOUT_MS = Number(process.env.WA_WATCHDOG_TIMEOUT_MS ?? 45000);
 const RECONNECT_DELAY_MS = Number(process.env.WA_RECONNECT_DELAY_MS ?? 1000);
 const VERSION_FETCH_TIMEOUT_MS = Number(process.env.WA_VERSION_TIMEOUT_MS ?? 8000);
-const FALLBACK_WA_VERSION = [2, 3000, 1056942037];
+const FALLBACK_WA_VERSION = [2, 3000, 1058888057];
 
 /**
  * Determine whether persisted `creds.json` belongs to a linked WhatsApp account.
