@@ -7,7 +7,8 @@
   "scripts": {
     "build:protected": "node scripts/build-protected.mjs",
     "start": "electron .",
-    "pack:win": "node scripts/build-protected.mjs && electron-builder --win --x64",
+    "pack:win": "node scripts/build-protected.mjs && electron-builder --win zip --x64",
+    "pack:win:nsis": "node scripts/build-protected.mjs && electron-builder --win nsis --x64",
     "issue-license": "node scripts/issue-license.mjs"
   },
   "dependencies": {
