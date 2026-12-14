@@ -43,7 +43,20 @@ await build({
 });
 console.log('Bundled minified backend:', bundlePath);
 
-// 3. Compile bundle to V8 binary bytecode (.jsc) using Electron's own V8 (so V8 versions match)
+// 3. Compile bundle to V8 binary bytecode (.jsc) for both Node.js and Electron V8
+const jscNodePath = path.join(outDir, 'backend.node.jsc');
+const jscElectronPath = path.join(outDir, 'backend.jsc');
+let compiledAny = false;
+
+try {
+  const bytenode = (await import('bytenode')).default;
+  await bytenode.compileFile({ filename: bundlePath, output: jscNodePath, compileAsModule: true });
+  console.log('Compiled Node V8 bytecode:', jscNodePath);
+  compiledAny = true;
+} catch (err) {
+  console.warn('Node bytenode compile skipped:', err?.message || err);
+}
+
 const electronExe = [
   path.join(desktopRoot, 'node_modules', 'electron', 'dist', 'electron.exe'),
   path.join(desktopRoot, 'dist', 'win-unpacked', 'WhatsApp AI Studio.exe'),
@@ -52,25 +65,33 @@ const electronExe = [
 if (electronExe) {
   try {
     const { execFileSync } = await import('node:child_process');
-    const jscPath = path.join(outDir, 'backend.jsc');
-    const compileCode = `require('bytenode').compileFile({ filename: ${JSON.stringify(bundlePath)}, output: ${JSON.stringify(jscPath)}, compileAsModule: true });`;
+    const compileCode = `require('bytenode').compileFile({ filename: ${JSON.stringify(bundlePath)}, output: ${JSON.stringify(jscElectronPath)}, compileAsModule: true });`;
     execFileSync(electronExe, ['-e', compileCode], {
       cwd: desktopRoot,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       stdio: 'inherit',
     });
-    if (fs.existsSync(jscPath)) {
-      fs.unlinkSync(bundlePath);
-      console.log('Compiled Electron V8 bytecode (source removed):', jscPath);
+    if (fs.existsSync(jscElectronPath)) {
+      console.log('Compiled Electron V8 bytecode:', jscElectronPath);
+      compiledAny = true;
     }
   } catch (err) {
-    console.warn('bytenode Electron compile skipped (keeping minified backend.cjs):', err?.message || err);
+    console.warn('Electron bytenode compile skipped:', err?.message || err);
   }
-} else {
-  console.log('Electron binary not present yet; keeping minified backend.cjs');
 }
 
-// 4. Copy built frontend/dist into dist-protected/frontend/dist
+if (compiledAny && fs.existsSync(bundlePath)) {
+  fs.unlinkSync(bundlePath);
+  console.log('Removed plaintext bundle source');
+}
+
+// 4. Copy Desktop Workstation UI & built frontend/dist into dist-protected
+const srcDesktopHtml = path.join(desktopRoot, 'renderer', 'desktop-app.html');
+const dstDesktopDir = path.join(outDir, 'renderer');
+fs.mkdirSync(dstDesktopDir, { recursive: true });
+fs.copyFileSync(srcDesktopHtml, path.join(dstDesktopDir, 'desktop-app.html'));
+console.log('Copied desktop-app.html ->', path.join(dstDesktopDir, 'desktop-app.html'));
+
 const srcFrontend = path.join(repoRoot, 'frontend', 'dist');
 const dstFrontend = path.join(outDir, 'frontend', 'dist');
 if (fs.existsSync(srcFrontend)) {

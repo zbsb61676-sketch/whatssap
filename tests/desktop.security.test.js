@@ -9,6 +9,7 @@ import {
   signDeviceLicense,
   verifyDeviceLicense,
 } from '../desktop-edition/security/licenseGuard.js';
+import { createRequire } from 'node:module';
 
 test('DeviceVault encrypts with AES-256-GCM bound to hardware ID and rejects cross-device decryption', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-dv-'));
@@ -69,4 +70,100 @@ test('LicenseGuard signs and verifies Ed25519 hardware-locked licenses and block
   const expCheck = verifyDeviceLicense(expiredToken, { machineId: machineA, publicKeyPem });
   assert.equal(expCheck.valid, false);
   assert.match(expCheck.reason, /expired/);
+});
+
+test('Desktop Workstation server serves new UI and handles activation, auth, and workspace APIs', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-desk-e2e-'));
+  const privKeyPath = path.resolve('desktop-edition/.keys/private.pem');
+  const jscNodePath = path.resolve('desktop-edition/dist-protected/backend.node.jsc');
+  let server = null;
+
+  try {
+    let startDesktopServer;
+    if (fs.existsSync(jscNodePath)) {
+      const require = createRequire(import.meta.url);
+      require('../desktop-edition/node_modules/bytenode');
+      startDesktopServer = require(jscNodePath).startDesktopServer;
+    } else {
+      ({ startDesktopServer } = await import('../desktop-edition/backend-entry.js'));
+    }
+
+    const started = await startDesktopServer({ port: 0, dataDir: tmpDir });
+    server = started.server;
+    const baseUrl = `http://127.0.0.1:${started.port}`;
+
+    // 1. Serves the new Desktop Workstation HTML at /
+    const htmlRes = await fetch(`${baseUrl}/`);
+    assert.equal(htmlRes.status, 200);
+    const html = await htmlRes.text();
+    assert.match(html, /WhatsApp AI Studio · Desktop Workstation/);
+    assert.match(html, /AES-256-GCM Vault/);
+    assert.match(html, /Command Center/);
+
+    // 2. Desktop info shows unactivated initially
+    const info1 = await (await fetch(`${baseUrl}/api/desktop/info`)).json();
+    assert.equal(info1.desktopMode, true);
+    assert.equal(info1.activated, false);
+    assert.ok(info1.machineId);
+
+    // 3. Rejects invalid license key
+    const badAct = await fetch(`${baseUrl}/api/desktop/activate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: 'invalid.token' }),
+    });
+    assert.equal(badAct.status, 400);
+
+    // 4. Accepts valid hardware-locked license when private key is present locally
+    if (fs.existsSync(privKeyPath)) {
+      const privateKeyPem = fs.readFileSync(privKeyPath, 'utf8');
+      const token = signDeviceLicense({
+        machineId: info1.machineId,
+        customerName: 'E2E Owner',
+        plan: 'pro',
+        expiresAt: new Date(Date.now() + 86400000).toISOString(),
+        privateKeyPem,
+      });
+      const goodAct = await fetch(`${baseUrl}/api/desktop/activate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      assert.equal(goodAct.status, 200);
+      const actJson = await goodAct.json();
+      assert.equal(actJson.valid, true);
+
+      const info2 = await (await fetch(`${baseUrl}/api/desktop/info`)).json();
+      assert.equal(info2.activated, true);
+      assert.equal(info2.license.customerName, 'E2E Owner');
+    }
+
+    // 5. Auth setup -> sessions -> tenant endpoints all respond cleanly
+    const setupRes = await fetch(`${baseUrl}/api/auth/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'owner', password: 'StrongDesktopPassword123!' }),
+    });
+    assert.equal(setupRes.status, 200);
+    const setupJson = await setupRes.json();
+    const authToken = setupJson?.data?.token || setupJson?.token;
+    assert.ok(authToken);
+
+    const authHeaders = { Authorization: `Bearer ${authToken}`, 'x-tenant-id': 'default' };
+    for (const ep of [
+      '/api/sessions',
+      '/api/whatsapp/status',
+      '/api/whatsapp/ai-config',
+      '/api/whatsapp/contacts',
+      '/api/whatsapp/workflows',
+      '/api/whatsapp/campaigns',
+      '/api/whatsapp/payments',
+    ]) {
+      const r = await fetch(`${baseUrl}${ep}`, { headers: authHeaders });
+      assert.equal(r.status, 200, `Expected 200 for ${ep}, got ${r.status}`);
+    }
+  } finally {
+    if (server) await new Promise((resolve) => server.close(resolve));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

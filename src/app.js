@@ -1375,8 +1375,14 @@ export const createApp = (options = {}) => {
     }
   });
 
+  const desktopHtml = options.desktopHtmlOverride;
   const frontendDist = options.frontendDistOverride || path.join(process.cwd(), 'frontend', 'dist');
-  if (fs.existsSync(frontendDist)) {
+  if (desktopHtml && fs.existsSync(desktopHtml)) {
+    app.get(/^\/(?!api|socket\.io|\.well-known).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.sendFile(desktopHtml);
+    });
+  } else if (fs.existsSync(frontendDist)) {
     app.use(
       '/assets',
       express.static(path.join(frontendDist, 'assets'), {
