@@ -2120,7 +2120,13 @@ export class WhatsAppService {
       ]);
 
       if (Array.isArray(result?.version) && result.version.length === 3) {
-        return result.version;
+        if (
+          this.hasCustomDefaultVersion ||
+          (result?.isLatest !== false && result.version[2] >= this.baileys.defaultVersion[2])
+        ) {
+          return result.version;
+        }
+        return this.baileys.defaultVersion;
       }
     } catch {
       // Try Baileys GitHub/CDN version next
@@ -2134,7 +2140,12 @@ export class WhatsAppService {
           this.baileys.fetchLatestBaileysVersion(),
           new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 3000)),
         ]);
-        if (Array.isArray(fallbackRes?.version) && fallbackRes.version.length === 3) {
+        if (
+          fallbackRes?.isLatest !== false &&
+          Array.isArray(fallbackRes?.version) &&
+          fallbackRes.version.length === 3 &&
+          fallbackRes.version[2] >= this.baileys.defaultVersion[2]
+        ) {
           return fallbackRes.version;
         }
       } catch {
