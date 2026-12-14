@@ -628,6 +628,7 @@ export const createWhatsAppController = (service = defaultService) => ({
       return res.status(404).json({ status: false, error: 'Media Vault item not found' });
     }
     res.setHeader('Content-Type', found.item.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Content-Disposition', `inline; filename="${found.item.fileName || 'file'}"`);
     return res.send(found.buffer);
   },

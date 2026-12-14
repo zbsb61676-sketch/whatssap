@@ -204,7 +204,7 @@ export const createApp = (options = {}) => {
     next();
   });
   app.use(cors({ origin: corsOrigin, credentials: true }));
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '7mb' }));
 
   const authRateLimit = options.disableAuthRateLimit
     ? (_req, _res, next) => next()

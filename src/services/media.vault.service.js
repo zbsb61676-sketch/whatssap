@@ -17,7 +17,7 @@ const ALLOWED_EXACT_MIMES = new Set([
 
 function isAllowedMime(mime) {
   const m = String(mime || '').toLowerCase().split(';')[0].trim();
-  if (!m) return false;
+  if (!m || m === 'text/html' || m === 'image/svg+xml' || m === 'application/xhtml+xml') return false;
   if (ALLOWED_EXACT_MIMES.has(m)) return true;
   return ALLOWED_MIME_PREFIXES.some((p) => m.startsWith(p));
 }
