@@ -33,7 +33,7 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   const [mkPhone, setMkPhone] = useState('');
   const [mkOtp, setMkOtp] = useState('');
   const [mkOtpRef, setMkOtpRef] = useState('');
-  const [mkLiveAuto, setMkLiveAuto] = useState(true);
+  const [mkLiveAuto, setMkLiveAuto] = useState(false);
   const [mkHistFilter, setMkHistFilter] = useState('all');
   const [mkHistSearch, setMkHistSearch] = useState('');
 

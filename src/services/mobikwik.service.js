@@ -1,7 +1,57 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
+import { HttpsProxyAgent } from 'https-proxy-agent';
+import { SocksProxyAgent } from 'socks-proxy-agent';
 import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
+
+function createHttpFetchWithProxy(proxyUrl) {
+  const cleanProxy = String(proxyUrl || '').trim();
+  if (!cleanProxy) return (url, init) => fetch(url, init);
+  const agent = /^socks/i.test(cleanProxy) ? new SocksProxyAgent(cleanProxy) : new HttpsProxyAgent(cleanProxy);
+  return (url, init = {}) =>
+    new Promise((resolve, reject) => {
+      const parsed = new URL(url);
+      const req = https.request(
+        {
+          protocol: parsed.protocol,
+          hostname: parsed.hostname,
+          port: parsed.port || 443,
+          path: parsed.pathname + parsed.search,
+          method: init.method || 'GET',
+          headers: init.headers || {},
+          agent,
+          timeout: 15000,
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            const bodyText = Buffer.concat(chunks).toString('utf8');
+            const headersMap = new Map(
+              Object.entries(res.headers).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(', ') : String(v || '')])
+            );
+            resolve({
+              ok: res.statusCode >= 200 && res.statusCode < 300,
+              status: res.statusCode || 0,
+              headers: {
+                get: (k) => headersMap.get(String(k).toLowerCase()) || null,
+                getSetCookie: () => (Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : res.headers['set-cookie'] ? [res.headers['set-cookie']] : []),
+              },
+              text: async () => bodyText,
+            });
+          });
+        }
+      );
+      req.on('error', reject);
+      req.on('timeout', () => {
+        req.destroy(new Error('MobiKwik request timed out'));
+      });
+      if (init.body) req.write(init.body);
+      req.end();
+    });
+}
 
 const DEFAULT_MOBIKWIK_API_BASE = process.env.MOBIKWIK_API_BASE || 'https://webapi.mobikwik.com';
 const MOBIKWIK_LOGIN_PUBKEY_B64 =
@@ -153,10 +203,10 @@ export function extractMobiKwikTransactions(payload) {
  * Per-tenant MobiKwik login (OTP or session token/cookie) and transaction history UTR extractor.
  */
 export class MobiKwikService {
-  constructor({ sessionsRoot = getSessionsRoot(), baseUrl = DEFAULT_MOBIKWIK_API_BASE, fetchFn = null } = {}) {
+  constructor({ sessionsRoot = getSessionsRoot(), baseUrl = DEFAULT_MOBIKWIK_API_BASE, fetchFn = null, proxyUrl = process.env.WA_PROXY_URL || '' } = {}) {
     this.rootDir = sessionsRoot;
     this.baseUrl = String(baseUrl || DEFAULT_MOBIKWIK_API_BASE).replace(/\/+$/, '');
-    this.fetchFn = fetchFn || ((url, init) => fetch(url, init));
+    this.fetchFn = fetchFn || createHttpFetchWithProxy(proxyUrl);
   }
 
   getFilePath(tenantId) {
@@ -382,9 +432,7 @@ export class MobiKwikService {
     const pageLimit = Math.min(100, Math.max(10, Number(limit) || 50));
     const endpoints = [
       `${this.baseUrl}/p/upi/history`,
-      `${this.baseUrl}/p/upi/history?pageNumber=1&pageSize=${pageLimit}`,
       `${this.baseUrl}/p/wallet/history?page=1&limit=${pageLimit}`,
-      `${this.baseUrl}/p/wallet/history?page=2&limit=${pageLimit}`,
     ];
 
     const allHistory = [];
