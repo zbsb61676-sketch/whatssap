@@ -52,7 +52,9 @@ export function parseBankCreditSms(smsText) {
   const utrMatch =
     text.match(/(?:utr|rrn|ref(?:\s*no)?|upi[\/:\s-]*)[\s.:#-]*(\d{12})\b/i) ||
     text.match(/\b(\d{12})\b/);
-  const amtMatch = text.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
+  const amtMatch =
+    text.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i) ||
+    text.match(/(?:credited|received|deposited)\s+(?:with|by|for)?\s*(?:rs\.?|inr|₹)?\s*([\d,]+(?:\.\d{1,2})?)/i);
   const amount = amtMatch ? Number(amtMatch[1].replace(/,/g, '')) : null;
   return {
     isCredit,
@@ -502,11 +504,14 @@ export class PaymentVerifyService {
       return { matched: false, ignored: true, reason: 'not_a_credit_sms' };
     }
     const isMobiKwikNotif = source === 'mobikwik_notification' || String(packageName || '').includes('mobikwik');
-    if (!/^\d{12}$/.test(cleanUtr) && !(isMobiKwikNotif && creditAmt !== null && creditAmt > 0)) {
-      return { matched: false, ignored: true, reason: 'missing_12_digit_utr' };
+    const hasAmountFallback = creditAmt !== null && creditAmt > 0;
+    if (!/^\d{12}$/.test(cleanUtr) && !hasAmountFallback) {
+      return { matched: false, ignored: true, reason: 'missing_utr_and_amount' };
     }
 
-    const effectiveRef = /^\d{12}$/.test(cleanUtr) ? cleanUtr : `MKNOTIF_${Date.now()}`;
+    const effectiveRef = /^\d{12}$/.test(cleanUtr)
+      ? cleanUtr
+      : `${isMobiKwikNotif ? 'MKNOTIF' : 'SMSAMT'}_${Date.now()}`;
     const state = this.readState(tenantId);
     if (!state.bankCredits.some((b) => b.utr === effectiveRef)) {
       state.bankCredits.unshift({
