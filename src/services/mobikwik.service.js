@@ -48,22 +48,28 @@ export function extractMobiKwikTransactions(payload) {
   };
 
   if (payload && typeof payload === 'object') {
-    const candidates =
-      payload?.data?.transactions ||
-      payload?.data?.history ||
-      payload?.transactions ||
-      payload?.history ||
-      payload?.data?.txnList ||
-      (Array.isArray(payload?.data) ? payload.data : null) ||
-      (Array.isArray(payload) ? payload : []);
+    const candidateArrays = [];
+    const visited = new Set();
+    const collectArrays = (node, depth = 0) => {
+      if (!node || typeof node !== 'object' || depth > 5 || visited.has(node)) return;
+      visited.add(node);
+      if (Array.isArray(node)) {
+        if (node.length > 0 && typeof node[0] === 'object') candidateArrays.push(node);
+        return;
+      }
+      for (const val of Object.values(node)) {
+        if (val && typeof val === 'object') collectArrays(val, depth + 1);
+      }
+    };
+    collectArrays(payload);
 
-    if (Array.isArray(candidates)) {
-      for (const item of candidates) {
+    for (const arr of candidateArrays) {
+      for (const item of arr) {
         if (!item || typeof item !== 'object') continue;
         const rawText = JSON.stringify(item);
-        const typeStr = String(item.type || item.txnType || item.drCr || item.direction || '').toLowerCase();
+        const typeStr = String(item.type || item.txnType || item.drCr || item.direction || item.creditDebit || '').toLowerCase();
         const isDebit = /\b(debit|dr|sent|paid|out)\b/i.test(typeStr) && !/\b(credit|cr|received|in)\b/i.test(typeStr);
-        const statusStr = String(item.status || item.txnStatus || 'success').toLowerCase();
+        const statusStr = String(item.status || item.txnStatus || item.state || 'success').toLowerCase();
         const isFailed = /\b(fail|failed|pending|cancel|rejected)\b/i.test(statusStr);
         if (isDebit || isFailed) continue;
 
@@ -74,17 +80,19 @@ export function extractMobiKwikTransactions(payload) {
           item.referenceId ||
           item.upiRefNo ||
           item.bankRefNo ||
+          item.bankReferenceNo ||
+          item.txnRef ||
           rawText.match(/\b(\d{12})\b/)?.[1] ||
           '';
-        const amtRaw = item.amount ?? item.txnAmount ?? item.creditAmount ?? item.value ?? null;
+        const amtRaw = item.amount ?? item.txnAmount ?? item.creditAmount ?? item.value ?? item.txAmount ?? null;
         const amtNum = amtRaw !== null ? Number(String(amtRaw).replace(/[^\d.]/g, '')) : null;
         pushTx({
           utr: utrField,
           amount: Number.isFinite(amtNum) && amtNum > 0 ? amtNum : null,
-          date: item.date || item.createdAt || item.txnDate || item.timestamp || '',
+          date: item.date || item.createdAt || item.txnDate || item.timestamp || item.txDate || '',
           status: statusStr || 'success',
           isCredit: true,
-          raw: item.description || item.narration || item.title || rawText,
+          raw: item.description || item.narration || item.title || item.remarks || rawText,
         });
       }
     }
@@ -146,6 +154,7 @@ export class MobiKwikService {
         connectedAt: parsed?.connectedAt || null,
         lastSyncAt: parsed?.lastSyncAt || null,
         recentCredits: Array.isArray(parsed?.recentCredits) ? parsed.recentCredits : [],
+        lastRawPreview: String(parsed?.lastRawPreview || ''),
       };
     } catch {
       return { phone: '', token: '', cookies: '', connectedAt: null, lastSyncAt: null, recentCredits: [] };
@@ -165,7 +174,8 @@ export class MobiKwikService {
       connectedAt: s.connectedAt,
       lastSyncAt: s.lastSyncAt,
       recentCreditCount: s.recentCredits.length,
-      recentCredits: s.recentCredits.slice(0, 15),
+      recentCredits: s.recentCredits.slice(0, 25),
+      lastRawPreview: s.lastRawPreview || '',
     };
   }
 
@@ -346,10 +356,15 @@ export class MobiKwikService {
       throw new ValidationError(`MobiKwik history failed (${errDetail})`, 401);
     }
     const credits = extractMobiKwikTransactions(parsed);
+    const rawPreview =
+      credits.length === 0
+        ? (typeof parsed === 'string' ? parsed.slice(0, 300) : JSON.stringify(parsed).slice(0, 300))
+        : '';
     this.writeSession(tenantId, {
       ...s,
       lastSyncAt: new Date().toISOString(),
       recentCredits: credits.slice(0, 100),
+      lastRawPreview: rawPreview,
     });
     return credits;
   }
