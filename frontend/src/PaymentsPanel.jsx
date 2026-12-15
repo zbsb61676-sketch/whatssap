@@ -33,6 +33,9 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   const [mkPhone, setMkPhone] = useState('');
   const [mkOtp, setMkOtp] = useState('');
   const [mkOtpRef, setMkOtpRef] = useState('');
+  const [mkLiveAuto, setMkLiveAuto] = useState(true);
+  const [mkHistFilter, setMkHistFilter] = useState('all');
+  const [mkHistSearch, setMkHistSearch] = useState('');
 
   const loadPayments = useCallback(async () => {
     if (!tenantId) return;
@@ -75,6 +78,30 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   useEffect(() => {
     loadPayments();
   }, [loadPayments]);
+
+  useEffect(() => {
+    if (!mkStatus?.connected || !mkLiveAuto || !tenantId) return;
+    const timer = setInterval(async () => {
+      try {
+        const r = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/sync`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'x-tenant-id': tenantId },
+        });
+        if (r.ok) {
+          const st = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/status`, {
+            credentials: 'include',
+            headers: { 'x-tenant-id': tenantId },
+          });
+          const j = await st.json().catch(() => ({}));
+          if (st.ok && j.status) setMkStatus(j.data || null);
+        }
+      } catch {
+        // ignore background poll error
+      }
+    }, 20000);
+    return () => clearInterval(timer);
+  }, [mkStatus?.connected, mkLiveAuto, tenantId]);
 
   const handleSendBillAndQr = async (e) => {
     e.preventDefault();
@@ -327,44 +354,113 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
               Disconnect
             </button>
             <span className="muted" style={{ fontSize: 12 }}>
-              Extracted UTRs cached: {mkStatus.recentCreditCount || 0}
+              Extracted UTRs cached: {mkStatus.recentCreditCount || 0} · History rows: {(mkStatus.recentHistory || []).length}
               {mkStatus.lastSyncAt ? ` · Last sync: ${new Date(mkStatus.lastSyncAt).toLocaleTimeString()}` : ''}
             </span>
           </div>
-          {(Array.isArray(mkStatus.recentHistory) && mkStatus.recentHistory.length > 0) ||
-          (Array.isArray(mkStatus.recentCredits) && mkStatus.recentCredits.length > 0) ? (
-            <div style={{ marginTop: 12, overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
-                <thead>
-                  <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border, #2a3441)' }}>
-                    <th style={{ padding: '6px 8px' }}>UTR / Txn ID</th>
-                    <th style={{ padding: '6px 8px' }}>Type</th>
-                    <th style={{ padding: '6px 8px' }}>Amount</th>
-                    <th style={{ padding: '6px 8px' }}>Date</th>
-                    <th style={{ padding: '6px 8px' }}>Status</th>
-                    <th style={{ padding: '6px 8px' }}>Description</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(mkStatus.recentHistory?.length ? mkStatus.recentHistory : mkStatus.recentCredits).map((c, idx) => (
-                    <tr key={`${c.utr || c.transactionId}-${idx}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-                      <td style={{ padding: '6px 8px' }}><code>{c.utr || c.transactionId || '—'}</code></td>
-                      <td style={{ padding: '6px 8px' }}><span className={`badge ${c.mode === 'debit' ? 'badge-warn' : 'badge-info'}`}>{String(c.mode || 'credit').toUpperCase()}</span></td>
-                      <td style={{ padding: '6px 8px' }}>{c.amount !== null ? `₹${c.amount}` : '—'}</td>
-                      <td style={{ padding: '6px 8px' }}>{c.date ? new Date(c.date).toLocaleString() : '—'}</td>
-                      <td style={{ padding: '6px 8px' }}><span className="badge badge-success">{c.status || 'success'}</span></td>
-                      <td style={{ padding: '6px 8px', maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.raw || '—'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+
+          <div className="subpanel" style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <strong>Live MobiKwik History Viewer</strong>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                  <input type="checkbox" checked={mkLiveAuto} onChange={(e) => setMkLiveAuto(e.target.checked)} />
+                  <span>Live Auto-Sync (20s)</span>
+                </label>
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                {[
+                  { id: 'all', label: 'All' },
+                  { id: 'credit', label: 'Credits' },
+                  { id: 'utr', label: '12-Digit UTRs' },
+                  { id: 'debit', label: 'Debits' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`chip ${mkHistFilter === f.id ? 'chip-active' : ''}`}
+                    onClick={() => setMkHistFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+                <input
+                  value={mkHistSearch}
+                  onChange={(e) => setMkHistSearch(e.target.value)}
+                  placeholder="Search UTR / amount / text..."
+                  style={{ width: 190, padding: '4px 8px', fontSize: 12 }}
+                />
+              </div>
             </div>
-          ) : mkStatus.lastRawPreview ? (
-            <div className="subpanel" style={{ marginTop: 12, fontSize: 12 }}>
-              <strong>MobiKwik Raw Response Preview (0 UTRs extracted):</strong>
-              <pre style={{ marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 11 }}>{mkStatus.lastRawPreview}</pre>
-            </div>
-          ) : null}
+
+            {(() => {
+              const rows = (mkStatus.recentHistory?.length ? mkStatus.recentHistory : mkStatus.recentCredits) || [];
+              const q = mkHistSearch.trim().toLowerCase();
+              const filtered = rows.filter((c) => {
+                if (mkHistFilter === 'credit' && c.mode === 'debit') return false;
+                if (mkHistFilter === 'debit' && c.mode !== 'debit') return false;
+                if (mkHistFilter === 'utr' && !/^\d{12}$/.test(String(c.utr || ''))) return false;
+                if (!q) return true;
+                return (
+                  String(c.utr || '').toLowerCase().includes(q) ||
+                  String(c.transactionId || '').toLowerCase().includes(q) ||
+                  String(c.amount ?? '').includes(q) ||
+                  String(c.raw || '').toLowerCase().includes(q)
+                );
+              });
+
+              if (filtered.length === 0) {
+                return mkStatus.lastRawPreview ? (
+                  <div style={{ fontSize: 12 }}>
+                    <strong>MobiKwik Raw Response Preview (0 rows parsed):</strong>
+                    <pre style={{ marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 11 }}>{mkStatus.lastRawPreview}</pre>
+                  </div>
+                ) : (
+                  <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>
+                    No MobiKwik transactions match this filter yet. Click <b>Sync MobiKwik History &amp; Match UTRs</b>.
+                  </p>
+                );
+              }
+
+              return (
+                <div style={{ maxHeight: 360, overflowY: 'auto', overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
+                    <thead>
+                      <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border, #2a3441)' }}>
+                        <th style={{ padding: '6px 8px' }}>UTR / Txn ID</th>
+                        <th style={{ padding: '6px 8px' }}>Type</th>
+                        <th style={{ padding: '6px 8px' }}>Amount</th>
+                        <th style={{ padding: '6px 8px' }}>Date</th>
+                        <th style={{ padding: '6px 8px' }}>Status</th>
+                        <th style={{ padding: '6px 8px' }}>Description</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filtered.map((c, idx) => (
+                        <tr key={`${c.utr || c.transactionId}-${idx}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+                          <td style={{ padding: '6px 8px' }}>
+                            <code>{c.utr || c.transactionId || '—'}</code>
+                            {/^\d{12}$/.test(String(c.utr || '')) && (
+                              <span className="badge badge-success" style={{ marginLeft: 6, fontSize: 10 }}>UTR</span>
+                            )}
+                          </td>
+                          <td style={{ padding: '6px 8px' }}>
+                            <span className={`badge ${c.mode === 'debit' ? 'badge-warn' : 'badge-info'}`}>
+                              {String(c.mode || 'credit').toUpperCase()}
+                            </span>
+                          </td>
+                          <td style={{ padding: '6px 8px' }}>{c.amount !== null ? `₹${c.amount}` : '—'}</td>
+                          <td style={{ padding: '6px 8px' }}>{c.date ? new Date(c.date).toLocaleString() : '—'}</td>
+                          <td style={{ padding: '6px 8px' }}><span className="badge badge-success">{c.status || 'success'}</span></td>
+                          <td style={{ padding: '6px 8px', maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.raw || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+          </div>
           </>
         )}
       </section>
