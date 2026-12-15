@@ -331,24 +331,27 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
               {mkStatus.lastSyncAt ? ` · Last sync: ${new Date(mkStatus.lastSyncAt).toLocaleTimeString()}` : ''}
             </span>
           </div>
-          {Array.isArray(mkStatus.recentCredits) && mkStatus.recentCredits.length > 0 ? (
+          {(Array.isArray(mkStatus.recentHistory) && mkStatus.recentHistory.length > 0) ||
+          (Array.isArray(mkStatus.recentCredits) && mkStatus.recentCredits.length > 0) ? (
             <div style={{ marginTop: 12, overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12.5 }}>
                 <thead>
                   <tr style={{ textAlign: 'left', borderBottom: '1px solid var(--border, #2a3441)' }}>
-                    <th style={{ padding: '6px 8px' }}>UTR / Ref</th>
+                    <th style={{ padding: '6px 8px' }}>UTR / Txn ID</th>
+                    <th style={{ padding: '6px 8px' }}>Type</th>
                     <th style={{ padding: '6px 8px' }}>Amount</th>
                     <th style={{ padding: '6px 8px' }}>Date</th>
                     <th style={{ padding: '6px 8px' }}>Status</th>
-                    <th style={{ padding: '6px 8px' }}>Details</th>
+                    <th style={{ padding: '6px 8px' }}>Description</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {mkStatus.recentCredits.map((c, idx) => (
-                    <tr key={`${c.utr}-${idx}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-                      <td style={{ padding: '6px 8px' }}><code>{c.utr}</code></td>
+                  {(mkStatus.recentHistory?.length ? mkStatus.recentHistory : mkStatus.recentCredits).map((c, idx) => (
+                    <tr key={`${c.utr || c.transactionId}-${idx}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+                      <td style={{ padding: '6px 8px' }}><code>{c.utr || c.transactionId || '—'}</code></td>
+                      <td style={{ padding: '6px 8px' }}><span className={`badge ${c.mode === 'debit' ? 'badge-warn' : 'badge-info'}`}>{String(c.mode || 'credit').toUpperCase()}</span></td>
                       <td style={{ padding: '6px 8px' }}>{c.amount !== null ? `₹${c.amount}` : '—'}</td>
-                      <td style={{ padding: '6px 8px' }}>{c.date || '—'}</td>
+                      <td style={{ padding: '6px 8px' }}>{c.date ? new Date(c.date).toLocaleString() : '—'}</td>
                       <td style={{ padding: '6px 8px' }}><span className="badge badge-success">{c.status || 'success'}</span></td>
                       <td style={{ padding: '6px 8px', maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.raw || '—'}</td>
                     </tr>

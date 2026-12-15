@@ -27,25 +27,9 @@ function encryptMobiKwikPayload(obj) {
  * Parse MobiKwik transaction history JSON or HTML/text into normalized credit records
  * containing 12-digit UTR / RRN, amount, date, and status.
  */
-export function extractMobiKwikTransactions(payload) {
-  const results = [];
+export function extractMobiKwikHistoryAll(payload) {
+  const rows = [];
   const seen = new Set();
-
-  const pushTx = ({ utr = '', amount = null, date = '', status = 'success', isCredit = true, raw = '' }) => {
-    const cleanUtr = String(utr || '').replace(/\D/g, '');
-    if (!/^\d{12}$/.test(cleanUtr)) return;
-    if (!isCredit) return;
-    const key = `${cleanUtr}:${amount ?? ''}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    results.push({
-      utr: cleanUtr,
-      amount: amount !== null && Number.isFinite(Number(amount)) ? Number(amount) : null,
-      date: String(date || ''),
-      status: String(status || 'success').toLowerCase(),
-      raw: String(raw || '').slice(0, 240),
-    });
-  };
 
   if (payload && typeof payload === 'object') {
     const candidateArrays = [];
@@ -67,11 +51,9 @@ export function extractMobiKwikTransactions(payload) {
       for (const item of arr) {
         if (!item || typeof item !== 'object') continue;
         const rawText = JSON.stringify(item);
-        const typeStr = String(item.type || item.txnType || item.drCr || item.direction || item.creditDebit || '').toLowerCase();
+        const typeStr = String(item.mode || item.category || item.type || item.txnType || item.drCr || item.direction || '').toLowerCase();
         const isDebit = /\b(debit|dr|sent|paid|out)\b/i.test(typeStr) && !/\b(credit|cr|received|in)\b/i.test(typeStr);
         const statusStr = String(item.status || item.txnStatus || item.state || 'success').toLowerCase();
-        const isFailed = /\b(fail|failed|pending|cancel|rejected)\b/i.test(statusStr);
-        if (isDebit || isFailed) continue;
 
         const utrField =
           item.utr ||
@@ -84,18 +66,56 @@ export function extractMobiKwikTransactions(payload) {
           item.txnRef ||
           rawText.match(/\b(\d{12})\b/)?.[1] ||
           '';
+        const cleanUtr = String(utrField || '').replace(/\D/g, '');
+        const valid12Utr = /^\d{12}$/.test(cleanUtr) ? cleanUtr : '';
+        const txnId = String(item.transactionId || item.txnId || item.id || '');
         const amtRaw = item.amount ?? item.txnAmount ?? item.creditAmount ?? item.value ?? item.txAmount ?? null;
         const amtNum = amtRaw !== null ? Number(String(amtRaw).replace(/[^\d.]/g, '')) : null;
-        pushTx({
-          utr: utrField,
-          amount: Number.isFinite(amtNum) && amtNum > 0 ? amtNum : null,
-          date: item.date || item.createdAt || item.txnDate || item.timestamp || item.txDate || '',
+
+        let dateStr = item.date || item.createdAt || item.txnDate || item.timestamp || item.txDate || '';
+        if (typeof dateStr === 'number' || /^\d{12,13}$/.test(String(dateStr))) {
+          const ms = Number(dateStr);
+          if (Number.isFinite(ms)) dateStr = new Date(ms).toISOString();
+        }
+
+        const dedupeKey = `${txnId}:${valid12Utr}:${amtNum ?? ''}:${dateStr}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        rows.push({
+          transactionId: txnId,
+          utr: valid12Utr,
+          mode: isDebit ? 'debit' : 'credit',
+          amount: Number.isFinite(amtNum) ? amtNum : null,
+          date: String(dateStr || ''),
           status: statusStr || 'success',
-          isCredit: true,
-          raw: item.description || item.narration || item.title || item.remarks || rawText,
+          raw: String(item.description || item.narration || item.title || item.remarks || rawText).slice(0, 240),
         });
       }
     }
+  }
+
+  return rows;
+}
+
+export function extractMobiKwikTransactions(payload) {
+  const results = [];
+  const seen = new Set();
+
+  for (const row of extractMobiKwikHistoryAll(payload)) {
+    if (row.mode === 'debit') continue;
+    if (/\b(fail|failed|pending|cancel|rejected)\b/i.test(row.status)) continue;
+    if (!/^\d{12}$/.test(row.utr)) continue;
+    const key = `${row.utr}:${row.amount ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    results.push({
+      utr: row.utr,
+      amount: row.amount,
+      date: row.date,
+      status: row.status,
+      raw: row.raw,
+    });
   }
 
   // Fallback: scan raw HTML/text lines (for scraped history page HTML)
@@ -112,12 +132,16 @@ export function extractMobiKwikTransactions(payload) {
       }
       const amtMatch = line.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
       const amtNum = amtMatch ? Number(amtMatch[1].replace(/,/g, '')) : null;
-      pushTx({
-        utr: utrMatch[1],
+      const cleanUtr = utrMatch[1];
+      const key = `${cleanUtr}:${amtNum ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        utr: cleanUtr,
         amount: Number.isFinite(amtNum) && amtNum > 0 ? amtNum : null,
+        date: '',
         status: 'success',
-        isCredit: true,
-        raw: line.trim(),
+        raw: line.trim().slice(0, 240),
       });
     }
   }
@@ -143,7 +167,7 @@ export class MobiKwikService {
   readSession(tenantId) {
     const filePath = this.getFilePath(tenantId);
     if (!fs.existsSync(filePath)) {
-      return { phone: '', token: '', cookies: '', connectedAt: null, lastSyncAt: null, recentCredits: [] };
+      return { phone: '', token: '', cookies: '', connectedAt: null, lastSyncAt: null, recentCredits: [], recentHistory: [], lastRawPreview: '' };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -154,10 +178,11 @@ export class MobiKwikService {
         connectedAt: parsed?.connectedAt || null,
         lastSyncAt: parsed?.lastSyncAt || null,
         recentCredits: Array.isArray(parsed?.recentCredits) ? parsed.recentCredits : [],
+        recentHistory: Array.isArray(parsed?.recentHistory) ? parsed.recentHistory : [],
         lastRawPreview: String(parsed?.lastRawPreview || ''),
       };
     } catch {
-      return { phone: '', token: '', cookies: '', connectedAt: null, lastSyncAt: null, recentCredits: [] };
+      return { phone: '', token: '', cookies: '', connectedAt: null, lastSyncAt: null, recentCredits: [], recentHistory: [], lastRawPreview: '' };
     }
   }
 
@@ -174,7 +199,8 @@ export class MobiKwikService {
       connectedAt: s.connectedAt,
       lastSyncAt: s.lastSyncAt,
       recentCreditCount: s.recentCredits.length,
-      recentCredits: s.recentCredits.slice(0, 25),
+      recentCredits: (s.recentCredits || []).slice(0, 25),
+      recentHistory: (s.recentHistory || []).slice(0, 30),
       lastRawPreview: s.lastRawPreview || '',
     };
   }
@@ -356,14 +382,16 @@ export class MobiKwikService {
       throw new ValidationError(`MobiKwik history failed (${errDetail})`, 401);
     }
     const credits = extractMobiKwikTransactions(parsed);
+    const allHistory = extractMobiKwikHistoryAll(parsed);
     const rawPreview =
-      credits.length === 0
+      allHistory.length === 0 && credits.length === 0
         ? (typeof parsed === 'string' ? parsed.slice(0, 300) : JSON.stringify(parsed).slice(0, 300))
         : '';
     this.writeSession(tenantId, {
       ...s,
       lastSyncAt: new Date().toISOString(),
       recentCredits: credits.slice(0, 100),
+      recentHistory: allHistory.slice(0, 100),
       lastRawPreview: rawPreview,
     });
     return credits;
