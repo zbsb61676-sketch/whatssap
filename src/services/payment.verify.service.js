@@ -494,21 +494,23 @@ export class PaymentVerifyService {
     };
   }
 
-  recordAndMatchBankSms(tenantId, { smsText = '', utr = '', amount = null } = {}) {
+  recordAndMatchBankSms(tenantId, { smsText = '', utr = '', amount = null, source = '', packageName = '' } = {}) {
     const parsed = smsText ? parseBankCreditSms(smsText) : { isCredit: true, utr: '', amount: null };
     const cleanUtr = String(utr || parsed.utr || '').replace(/\D/g, '');
     const creditAmt = amount !== null && Number.isFinite(Number(amount)) ? Number(amount) : parsed.amount;
     if (smsText && !parsed.isCredit) {
       return { matched: false, ignored: true, reason: 'not_a_credit_sms' };
     }
-    if (!/^\d{12}$/.test(cleanUtr)) {
+    const isMobiKwikNotif = source === 'mobikwik_notification' || String(packageName || '').includes('mobikwik');
+    if (!/^\d{12}$/.test(cleanUtr) && !(isMobiKwikNotif && creditAmt !== null && creditAmt > 0)) {
       return { matched: false, ignored: true, reason: 'missing_12_digit_utr' };
     }
 
+    const effectiveRef = /^\d{12}$/.test(cleanUtr) ? cleanUtr : `MKNOTIF_${Date.now()}`;
     const state = this.readState(tenantId);
-    if (!state.bankCredits.some((b) => b.utr === cleanUtr)) {
+    if (!state.bankCredits.some((b) => b.utr === effectiveRef)) {
       state.bankCredits.unshift({
-        utr: cleanUtr,
+        utr: effectiveRef,
         amount: creditAmt,
         smsText: String(smsText || '').slice(0, 300),
         receivedAt: new Date().toISOString(),
@@ -518,7 +520,7 @@ export class PaymentVerifyService {
 
     const target = state.payments.find(
       (p) =>
-        (p.utr === cleanUtr ||
+        ((/^\d{12}$/.test(cleanUtr) && p.utr === cleanUtr) ||
           ((p.status === 'pending' || p.status === 'awaiting_approval') &&
             creditAmt !== null &&
             Math.abs(Number(p.manualTotal || p.baseAmount || 0) - creditAmt) <= 0.05)) &&
@@ -528,28 +530,29 @@ export class PaymentVerifyService {
 
     if (!target) {
       this.writeState(tenantId, state);
-      return { matched: false, stored: true, utr: cleanUtr, amount: creditAmt };
+      return { matched: false, stored: true, utr: effectiveRef, amount: creditAmt };
     }
 
     if (creditAmt !== null && creditAmt < Number(target.baseAmount || 0) - 0.01) {
       this.writeState(tenantId, state);
-      return { matched: false, reason: 'underpaid', utr: cleanUtr, amount: creditAmt };
+      return { matched: false, reason: 'underpaid', utr: effectiveRef, amount: creditAmt };
     }
 
     target.status = 'verified';
-    target.method = 'bank_sms_auto';
-    target.utr = cleanUtr;
+    target.method = isMobiKwikNotif ? 'mobikwik_notification_auto' : 'bank_sms_auto';
+    target.utr = effectiveRef;
     target.bankSmsMatched = true;
+    if (isMobiKwikNotif) target.mobikwikMatched = true;
     target.riskScore = 0;
     target.riskLevel = 'low';
-    target.riskSignals = ['bank_sms_verified'];
+    target.riskSignals = [isMobiKwikNotif ? 'mobikwik_notification_verified' : 'bank_sms_verified'];
     target.verifiedAt = new Date().toISOString();
-    if (!state.usedUtrs.includes(cleanUtr)) {
-      state.usedUtrs.push(cleanUtr);
+    if (/^\d{12}$/.test(effectiveRef) && !state.usedUtrs.includes(effectiveRef)) {
+      state.usedUtrs.push(effectiveRef);
       if (state.usedUtrs.length > 1000) state.usedUtrs = state.usedUtrs.slice(-1000);
     }
     this.writeState(tenantId, state);
-    return { matched: true, verified: true, payment: target, utr: cleanUtr, amount: creditAmt };
+    return { matched: true, verified: true, payment: target, utr: effectiveRef, amount: creditAmt };
   }
 
   approvePayment(tenantId, utrOrId) {

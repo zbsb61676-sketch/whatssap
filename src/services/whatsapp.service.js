@@ -939,13 +939,13 @@ export class WhatsAppService {
     return res;
   }
 
-  async handleBankSmsWebhook(tenantId, { secret = '', smsText = '', utr = '', amount = null } = {}) {
+  async handleBankSmsWebhook(tenantId, { secret = '', smsText = '', utr = '', amount = null, source = '', packageName = '' } = {}) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const fullCfg = this.nemotron.getConfig(cleanTenantId);
     if (!fullCfg.bankSmsSecret || String(secret || '').trim() !== fullCfg.bankSmsSecret) {
       throw new ValidationError('Invalid or missing Bank SMS webhook secret', 401);
     }
-    const res = this.paymentVerify.recordAndMatchBankSms(cleanTenantId, { smsText, utr, amount });
+    const res = this.paymentVerify.recordAndMatchBankSms(cleanTenantId, { smsText, utr, amount, source, packageName });
     if (res.matched && res.payment?.jid) {
       this.handleVerifiedPayment(cleanTenantId, res.payment.jid, {
         verified: true,

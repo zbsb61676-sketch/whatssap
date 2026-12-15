@@ -919,6 +919,8 @@ export const createApp = (options = {}) => {
         smsText: req.body?.sms || req.body?.text || req.body?.message || '',
         utr: req.body?.utr || '',
         amount: req.body?.amount ?? null,
+        source: req.body?.source || '',
+        packageName: req.body?.packageName || '',
       });
       return res.json({ status: true, data: result });
     } catch (error) {

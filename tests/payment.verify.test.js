@@ -556,6 +556,30 @@ test('Payment verification forensics: editor metadata, duplicate screenshot hash
     assert.equal(service.paymentVerify.getByOrderId(tenantId, pSms.id).status, 'verified');
     assert.ok(sentMsgs.some((m) => m.payload?.fileName === `receipt_${pSms.id}.pdf`));
     assert.ok(sentMsgs.some((m) => String(m.payload?.text || '').includes('Unlocked via Bank SMS!')));
+
+    // 6. MobiKwik Android Notification Listener (amount-only notification without 12-digit UTR)
+    const pMkNotif = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919555500006@s.whatsapp.net',
+      amount: '100',
+      note: 'MK Notif Pack',
+      upiId: '6372971148@postbank',
+    });
+    const mkNotifRes = await fetch(`${base}/api/public/payments/bank-sms/${tenantId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-bank-sms-secret': 'sms_secret_999' },
+      body: JSON.stringify({
+        sms: 'Payment Received - Received ₹102.00 from Guru Prasad Behera via UPI',
+        source: 'mobikwik_notification',
+        packageName: 'com.mobikwik_new',
+      }),
+    });
+    assert.equal(mkNotifRes.status, 200);
+    const mkNotifJson = await mkNotifRes.json();
+    assert.equal(mkNotifJson.data.matched, true);
+    assert.equal(mkNotifJson.data.verified, true);
+    assert.equal(service.paymentVerify.getByOrderId(tenantId, pMkNotif.id).status, 'verified');
+    assert.equal(service.paymentVerify.getByOrderId(tenantId, pMkNotif.id).method, 'mobikwik_notification_auto');
+    assert.ok(sentMsgs.some((m) => m.payload?.fileName === `receipt_${pMkNotif.id}.pdf`));
   } finally {
     await new Promise((r) => server.close(r));
     fs.rmSync(tmpDir, { recursive: true, force: true });
