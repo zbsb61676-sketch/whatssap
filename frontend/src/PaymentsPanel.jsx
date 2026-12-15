@@ -460,6 +460,14 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
                 </div>
               );
             })()}
+            {Array.isArray(mkStatus.lastEndpointDebug) && mkStatus.lastEndpointDebug.length > 0 && (mkStatus.recentCreditCount || 0) === 0 && (
+              <details style={{ marginTop: 10, fontSize: 11.5 }}>
+                <summary style={{ cursor: 'pointer', color: 'var(--muted)' }}>MobiKwik Endpoint Diagnostics (0 UTRs extracted)</summary>
+                <pre style={{ marginTop: 6, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                  {JSON.stringify(mkStatus.lastEndpointDebug, null, 2)}
+                </pre>
+              </details>
+            )}
           </div>
           </>
         )}

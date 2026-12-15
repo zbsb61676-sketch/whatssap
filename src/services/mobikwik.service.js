@@ -180,6 +180,7 @@ export class MobiKwikService {
         recentCredits: Array.isArray(parsed?.recentCredits) ? parsed.recentCredits : [],
         recentHistory: Array.isArray(parsed?.recentHistory) ? parsed.recentHistory : [],
         lastRawPreview: String(parsed?.lastRawPreview || ''),
+        lastEndpointDebug: Array.isArray(parsed?.lastEndpointDebug) ? parsed.lastEndpointDebug : [],
       };
     } catch {
       return { phone: '', token: '', cookies: '', connectedAt: null, lastSyncAt: null, recentCredits: [], recentHistory: [], lastRawPreview: '' };
@@ -202,6 +203,7 @@ export class MobiKwikService {
       recentCredits: (s.recentCredits || []).slice(0, 50),
       recentHistory: (s.recentHistory || []).slice(0, 100),
       lastRawPreview: s.lastRawPreview || '',
+      lastEndpointDebug: Array.isArray(s.lastEndpointDebug) ? s.lastEndpointDebug : [],
     };
   }
 
@@ -379,8 +381,8 @@ export class MobiKwikService {
 
     const pageLimit = Math.min(100, Math.max(10, Number(limit) || 50));
     const endpoints = [
-      `${this.baseUrl}/p/upi/history?page=1&limit=${pageLimit}`,
-      `${this.baseUrl}/p/upi/history?page=2&limit=${pageLimit}`,
+      `${this.baseUrl}/p/upi/history`,
+      `${this.baseUrl}/p/upi/history?pageNumber=1&pageSize=${pageLimit}`,
       `${this.baseUrl}/p/wallet/history?page=1&limit=${pageLimit}`,
       `${this.baseUrl}/p/wallet/history?page=2&limit=${pageLimit}`,
     ];
@@ -389,19 +391,24 @@ export class MobiKwikService {
     const credits = [];
     const seenHist = new Set();
     const seenCred = new Set();
+    const endpointDebug = [];
     let anyOk = false;
     let lastError = null;
     let firstRaw = '';
 
     for (const url of endpoints) {
+      const shortPath = url.replace(this.baseUrl, '');
       try {
         const { res, parsed } = await fetchPage(url);
+        const preview = typeof parsed === 'string' ? parsed.slice(0, 180) : JSON.stringify(parsed).slice(0, 180);
         if (!res.ok) {
           lastError = `HTTP ${res.status}`;
+          endpointDebug.push({ path: shortPath, status: res.status, ok: false, preview });
           continue;
         }
         if (parsed && typeof parsed === 'object' && parsed.success === false) {
           lastError = parsed?.message?.text || parsed?.message?.code || 'History access denied';
+          endpointDebug.push({ path: shortPath, status: res.status, ok: false, preview });
           continue;
         }
         anyOk = true;
@@ -409,6 +416,8 @@ export class MobiKwikService {
           firstRaw = typeof parsed === 'string' ? parsed.slice(0, 300) : JSON.stringify(parsed).slice(0, 300);
         }
         const rows = extractMobiKwikHistoryAll(parsed);
+        const creds = extractMobiKwikTransactions(parsed);
+        endpointDebug.push({ path: shortPath, status: res.status, ok: true, rows: rows.length, creds: creds.length, preview });
         for (const r of rows) {
           const k = `${r.transactionId}:${r.utr}:${r.amount ?? ''}:${r.date}`;
           if (!seenHist.has(k)) {
@@ -416,7 +425,6 @@ export class MobiKwikService {
             allHistory.push(r);
           }
         }
-        const creds = extractMobiKwikTransactions(parsed);
         for (const c of creds) {
           const k = `${c.utr}:${c.amount ?? ''}`;
           if (!seenCred.has(k)) {
@@ -426,6 +434,7 @@ export class MobiKwikService {
         }
       } catch (err) {
         lastError = err?.message || 'Fetch error';
+        endpointDebug.push({ path: shortPath, status: 0, ok: false, preview: lastError });
       }
     }
 
@@ -441,6 +450,7 @@ export class MobiKwikService {
       recentCredits: credits.slice(0, 100),
       recentHistory: allHistory.slice(0, 100),
       lastRawPreview: rawPreview,
+      lastEndpointDebug: endpointDebug,
     });
     return credits;
   }
