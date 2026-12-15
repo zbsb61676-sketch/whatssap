@@ -1,0 +1,314 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
+
+const DEFAULT_MOBIKWIK_API_BASE = process.env.MOBIKWIK_API_BASE || 'https://webapi.mobikwik.com';
+
+/**
+ * Parse MobiKwik transaction history JSON or HTML/text into normalized credit records
+ * containing 12-digit UTR / RRN, amount, date, and status.
+ */
+export function extractMobiKwikTransactions(payload) {
+  const results = [];
+  const seen = new Set();
+
+  const pushTx = ({ utr = '', amount = null, date = '', status = 'success', isCredit = true, raw = '' }) => {
+    const cleanUtr = String(utr || '').replace(/\D/g, '');
+    if (!/^\d{12}$/.test(cleanUtr)) return;
+    if (!isCredit) return;
+    const key = `${cleanUtr}:${amount ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push({
+      utr: cleanUtr,
+      amount: amount !== null && Number.isFinite(Number(amount)) ? Number(amount) : null,
+      date: String(date || ''),
+      status: String(status || 'success').toLowerCase(),
+      raw: String(raw || '').slice(0, 240),
+    });
+  };
+
+  if (payload && typeof payload === 'object') {
+    const candidates =
+      payload?.data?.transactions ||
+      payload?.data?.history ||
+      payload?.transactions ||
+      payload?.history ||
+      payload?.data?.txnList ||
+      (Array.isArray(payload?.data) ? payload.data : null) ||
+      (Array.isArray(payload) ? payload : []);
+
+    if (Array.isArray(candidates)) {
+      for (const item of candidates) {
+        if (!item || typeof item !== 'object') continue;
+        const rawText = JSON.stringify(item);
+        const typeStr = String(item.type || item.txnType || item.drCr || item.direction || '').toLowerCase();
+        const isDebit = /\b(debit|dr|sent|paid|out)\b/i.test(typeStr) && !/\b(credit|cr|received|in)\b/i.test(typeStr);
+        const statusStr = String(item.status || item.txnStatus || 'success').toLowerCase();
+        const isFailed = /\b(fail|failed|pending|cancel|rejected)\b/i.test(statusStr);
+        if (isDebit || isFailed) continue;
+
+        const utrField =
+          item.utr ||
+          item.rrn ||
+          item.refNo ||
+          item.referenceId ||
+          item.upiRefNo ||
+          item.bankRefNo ||
+          rawText.match(/\b(\d{12})\b/)?.[1] ||
+          '';
+        const amtRaw = item.amount ?? item.txnAmount ?? item.creditAmount ?? item.value ?? null;
+        const amtNum = amtRaw !== null ? Number(String(amtRaw).replace(/[^\d.]/g, '')) : null;
+        pushTx({
+          utr: utrField,
+          amount: Number.isFinite(amtNum) && amtNum > 0 ? amtNum : null,
+          date: item.date || item.createdAt || item.txnDate || item.timestamp || '',
+          status: statusStr || 'success',
+          isCredit: true,
+          raw: item.description || item.narration || item.title || rawText,
+        });
+      }
+    }
+  }
+
+  // Fallback: scan raw HTML/text lines (for scraped history page HTML)
+  if (typeof payload === 'string' && payload.trim()) {
+    const lines = payload
+      .replace(/<\/(?:div|tr|li|p|section|article)>|<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ')
+      .split(/\r?\n/);
+    for (const line of lines) {
+      const utrMatch = line.match(/\b(\d{12})\b/);
+      if (!utrMatch) continue;
+      if (/\b(debited|paid to|sent to|failed)\b/i.test(line) && !/\b(credited|received|added)\b/i.test(line)) {
+        continue;
+      }
+      const amtMatch = line.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
+      const amtNum = amtMatch ? Number(amtMatch[1].replace(/,/g, '')) : null;
+      pushTx({
+        utr: utrMatch[1],
+        amount: Number.isFinite(amtNum) && amtNum > 0 ? amtNum : null,
+        status: 'success',
+        isCredit: true,
+        raw: line.trim(),
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Per-tenant MobiKwik login (OTP or session token/cookie) and transaction history UTR extractor.
+ */
+export class MobiKwikService {
+  constructor({ sessionsRoot = getSessionsRoot(), baseUrl = DEFAULT_MOBIKWIK_API_BASE, fetchFn = null } = {}) {
+    this.rootDir = sessionsRoot;
+    this.baseUrl = String(baseUrl || DEFAULT_MOBIKWIK_API_BASE).replace(/\/+$/, '');
+    this.fetchFn = fetchFn || ((url, init) => fetch(url, init));
+  }
+
+  getFilePath(tenantId) {
+    const clean = sanitizeTenantId(tenantId);
+    return path.join(this.rootDir, `mobikwik_${clean}.json`);
+  }
+
+  readSession(tenantId) {
+    const filePath = this.getFilePath(tenantId);
+    if (!fs.existsSync(filePath)) {
+      return { phone: '', token: '', cookies: '', connectedAt: null, lastSyncAt: null, recentCredits: [] };
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      return {
+        phone: String(parsed?.phone || ''),
+        token: String(parsed?.token || ''),
+        cookies: String(parsed?.cookies || ''),
+        connectedAt: parsed?.connectedAt || null,
+        lastSyncAt: parsed?.lastSyncAt || null,
+        recentCredits: Array.isArray(parsed?.recentCredits) ? parsed.recentCredits : [],
+      };
+    } catch {
+      return { phone: '', token: '', cookies: '', connectedAt: null, lastSyncAt: null, recentCredits: [] };
+    }
+  }
+
+  writeSession(tenantId, data) {
+    fs.mkdirSync(this.rootDir, { recursive: true });
+    fs.writeFileSync(this.getFilePath(tenantId), JSON.stringify(data, null, 2), 'utf8');
+  }
+
+  getPublicStatus(tenantId) {
+    const s = this.readSession(tenantId);
+    return {
+      connected: Boolean(s.token || s.cookies),
+      phone: s.phone,
+      connectedAt: s.connectedAt,
+      lastSyncAt: s.lastSyncAt,
+      recentCreditCount: s.recentCredits.length,
+      recentCredits: s.recentCredits.slice(0, 15),
+    };
+  }
+
+  setManualSession(tenantId, { phone = '', token = '', cookies = '' } = {}) {
+    const cleanToken = String(token || '').trim();
+    const cleanCookies = String(cookies || '').trim();
+    if (!cleanToken && !cleanCookies) {
+      throw new ValidationError('Provide a MobiKwik session token or cookie string');
+    }
+    const existing = this.readSession(tenantId);
+    const next = {
+      ...existing,
+      phone: String(phone || existing.phone || '').replace(/\D/g, '').slice(-10),
+      token: cleanToken || existing.token,
+      cookies: cleanCookies || existing.cookies,
+      connectedAt: new Date().toISOString(),
+    };
+    this.writeSession(tenantId, next);
+    return this.getPublicStatus(tenantId);
+  }
+
+  clearSession(tenantId) {
+    const filePath = this.getFilePath(tenantId);
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    return { connected: false };
+  }
+
+  async sendOtp(tenantId, { phone } = {}) {
+    const cleanPhone = String(phone || '').replace(/\D/g, '').slice(-10);
+    if (!/^\d{10}$/.test(cleanPhone)) {
+      throw new ValidationError('Enter a valid 10-digit MobiKwik mobile number');
+    }
+    const res = await this.fetchFn(`${this.baseUrl}/p/user/otp/send`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      },
+      body: JSON.stringify({ cell: cleanPhone, mobile: cleanPhone }),
+    });
+    const text = await res.text();
+    let json = {};
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = {};
+    }
+    if (!res.ok || json?.success === false) {
+      throw new ValidationError(json?.message?.text || json?.error || `MobiKwik OTP send failed (HTTP ${res.status})`, 502);
+    }
+    const existing = this.readSession(tenantId);
+    this.writeSession(tenantId, { ...existing, phone: cleanPhone });
+    return {
+      sent: true,
+      phone: cleanPhone,
+      otpRef: json?.data?.otpRef || json?.otpRef || '',
+      message: json?.message?.text || 'OTP sent to your MobiKwik number.',
+    };
+  }
+
+  async verifyOtp(tenantId, { phone, otp, otpRef = '' } = {}) {
+    const existing = this.readSession(tenantId);
+    const cleanPhone = String(phone || existing.phone || '').replace(/\D/g, '').slice(-10);
+    const cleanOtp = String(otp || '').replace(/\D/g, '');
+    if (!/^\d{10}$/.test(cleanPhone) || cleanOtp.length < 4) {
+      throw new ValidationError('Valid 10-digit phone and OTP are required');
+    }
+
+    const res = await this.fetchFn(`${this.baseUrl}/p/user/otp/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      },
+      body: JSON.stringify({ cell: cleanPhone, mobile: cleanPhone, otp: cleanOtp, otpRef }),
+    });
+    const text = await res.text();
+    let json = {};
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = {};
+    }
+    const token = json?.data?.token || json?.token || json?.authToken || '';
+    const setCookie = res.headers?.get?.('set-cookie') || '';
+    if (!res.ok || json?.success === false || (!token && !setCookie)) {
+      throw new ValidationError(json?.message?.text || json?.error || `MobiKwik OTP verification failed (HTTP ${res.status})`, 401);
+    }
+
+    this.writeSession(tenantId, {
+      ...existing,
+      phone: cleanPhone,
+      token,
+      cookies: setCookie,
+      connectedAt: new Date().toISOString(),
+    });
+    return this.getPublicStatus(tenantId);
+  }
+
+  async fetchHistory(tenantId, { limit = 30 } = {}) {
+    const s = this.readSession(tenantId);
+    if (!s.token && !s.cookies) {
+      throw new ValidationError('MobiKwik is not connected. Login with OTP or set a session token first.', 400);
+    }
+
+    const headers = {
+      Accept: 'application/json, text/html',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    };
+    if (s.token) headers.Authorization = `Bearer ${s.token}`;
+    if (s.cookies) headers.Cookie = s.cookies;
+
+    const res = await this.fetchFn(`${this.baseUrl}/p/wallet/history?limit=${Math.min(100, Math.max(5, Number(limit) || 30))}`, {
+      method: 'GET',
+      headers,
+    });
+    const rawBody = await res.text();
+    if (!res.ok) {
+      throw new ValidationError(`MobiKwik history fetch failed (HTTP ${res.status})`, res.status === 401 ? 401 : 502);
+    }
+
+    let parsed = rawBody;
+    try {
+      parsed = JSON.parse(rawBody);
+    } catch {
+      // keep raw HTML/text for extractMobiKwikTransactions fallback
+    }
+    const credits = extractMobiKwikTransactions(parsed);
+    this.writeSession(tenantId, {
+      ...s,
+      lastSyncAt: new Date().toISOString(),
+      recentCredits: credits.slice(0, 100),
+    });
+    return credits;
+  }
+
+  async matchUtr(tenantId, { utr, minAmount = null } = {}) {
+    const cleanUtr = String(utr || '').replace(/\D/g, '');
+    if (!/^\d{12}$/.test(cleanUtr)) {
+      return { matched: false, reason: 'invalid_utr' };
+    }
+    const s = this.readSession(tenantId);
+    if (!s.token && !s.cookies) {
+      return { matched: false, reason: 'not_connected' };
+    }
+
+    const credits = await this.fetchHistory(tenantId);
+    const found = credits.find((c) => c.utr === cleanUtr) || null;
+    if (!found) {
+      return { matched: false, reason: 'utr_not_in_history', checkedCount: credits.length };
+    }
+    if (minAmount !== null && found.amount !== null && found.amount < Number(minAmount) - 0.01) {
+      return { matched: false, reason: 'amount_mismatch', transaction: found };
+    }
+    return { matched: true, transaction: found };
+  }
+
+  deleteTenant(tenantId) {
+    this.clearSession(tenantId);
+  }
+}
+
+export const mobikwikService = new MobiKwikService();

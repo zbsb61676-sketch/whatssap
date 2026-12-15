@@ -47,6 +47,7 @@ import { linkService } from './link.service.js';
 import { MediaVaultService } from './media.vault.service.js';
 import { MessagePacer } from './message.pacer.js';
 import { calculatePaymentAmounts, inspectPaymentImageBuffer, PaymentVerifyService } from './payment.verify.service.js';
+import { MobiKwikService, mobikwikService } from './mobikwik.service.js';
 import { ZapUpiService } from './zapupi.service.js';
 import {
   BUSY_PRESETS,
@@ -294,6 +295,13 @@ export class WhatsAppService {
       }, pollMs);
       if (typeof this.paymentPollerTimer.unref === 'function') this.paymentPollerTimer.unref();
     }
+    this.mobikwik =
+      options.mobikwik ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new MobiKwikService({
+            sessionsRoot: getSessionsRoot(this.sessionsBaseDir, this.sessionsDirName),
+          })
+        : mobikwikService);
     this.workflows =
       options.workflows ??
       (options.sessionsBaseDir || options.sessionsDirName
@@ -793,6 +801,44 @@ export class WhatsAppService {
         message: proof.message,
       };
     }
+
+    // If MobiKwik is connected and not yet verified, match extracted UTR against MobiKwik history
+    if (!proof.verified && proof.utr && this.mobikwik?.getPublicStatus?.(cleanTenantId)?.connected) {
+      try {
+        const mkMatch = await this.mobikwik.matchUtr(cleanTenantId, {
+          utr: proof.utr,
+          minAmount: targetPayment ? Number(targetPayment.baseAmount || 0) : null,
+        });
+        if (mkMatch?.matched) {
+          const mkMarked = this.paymentVerify.markMobiKwikVerified(cleanTenantId, proof.payment?.id || proof.utr, {
+            utr: proof.utr,
+            paidAmount: mkMatch.transaction?.amount ?? null,
+          });
+          const verifiedPay = mkMarked?.payment || proof.payment;
+          if (verifiedPay?.jid) {
+            this.handleVerifiedPayment(cleanTenantId, verifiedPay.jid, {
+              verified: true,
+              utr: proof.utr,
+              payment: verifiedPay,
+            });
+            await this.deliverPaidReceiptAndFulfillment(cleanTenantId, verifiedPay);
+          }
+          return {
+            verified: true,
+            mobikwikMatched: true,
+            awaitingApproval: false,
+            riskScore: 0,
+            riskLevel: 'low',
+            riskSignals: ['mobikwik_history_verified'],
+            extracted,
+            payment: verifiedPay,
+            message: `Verified via MobiKwik Transaction History (UTR ${proof.utr}).`,
+          };
+        }
+      } catch {
+        // Fall through to awaitingApproval if MobiKwik check temporarily fails
+      }
+    }
     if (proof.verified && proof.payment?.jid) {
       this.handleVerifiedPayment(cleanTenantId, proof.payment.jid, {
         verified: true,
@@ -975,11 +1021,75 @@ export class WhatsAppService {
     return res;
   }
 
+  async syncMobiKwikHistory(tenantId) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const credits = await this.mobikwik.fetchHistory(cleanTenantId);
+    const list = this.paymentVerify.listPayments(cleanTenantId);
+    let matchedCount = 0;
+
+    for (const p of list) {
+      if (p.status !== 'pending' && p.status !== 'awaiting_approval') continue;
+      const byUtr = p.utr ? credits.find((c) => c.utr === p.utr) : null;
+      const byAmt =
+        !byUtr && p.status === 'pending'
+          ? credits.find(
+              (c) =>
+                c.amount !== null &&
+                Math.abs(c.amount - Number(p.manualTotal || p.baseAmount || 0)) <= 0.05
+            )
+          : null;
+      const hit = byUtr || byAmt;
+      if (!hit) continue;
+      if (hit.amount !== null && hit.amount < Number(p.baseAmount || 0) - 0.01) continue;
+
+      const marked = this.paymentVerify.markMobiKwikVerified(cleanTenantId, p.id, {
+        utr: hit.utr,
+        paidAmount: hit.amount,
+      });
+      if (marked && !marked.alreadyVerified) {
+        matchedCount += 1;
+        if (marked.payment?.jid) {
+          this.handleVerifiedPayment(cleanTenantId, marked.payment.jid, {
+            verified: true,
+            utr: hit.utr,
+            payment: marked.payment,
+          });
+          const session = this.sessions.get(cleanTenantId);
+          if (session?.sock) {
+            await this.dispatchWhatsAppReply(cleanTenantId, {
+              safeJid: assertDirectChatJid(marked.payment.jid),
+              replyText: `✅ *MobiKwik Payment Confirmed!*\nAmount: ₹${marked.payment.amount || marked.payment.manualTotal}\nUTR: \`${hit.utr}\`\n\nThank you for your payment!`,
+              skipQuietHours: true,
+            }).catch(() => null);
+            await this.deliverPaidReceiptAndFulfillment(cleanTenantId, marked.payment);
+          }
+        }
+      }
+    }
+
+    if (matchedCount > 0) this.onStateMutated?.();
+    return {
+      synced: true,
+      historyCount: credits.length,
+      matchedCount,
+      recentCredits: credits.slice(0, 15),
+    };
+  }
+
   async runPaymentMaintenanceCycle(tenantId, nowMs = Date.now()) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const fullCfg = this.nemotron.getConfig(cleanTenantId);
     const list = this.paymentVerify.listPayments(cleanTenantId);
-    const results = { zapChecked: 0, zapVerified: 0, remindersSent: 0, expiredCount: 0 };
+    const results = { zapChecked: 0, zapVerified: 0, mobikwikMatched: 0, remindersSent: 0, expiredCount: 0 };
+
+    if (this.mobikwik?.getPublicStatus?.(cleanTenantId)?.connected) {
+      try {
+        const mk = await this.syncMobiKwikHistory(cleanTenantId);
+        results.mobikwikMatched = mk.matchedCount || 0;
+      } catch {
+        // Ignore transient MobiKwik history errors
+      }
+    }
 
     if (fullCfg.zapUpiKey && fullCfg.upiMode !== 'test') {
       for (const p of list) {

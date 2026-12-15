@@ -747,6 +747,36 @@ export class PaymentVerifyService {
     return { expired, reminders };
   }
 
+  markMobiKwikVerified(tenantId, utrOrId, { utr = '', paidAmount = null } = {}) {
+    const state = this.readState(tenantId);
+    const key = String(utrOrId || '').trim();
+    const cleanUtr = String(utr || '').replace(/\D/g, '');
+    const target = state.payments.find(
+      (p) => (p.id === key || p.orderId === key || (cleanUtr && p.utr === cleanUtr)) && p.status !== 'refunded'
+    );
+    if (!target) return null;
+    if (target.status === 'verified') {
+      return { alreadyVerified: true, payment: target };
+    }
+    target.status = 'verified';
+    target.method = 'mobikwik_auto';
+    target.mobikwikMatched = true;
+    target.utr = cleanUtr || target.utr;
+    if (paidAmount !== null && Number.isFinite(Number(paidAmount))) {
+      target.amount = String(paidAmount);
+    }
+    target.riskScore = 0;
+    target.riskLevel = 'low';
+    target.riskSignals = ['mobikwik_history_verified'];
+    target.verifiedAt = new Date().toISOString();
+    if (target.utr && /^\d{12}$/.test(target.utr) && !state.usedUtrs.includes(target.utr)) {
+      state.usedUtrs.push(target.utr);
+      if (state.usedUtrs.length > 1000) state.usedUtrs = state.usedUtrs.slice(-1000);
+    }
+    this.writeState(tenantId, state);
+    return { alreadyVerified: false, payment: target };
+  }
+
   deleteTenant(tenantId) {
     const filePath = this.getFilePath(tenantId);
     if (fs.existsSync(filePath)) {

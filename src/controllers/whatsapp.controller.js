@@ -602,6 +602,50 @@ export const createWhatsAppController = (service = defaultService) => ({
     }
   },
 
+  getMobiKwikStatus: (req, res) => {
+    return res.json({ status: true, data: service.mobikwik.getPublicStatus(req.tenantId) });
+  },
+
+  sendMobiKwikOtp: async (req, res, next) => {
+    try {
+      const result = await service.mobikwik.sendOtp(req.tenantId, { phone: req.body?.phone });
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  verifyMobiKwikOtp: async (req, res, next) => {
+    try {
+      const result = await service.mobikwik.verifyOtp(req.tenantId, req.body ?? {});
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  setMobiKwikSession: (req, res, next) => {
+    try {
+      const result = service.mobikwik.setManualSession(req.tenantId, req.body ?? {});
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  syncMobiKwikHistory: async (req, res, next) => {
+    try {
+      const result = await service.syncMobiKwikHistory(req.tenantId);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  disconnectMobiKwik: (req, res) => {
+    return res.json({ status: true, data: service.mobikwik.clearSession(req.tenantId) });
+  },
+
   listWorkflows: (req, res) => {
     return res.json({ status: true, data: service.listWorkflows(req.tenantId) });
   },

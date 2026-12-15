@@ -29,21 +29,32 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   const [deliveryText, setDeliveryText] = useState('');
   const [bankSmsSecret, setBankSmsSecret] = useState('');
   const [hasBankSmsSecret, setHasBankSmsSecret] = useState(false);
+  const [mkStatus, setMkStatus] = useState(null);
+  const [mkPhone, setMkPhone] = useState('');
+  const [mkOtp, setMkOtp] = useState('');
+  const [mkOtpRef, setMkOtpRef] = useState('');
+  const [mkOtpSent, setMkOtpSent] = useState(false);
+  const [mkToken, setMkToken] = useState('');
 
   const loadPayments = useCallback(async () => {
     if (!tenantId) return;
     setLoading(true);
     try {
-      const [payRes, ledgerRes, cfgRes] = await Promise.all([
+      const [payRes, ledgerRes, cfgRes, mkRes] = await Promise.all([
         fetch(`${API_BASE}/api/whatsapp/payments`, { credentials: 'include', headers: { 'x-tenant-id': tenantId } }),
         fetch(`${API_BASE}/api/whatsapp/payments/ledger`, { credentials: 'include', headers: { 'x-tenant-id': tenantId } }),
         fetch(`${API_BASE}/api/whatsapp/ai-config`, { credentials: 'include', headers: { 'x-tenant-id': tenantId } }),
+        fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/status`, { credentials: 'include', headers: { 'x-tenant-id': tenantId } }),
       ]);
-      const [payJson, ledgerJson, cfgJson] = await Promise.all([
+      const [payJson, ledgerJson, cfgJson, mkJson] = await Promise.all([
         payRes.json().catch(() => ({})),
         ledgerRes.json().catch(() => ({})),
         cfgRes.json().catch(() => ({})),
+        mkRes.json().catch(() => ({})),
       ]);
+      if (mkRes.ok && mkJson.status) {
+        setMkStatus(mkJson.data || null);
+      }
       if (payRes.ok && payJson.status) {
         setPayments(Array.isArray(payJson.data) ? payJson.data : []);
       }
@@ -203,6 +214,160 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
 
   return (
     <div className="stack">
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h3>MobiKwik History Auto-Verifier</h3>
+            <p className="muted">Login to MobiKwik via OTP (or paste session token) to extract credit UTRs from history and auto-match user payments.</p>
+          </div>
+          <span className={`badge ${mkStatus?.connected ? 'badge-success' : 'badge-neutral'}`}>
+            {mkStatus?.connected ? `Connected (+91 ${mkStatus.phone || 'linked'})` : 'Not Connected'}
+          </span>
+        </div>
+
+        {!mkStatus?.connected ? (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginTop: 12 }}>
+            <div>
+              <label className="label">MobiKwik Mobile Number (10 digits)</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input value={mkPhone} onChange={(e) => setMkPhone(e.target.value)} placeholder="9876543210" />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busyAction !== null}
+                  onClick={() =>
+                    runAction('mk-send-otp', async () => {
+                      const r = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/send-otp`, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+                        body: JSON.stringify({ phone: mkPhone }),
+                      });
+                      const j = await r.json();
+                      if (!r.ok || !j.status) throw new Error(j.error || 'OTP send failed');
+                      setMkOtpRef(j.data?.otpRef || '');
+                      setMkOtpSent(true);
+                      setFeedback?.({ type: 'success', text: j.data?.message || 'MobiKwik OTP sent.' });
+                    })
+                  }
+                >
+                  Send OTP
+                </button>
+              </div>
+            </div>
+
+            {mkOtpSent && (
+              <div>
+                <label className="label">Enter MobiKwik OTP</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input value={mkOtp} onChange={(e) => setMkOtp(e.target.value)} placeholder="6-digit OTP" />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={busyAction !== null}
+                    onClick={() =>
+                      runAction('mk-verify-otp', async () => {
+                        const r = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/verify-otp`, {
+                          method: 'POST',
+                          credentials: 'include',
+                          headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+                          body: JSON.stringify({ phone: mkPhone, otp: mkOtp, otpRef: mkOtpRef }),
+                        });
+                        const j = await r.json();
+                        if (!r.ok || !j.status) throw new Error(j.error || 'OTP verify failed');
+                        setMkOtp('');
+                        setMkOtpSent(false);
+                        setFeedback?.({ type: 'success', text: 'MobiKwik connected!' });
+                        await loadPayments();
+                      })
+                    }
+                  >
+                    Verify OTP
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="label">Or Paste Session Token / Cookie</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input type="password" value={mkToken} onChange={(e) => setMkToken(e.target.value)} placeholder="Bearer token or Cookie" />
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={busyAction !== null}
+                  onClick={() =>
+                    runAction('mk-save-token', async () => {
+                      const r = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/session`, {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+                        body: JSON.stringify({ phone: mkPhone, token: mkToken }),
+                      });
+                      const j = await r.json();
+                      if (!r.ok || !j.status) throw new Error(j.error || 'Failed to save session');
+                      setMkToken('');
+                      setFeedback?.({ type: 'success', text: 'MobiKwik session saved!' });
+                      await loadPayments();
+                    })
+                  }
+                >
+                  Save Token
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={busyAction !== null}
+              onClick={() =>
+                runAction('mk-sync', async () => {
+                  const r = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/sync`, {
+                    method: 'POST',
+                    credentials: 'include',
+                    headers: { 'x-tenant-id': tenantId },
+                  });
+                  const j = await r.json();
+                  if (!r.ok || !j.status) throw new Error(j.error || 'MobiKwik sync failed');
+                  setFeedback?.({
+                    type: 'success',
+                    text: `MobiKwik synced ${j.data?.historyCount || 0} credits, auto-verified ${j.data?.matchedCount || 0} payments.`,
+                  });
+                  await loadPayments();
+                })
+              }
+            >
+              {busyAction === 'mk-sync' ? 'Syncing History...' : 'Sync MobiKwik History & Match UTRs'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={busyAction !== null}
+              onClick={() =>
+                runAction('mk-disconnect', async () => {
+                  await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/session`, {
+                    method: 'DELETE',
+                    credentials: 'include',
+                    headers: { 'x-tenant-id': tenantId },
+                  });
+                  setFeedback?.({ type: 'info', text: 'Disconnected MobiKwik.' });
+                  await loadPayments();
+                })
+              }
+            >
+              Disconnect
+            </button>
+            <span className="muted" style={{ fontSize: 12 }}>
+              Extracted UTRs cached: {mkStatus.recentCreditCount || 0}
+              {mkStatus.lastSyncAt ? ` · Last sync: ${new Date(mkStatus.lastSyncAt).toLocaleTimeString()}` : ''}
+            </span>
+          </div>
+        )}
+      </section>
+
       {ledger && (
         <section className="card">
           <div className="card-header">
@@ -489,6 +654,9 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
                   )}
                   {p.bankSmsMatched && (
                     <span className="badge badge-success" style={{ marginLeft: 6 }}>🏦 Bank SMS</span>
+                  )}
+                  {p.mobikwikMatched && (
+                    <span className="badge badge-info" style={{ marginLeft: 6 }}>🟣 MobiKwik</span>
                   )}
                   <div className="muted" style={{ marginTop: 4 }}>
                     ID: <code>{p.id}</code> · Customer: +{p.jid?.split('@')[0]} · Note: {p.note}

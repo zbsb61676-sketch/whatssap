@@ -90,6 +90,12 @@ export const createWhatsAppRouter = (service) => {
   router.get('/payments/ledger', ctrl.getPaymentLedger);
   router.get('/payments/export.csv', ctrl.exportPaymentsCsv);
   router.post('/payments/poll-now', ctrl.pollPaymentsNow);
+  router.get('/payments/mobikwik/status', ctrl.getMobiKwikStatus);
+  router.post('/payments/mobikwik/send-otp', ctrl.sendMobiKwikOtp);
+  router.post('/payments/mobikwik/verify-otp', ctrl.verifyMobiKwikOtp);
+  router.post('/payments/mobikwik/session', ctrl.setMobiKwikSession);
+  router.post('/payments/mobikwik/sync', ctrl.syncMobiKwikHistory);
+  router.delete('/payments/mobikwik/session', ctrl.disconnectMobiKwik);
   router.post('/payments/send', ctrl.sendPaymentRequest);
   router.post('/payments/:id/approve', ctrl.approvePayment);
   router.post('/payments/:id/reject', ctrl.rejectPayment);

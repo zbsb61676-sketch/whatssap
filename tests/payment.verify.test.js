@@ -561,3 +561,163 @@ test('Payment verification forensics: editor metadata, duplicate screenshot hash
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('MobiKwikService OTP login, history UTR extraction, screenshot match, and /mobikwik/sync', async () => {
+  const { MobiKwikService, extractMobiKwikTransactions } = await import('../src/services/mobikwik.service.js');
+
+  // HTML history fallback extraction
+  const htmlTxns = extractMobiKwikTransactions(
+    '<div>UPI Received Rs. 408.00 Ref 445566778899</div><div>Paid to Amazon Rs. 200 Ref 112233445566</div>'
+  );
+  assert.equal(htmlTxns.length, 1);
+  assert.equal(htmlTxns[0].utr, '445566778899');
+  assert.equal(htmlTxns[0].amount, 408);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-pay-mk-'));
+  const auth = new OwnerAuthService({ sessionsBaseDir: tmpDir, sessionsDirName: 'sessions' });
+  const mobikwik = new MobiKwikService({
+    sessionsRoot: path.join(tmpDir, 'sessions'),
+    fetchFn: async (url) => {
+      if (url.includes('/otp/send')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ success: true, data: { otpRef: 'ref_mk_1' } }),
+        };
+      }
+      if (url.includes('/otp/verify')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Map(),
+          text: async () => JSON.stringify({ success: true, data: { token: 'mk_jwt_token_123' } }),
+        };
+      }
+      if (url.includes('/wallet/history')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              data: {
+                transactions: [
+                  { type: 'credit', status: 'success', amount: 306, utr: '778899001122', date: '2026-12-15' },
+                  { type: 'debit', status: 'success', amount: 100, utr: '999988887777', date: '2026-12-15' },
+                  { type: 'credit', status: 'success', amount: 510, rrn: '667788990011', date: '2026-12-15' },
+                ],
+              },
+            }),
+        };
+      }
+      return { ok: false, status: 404, text: async () => '{}' };
+    },
+  });
+
+  const service = new WhatsAppService({
+    sessionsBaseDir: tmpDir,
+    sessionsDirName: 'sessions',
+    disableReminderScheduler: true,
+    disableCampaignScheduler: true,
+    disablePaymentPoller: true,
+    mobikwik,
+    pacerOptions: { minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false },
+  });
+  const app = createApp({ service, authService: auth, disableAuthRateLimit: true });
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    auth.setupPassword('ownerpass123');
+    const reg = auth.registerUser({ username: 'mkowner', password: 'Password123!', displayName: 'MK Owner' });
+    const tenantId = reg.defaultTenantId;
+    const authHeaders = { Authorization: `Bearer ${reg.token}`, 'x-tenant-id': tenantId };
+
+    service.nemotron.updateConfig(tenantId, {
+      enabled: true,
+      apiKey: 'nvapi-test-key',
+      upiId: '9876543210@ikwik',
+      merchantName: 'MK Store',
+      upiMode: 'real',
+      paymentDeliveryText: 'Delivered via MobiKwik match!',
+    });
+
+    const sentMsgs = [];
+    service.sessions.set(tenantId, {
+      tenantId,
+      status: 'CONNECTED',
+      phoneNumber: '919999900005',
+      sock: {
+        user: { id: '919999900005:1@s.whatsapp.net' },
+        sendMessage: async (jid, payload) => {
+          sentMsgs.push({ jid, payload });
+          return { key: { id: `mk_${sentMsgs.length}` } };
+        },
+        sendPresenceUpdate: async () => {},
+      },
+    });
+
+    // 1. Send OTP & Verify OTP
+    const otpSend = await fetch(`${base}/api/whatsapp/payments/mobikwik/send-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ phone: '9876543210' }),
+    });
+    assert.equal(otpSend.status, 200);
+    const otpSendJson = await otpSend.json();
+    assert.equal(otpSendJson.data.otpRef, 'ref_mk_1');
+
+    const otpVerify = await fetch(`${base}/api/whatsapp/payments/mobikwik/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ phone: '9876543210', otp: '123456', otpRef: 'ref_mk_1' }),
+    });
+    assert.equal(otpVerify.status, 200);
+    assert.equal((await otpVerify.json()).data.connected, true);
+
+    // 2. Screenshot verification auto-matches UTR 778899001122 against MobiKwik history
+    const p1 = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919666600001@s.whatsapp.net',
+      amount: '300',
+      note: 'MK Order',
+      upiId: '9876543210@ikwik',
+    });
+    service.nemotron.generateReply = async () => ({
+      replyText: '[[VERIFY_PAYMENT:paid|306|778899001122|9876543210@ikwik|no|]]',
+    });
+    const fakePng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    ).toString('base64');
+    const ssRes = await fetch(`${base}/api/whatsapp/payments/verify-screenshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ orderId: p1.id, mimeType: 'image/png', dataBase64: `data:image/png;base64,${fakePng}` }),
+    });
+    const ssJson = await ssRes.json();
+    assert.equal(ssRes.status, 200);
+    assert.equal(ssJson.data.verified, true);
+    assert.equal(ssJson.data.mobikwikMatched, true);
+    assert.ok(sentMsgs.some((m) => m.payload?.fileName === `receipt_${p1.id}.pdf`));
+
+    // 3. /mobikwik/sync auto-matches pending payment with UTR 667788990011
+    const p2 = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919666600002@s.whatsapp.net',
+      amount: '500',
+      note: 'MK Sync Order',
+      upiId: '9876543210@ikwik',
+    });
+    const syncRes = await fetch(`${base}/api/whatsapp/payments/mobikwik/sync`, {
+      method: 'POST',
+      headers: authHeaders,
+    });
+    assert.equal(syncRes.status, 200);
+    const syncJson = await syncRes.json();
+    assert.equal(syncJson.data.matchedCount, 1);
+    assert.equal(service.paymentVerify.getByOrderId(tenantId, p2.id).status, 'verified');
+    assert.equal(service.paymentVerify.getByOrderId(tenantId, p2.id).method, 'mobikwik_auto');
+  } finally {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
