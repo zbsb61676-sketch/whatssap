@@ -42,7 +42,7 @@ import { CatalogService, catalogService } from './catalog.service.js';
 import { OrderLookupService, orderLookupService, extractOrderQueryId } from './order.service.js';
 import { documentService } from './document.service.js';
 import { imageGenerationService } from './image.service.js';
-import { buildPaymentBillPdfBuffer } from './invoice.service.js';
+import { buildPaymentBillPdfBuffer, buildPaymentReceiptPdfBuffer } from './invoice.service.js';
 import { linkService } from './link.service.js';
 import { MediaVaultService } from './media.vault.service.js';
 import { MessagePacer } from './message.pacer.js';
@@ -283,6 +283,16 @@ export class WhatsAppService {
     this.sequences.onStepDueHandler = (due) => this.handleDueSequenceStep(due);
     if (!options.disableReminderScheduler && !options.disableSequenceScheduler) {
       this.sequences.startScheduler((due) => this.handleDueSequenceStep(due));
+    }
+    this.paymentPollerTimer = null;
+    if (!options.disablePaymentPoller && !options.disableReminderScheduler) {
+      const pollMs = Math.max(15_000, Number(process.env.WA_PAYMENT_POLL_MS ?? 45_000) || 45_000);
+      this.paymentPollerTimer = setInterval(() => {
+        for (const [tid] of this.sessions.entries()) {
+          this.runPaymentMaintenanceCycle(tid).catch(() => {});
+        }
+      }, pollMs);
+      if (typeof this.paymentPollerTimer.unref === 'function') this.paymentPollerTimer.unref();
     }
     this.workflows =
       options.workflows ??
@@ -708,6 +718,7 @@ export class WhatsAppService {
             utr: marked.payment.utr,
             payment: marked.payment,
           });
+          await this.deliverPaidReceiptAndFulfillment(cleanTenantId, marked.payment);
         }
         return {
           verified: true,
@@ -735,7 +746,24 @@ export class WhatsAppService {
       amount: extracted.amount,
       upiId: extracted.upiId,
       statusText: extracted.statusText || 'paid',
+      autoConfirm: Boolean(fullCfg.paymentAutoConfirm),
     });
+    if (proof.verified && proof.payment?.jid) {
+      this.handleVerifiedPayment(cleanTenantId, proof.payment.jid, {
+        verified: true,
+        utr: proof.utr,
+        payment: proof.payment,
+      });
+      await this.deliverPaidReceiptAndFulfillment(cleanTenantId, proof.payment);
+      return {
+        verified: true,
+        autoConfirmed: true,
+        awaitingApproval: false,
+        extracted,
+        payment: proof.payment,
+        message: `Auto-confirmed safe manual UPI payment (UTR ${proof.utr}).`,
+      };
+    }
     return {
       verified: false,
       awaitingApproval: Boolean(proof.awaitingApproval),
@@ -788,6 +816,37 @@ export class WhatsAppService {
     }
   }
 
+  async deliverPaidReceiptAndFulfillment(cleanTenantId, payment) {
+    if (!payment?.jid) return;
+    const session = this.sessions.get(cleanTenantId);
+    if (!session?.sock) return;
+    const fullCfg = this.nemotron.getConfig(cleanTenantId);
+    const safeJid = assertDirectChatJid(payment.jid);
+
+    try {
+      const receiptPdf = buildPaymentReceiptPdfBuffer(payment, fullCfg.merchantName || 'WhatsApp AI Studio');
+      const sentPdf = await session.sock.sendMessage(safeJid, {
+        document: receiptPdf,
+        fileName: `receipt_${payment.id}.pdf`,
+        mimetype: 'application/pdf',
+        caption: `🧾 *PAID Receipt #${payment.id}*\nUTR: \`${payment.utr || payment.id}\` · Amount: ₹${payment.amount || payment.manualTotal}`,
+      });
+      this.trackBotSentId(sentPdf?.key?.id);
+    } catch {
+      // Ignore PDF send failure and still deliver fulfillment text
+    }
+
+    if (fullCfg.paymentDeliveryText) {
+      await this.dispatchWhatsAppReply(cleanTenantId, {
+        safeJid,
+        replyText: `🎁 *Order Fulfillment:*\n${fullCfg.paymentDeliveryText}`,
+        skipQuietHours: true,
+      }).catch(() => null);
+    }
+    this.paymentVerify.markDelivered(cleanTenantId, payment.id);
+    this.onStateMutated?.();
+  }
+
   async approvePayment(tenantId, utrOrId) {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const res = this.paymentVerify.approvePayment(cleanTenantId, utrOrId);
@@ -803,8 +862,79 @@ export class WhatsAppService {
         replyText: `✅ *Payment Confirmed!*\nAmount: ₹${res.payment.manualTotal || res.payment.amount}\nUTR: \`${res.payment.utr || res.payment.id}\`\nNote: ${res.payment.note}\n\nThank you for your payment!`,
         skipQuietHours: true,
       }).catch(() => null);
+      await this.deliverPaidReceiptAndFulfillment(cleanTenantId, res.payment);
     }
     return res;
+  }
+
+  async refundPayment(tenantId, utrOrId, reason = 'Refunded by merchant') {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.paymentVerify.refundPayment(cleanTenantId, utrOrId, reason);
+    this.onStateMutated?.();
+    this.emitToTenant(cleanTenantId, 'whatsapp:payment_refunded', {
+      tenantId: cleanTenantId,
+      payment: res.payment,
+      timestamp: this.formatTimestamp(),
+    });
+    const session = this.sessions.get(cleanTenantId);
+    if (session?.sock && res.payment.jid) {
+      await this.dispatchWhatsAppReply(cleanTenantId, {
+        safeJid: assertDirectChatJid(res.payment.jid),
+        replyText: `↩️ *Payment Refunded*\nOrder / Payment: \`${res.payment.id}\`\nAmount: ₹${res.payment.amount || res.payment.manualTotal}\nUTR: \`${res.payment.utr || 'N/A'}\`\nReason: ${res.payment.refundReason}`,
+        skipQuietHours: true,
+      }).catch(() => null);
+    }
+    return res;
+  }
+
+  async runPaymentMaintenanceCycle(tenantId, nowMs = Date.now()) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const fullCfg = this.nemotron.getConfig(cleanTenantId);
+    const list = this.paymentVerify.listPayments(cleanTenantId);
+    const results = { zapChecked: 0, zapVerified: 0, remindersSent: 0, expiredCount: 0 };
+
+    if (fullCfg.zapUpiKey && fullCfg.upiMode !== 'test') {
+      for (const p of list) {
+        if (p.status !== 'pending' || !p.orderId || p.mode === 'test') continue;
+        results.zapChecked += 1;
+        try {
+          const res = await this.handleCustomerZapUpiWebhook(cleanTenantId, { orderId: p.orderId });
+          if (res?.verified && !res.alreadyVerified) results.zapVerified += 1;
+        } catch {
+          // Continue polling remaining orders
+        }
+      }
+    }
+
+    const { expired, reminders } = this.paymentVerify.processExpiriesAndReminders(cleanTenantId, nowMs);
+    results.expiredCount = expired.length;
+    const session = this.sessions.get(cleanTenantId);
+
+    for (const p of reminders) {
+      if (session?.sock && p.jid) {
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(p.jid),
+          replyText: `⏰ *Payment Reminder*\nYour payment request for *${p.note}* (₹${p.baseAmount || p.amount}) is still pending and will expire soon.${p.checkoutUrl ? `\n\n⚡ Pay instantly: ${p.checkoutUrl}` : ''}\n\nReply with your 12-digit UTR or screenshot once paid.`,
+          skipQuietHours: true,
+        }).catch(() => null);
+        results.remindersSent += 1;
+      }
+    }
+
+    for (const p of expired) {
+      if (session?.sock && p.jid) {
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(p.jid),
+          replyText: `⌛ *Payment Link Expired*\nYour payment request \`${p.id}\` for *${p.note}* has expired. Send "pay" anytime to generate a fresh link.`,
+          skipQuietHours: true,
+        }).catch(() => null);
+      }
+    }
+
+    if (expired.length > 0 || reminders.length > 0 || results.zapVerified > 0) {
+      this.onStateMutated?.();
+    }
+    return results;
   }
 
   async rejectPayment(tenantId, utrOrId, reason = 'Payment not received in bank') {
@@ -887,6 +1017,7 @@ export class WhatsAppService {
           replyText: `✅ *Instant ZapUPI Payment Confirmed!*\nOrder: \`${marked.payment.orderId || marked.payment.id}\`\nAmount: ₹${paidAmt}\nUTR: \`${marked.payment.utr}\`\n\nThank you for your payment!`,
           skipQuietHours: true,
         }).catch(() => null);
+        await this.deliverPaidReceiptAndFulfillment(cleanTenantId, marked.payment);
       }
     }
     return { verified: true, alreadyVerified: Boolean(marked?.alreadyVerified), payment: marked?.payment || existing };
@@ -935,6 +1066,7 @@ export class WhatsAppService {
       cleanTenantId,
       { ...opts, checkoutUrl, zapError }
     );
+    const fullCfgPay = this.nemotron.getConfig(cleanTenantId);
     const pending = this.paymentVerify.recordPendingPayment(cleanTenantId, {
       orderId,
       jid: safeJid,
@@ -945,6 +1077,7 @@ export class WhatsAppService {
       upiId: pa,
       mode,
       checkoutUrl,
+      expiryMinutes: fullCfgPay.paymentExpiryMinutes,
     });
     this.onStateMutated?.();
 
@@ -3971,12 +4104,15 @@ export class WhatsAppService {
             jid: safeJid,
             utr: utrMatch[1],
             statusText: 'paid',
+            autoConfirm: Boolean(fullAiConfig.paymentAutoConfirm),
           });
-          const replyMsg = proof.awaitingApproval
-            ? `⏳ *Payment Proof Received!*\nUTR: \`${proof.utr}\`\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount} (includes 2% manual review fee)\n\nOur team is verifying the bank credit and will confirm shortly.`
-            : `⚠️ *Payment Verification Issue:* ${proof.message}`;
-          if (proof.awaitingApproval) {
+          let replyMsg = `⚠️ *Payment Verification Issue:* ${proof.message}`;
+          if (proof.verified) {
+            this.handleVerifiedPayment(cleanTenantId, safeJid, { verified: true, utr: proof.utr, payment: proof.payment });
+            replyMsg = `✅ *Payment Auto-Confirmed!*\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\nUTR: \`${proof.utr}\`\n\nSending your PAID receipt now!`;
+          } else if (proof.awaitingApproval) {
             this.notifyOwnerPaymentProof(cleanTenantId, safeJid, proof);
+            replyMsg = `⏳ *Payment Proof Received!*\nUTR: \`${proof.utr}\`\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount} (includes 2% manual review fee)\n\nOur team is verifying the bank credit and will confirm shortly.`;
           }
           await this.dispatchWhatsAppReply(cleanTenantId, {
             safeJid,
@@ -3985,8 +4121,11 @@ export class WhatsAppService {
             replyText: replyMsg,
             skipQuietHours: aiPublic.skipQuietHours,
           });
+          if (proof.verified) {
+            await this.deliverPaidReceiptAndFulfillment(cleanTenantId, proof.payment);
+          }
           delivered = true;
-          return { replied: true, awaitingApproval: Boolean(proof.awaitingApproval), utr: proof.utr };
+          return { replied: true, verified: Boolean(proof.verified), awaitingApproval: Boolean(proof.awaitingApproval), utr: proof.utr };
         }
       }
       if (pendingPayment && mediaPayload?.kind === 'image') {
@@ -4099,10 +4238,17 @@ export class WhatsAppService {
           upiId: parts[3] || '',
           editedSuspected: editedFlag,
           fraudReason: parts[5] || '',
+          autoConfirm: Boolean(fullAiConfig.paymentAutoConfirm),
         });
         if (proof.flaggedFraud) {
           this.notifyPaymentFraud(cleanTenantId, safeJid, proof);
           aiResult.replyText = `🚨 *Verification Flagged:* ${proof.message}`;
+        } else if (proof.verified) {
+          this.handleVerifiedPayment(cleanTenantId, safeJid, { verified: true, utr: proof.utr, payment: proof.payment });
+          aiResult.replyText = `✅ *Payment Auto-Confirmed!*\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\nUTR: \`${proof.utr}\`\n\nYour PAID receipt is on the way!`;
+          setTimeout(() => {
+            this.deliverPaidReceiptAndFulfillment(cleanTenantId, proof.payment).catch(() => {});
+          }, 50);
         } else if (proof.awaitingApproval) {
           this.notifyOwnerPaymentProof(cleanTenantId, safeJid, proof);
           aiResult.replyText = `⏳ *Payment Screenshot Received!*\nUTR: \`${proof.utr}\`\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\n\nWaiting for owner confirmation.`;
@@ -4474,6 +4620,10 @@ export class WhatsAppService {
   async shutdown() {
     this.reminders.stopScheduler();
     this.campaigns.stopScheduler();
+    if (this.paymentPollerTimer) {
+      clearInterval(this.paymentPollerTimer);
+      this.paymentPollerTimer = null;
+    }
     this.subscribedPresenceJids.clear();
     for (const ctrl of Array.from(this.presenceControllers)) {
       ctrl.stop(false);

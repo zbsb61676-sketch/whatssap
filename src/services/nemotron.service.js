@@ -503,6 +503,9 @@ export class NemotronService {
       upiMode: config.upiMode === 'test' ? 'test' : 'real',
       hasZapUpiKey: Boolean(String(config.zapUpiKey || '').trim()),
       zapUpiKeyMasked: maskApiKey(String(config.zapUpiKey || '').trim()),
+      paymentAutoConfirm: Boolean(config.paymentAutoConfirm),
+      paymentExpiryMinutes: Math.min(1440, Math.max(5, Number(config.paymentExpiryMinutes ?? 30) || 30)),
+      paymentDeliveryText: String(config.paymentDeliveryText || '').trim(),
       spamShieldEnabled: config.spamShieldEnabled !== false,
       spamBlockLinks: config.spamBlockLinks !== false,
       spamBlockedSenders: Array.isArray(config.spamBlockedSenders) ? config.spamBlockedSenders : [],
@@ -840,6 +843,18 @@ export class NemotronService {
             ? ''
             : String(updates.zapUpiKey).trim()
           : String(current.zapUpiKey || ''),
+      paymentAutoConfirm:
+        updates.paymentAutoConfirm !== undefined
+          ? Boolean(updates.paymentAutoConfirm)
+          : Boolean(current.paymentAutoConfirm),
+      paymentExpiryMinutes:
+        updates.paymentExpiryMinutes !== undefined
+          ? Math.min(1440, Math.max(5, Number(updates.paymentExpiryMinutes) || 30))
+          : Math.min(1440, Math.max(5, Number(current.paymentExpiryMinutes ?? 30) || 30)),
+      paymentDeliveryText:
+        updates.paymentDeliveryText !== undefined
+          ? String(updates.paymentDeliveryText || '').trim().slice(0, 1000)
+          : String(current.paymentDeliveryText || '').trim(),
       spamShieldEnabled:
         updates.spamShieldEnabled !== undefined
           ? Boolean(updates.spamShieldEnabled)

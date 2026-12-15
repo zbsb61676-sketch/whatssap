@@ -533,6 +533,35 @@ export const createWhatsAppController = (service = defaultService) => ({
     return res.json({ status: true, data: service.listPayments(req.tenantId) });
   },
 
+  getPaymentLedger: (req, res) => {
+    return res.json({ status: true, data: service.paymentVerify.getRevenueLedger(req.tenantId) });
+  },
+
+  exportPaymentsCsv: (req, res) => {
+    const csv = service.paymentVerify.exportPaymentsCsv(req.tenantId);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="payments-${req.tenantId}.csv"`);
+    return res.status(200).send(csv);
+  },
+
+  pollPaymentsNow: async (req, res, next) => {
+    try {
+      const result = await service.runPaymentMaintenanceCycle(req.tenantId);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  refundPayment: async (req, res, next) => {
+    try {
+      const result = await service.refundPayment(req.tenantId, req.params.id, req.body?.reason);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
   sendPaymentRequest: async (req, res, next) => {
     try {
       const { phone, amount, note } = req.body ?? {};

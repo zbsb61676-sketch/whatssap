@@ -275,3 +275,137 @@ test('WhatsAppService sends PDF bill first, then UPI QR, handles fraud alerts, a
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Payment upgrades: auto-confirm, PAID PDF receipt + auto-delivery, expiry reminders, ledger, refund, and CSV export', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-pay-up-'));
+  const auth = new OwnerAuthService({ sessionsBaseDir: tmpDir, sessionsDirName: 'sessions' });
+  const service = new WhatsAppService({
+    sessionsBaseDir: tmpDir,
+    sessionsDirName: 'sessions',
+    disableReminderScheduler: true,
+    disableCampaignScheduler: true,
+    disablePaymentPoller: true,
+    pacerOptions: { minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false },
+  });
+  const app = createApp({ service, authService: auth, disableAuthRateLimit: true });
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    auth.setupPassword('ownerpass123');
+    const reg = auth.registerUser({
+      username: 'upowner',
+      password: 'Password123!',
+      displayName: 'Upgrade Owner',
+    });
+    const tenantId = reg.defaultTenantId;
+    const authHeaders = { Authorization: `Bearer ${reg.token}`, 'x-tenant-id': tenantId };
+
+    service.nemotron.updateConfig(tenantId, {
+      enabled: true,
+      apiKey: 'nvapi-test-key',
+      upiId: '6372971148@postbank',
+      merchantName: 'Guru Store',
+      upiMode: 'real',
+      paymentAutoConfirm: true,
+      paymentExpiryMinutes: 10,
+      paymentDeliveryText: 'Download your course here: https://example.com/course',
+    });
+
+    const sentMsgs = [];
+    service.sessions.set(tenantId, {
+      tenantId,
+      status: 'CONNECTED',
+      phoneNumber: '919999900003',
+      sock: {
+        user: { id: '919999900003:1@s.whatsapp.net' },
+        sendMessage: async (jid, payload) => {
+          sentMsgs.push({ jid, payload });
+          return { key: { id: `up_${sentMsgs.length}` } };
+        },
+        sendPresenceUpdate: async () => {},
+      },
+    });
+
+    // 1. Send payment & auto-confirm safe manual proof -> sends PAID PDF receipt + auto-delivery
+    const p1 = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919876500001@s.whatsapp.net',
+      amount: '100',
+      note: 'Ebook',
+      upiId: '6372971148@postbank',
+      expiryMinutes: 10,
+    });
+    service.nemotron.generateReply = async () => ({
+      replyText: '[[VERIFY_PAYMENT:paid|102|812345678901|6372971148@postbank|no|]]',
+    });
+    const fakePng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    ).toString('base64');
+    const ssRes = await fetch(`${base}/api/whatsapp/payments/verify-screenshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({
+        orderId: p1.id,
+        mimeType: 'image/png',
+        dataBase64: `data:image/png;base64,${fakePng}`,
+      }),
+    });
+    const ssJson = await ssRes.json();
+    assert.equal(ssRes.status, 200);
+    assert.equal(ssJson.data.verified, true);
+    assert.equal(ssJson.data.autoConfirmed, true);
+
+    const pdfReceipt = sentMsgs.find((m) => m.payload?.fileName === `receipt_${p1.id}.pdf`);
+    assert.ok(pdfReceipt, 'PAID PDF receipt must be sent');
+    assert.match(pdfReceipt.payload.document.toString('utf8'), /\[PAID\] PAYMENT RECEIPT/);
+    const deliveryMsg = sentMsgs.find((m) => String(m.payload?.text || '').includes('Download your course here'));
+    assert.ok(deliveryMsg, 'Auto-delivery fulfillment message must be sent');
+
+    // 2. Payment expiry & half-TTL reminder
+    const p2 = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919876500002@s.whatsapp.net',
+      amount: '200',
+      note: 'VIP Pass',
+      upiId: '6372971148@postbank',
+      expiryMinutes: 10,
+    });
+    const maint1 = await service.runPaymentMaintenanceCycle(tenantId, Date.now() + 6 * 60_000);
+    assert.equal(maint1.remindersSent, 1);
+    assert.equal(maint1.expiredCount, 0);
+    assert.ok(sentMsgs.some((m) => String(m.payload?.text || '').includes('Payment Reminder')));
+
+    const maint2 = await service.runPaymentMaintenanceCycle(tenantId, Date.now() + 12 * 60_000);
+    assert.equal(maint2.expiredCount, 1);
+    assert.equal(service.paymentVerify.getByOrderId(tenantId, p2.id).status, 'expired');
+
+    // 3. Revenue Ledger + Refund + CSV export
+    const ledger1 = await (await fetch(`${base}/api/whatsapp/payments/ledger`, { headers: authHeaders })).json();
+    assert.equal(ledger1.data.verifiedCount, 1);
+    assert.equal(ledger1.data.totalRevenue, 102);
+    assert.equal(ledger1.data.manualFeesCollected, 2);
+    assert.equal(ledger1.data.expiredCount, 1);
+
+    const refRes = await fetch(`${base}/api/whatsapp/payments/${encodeURIComponent(p1.id)}/refund`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ reason: 'Customer requested cancellation' }),
+    });
+    assert.equal(refRes.status, 200);
+    assert.ok(sentMsgs.some((m) => String(m.payload?.text || '').includes('Payment Refunded')));
+
+    const ledger2 = await (await fetch(`${base}/api/whatsapp/payments/ledger`, { headers: authHeaders })).json();
+    assert.equal(ledger2.data.refundedCount, 1);
+    assert.equal(ledger2.data.refundedTotal, 102);
+
+    const csvRes = await fetch(`${base}/api/whatsapp/payments/export.csv`, { headers: authHeaders });
+    assert.equal(csvRes.status, 200);
+    const csvText = await csvRes.text();
+    assert.match(csvText, /id,orderId,jid,status/);
+    assert.match(csvText, new RegExp(p1.id));
+  } finally {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

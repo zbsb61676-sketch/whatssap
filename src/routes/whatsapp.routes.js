@@ -87,9 +87,13 @@ export const createWhatsAppRouter = (service) => {
   router.get('/workflows/presets', ctrl.listWorkflowPresets);
   router.post('/spam-shield/unblock', ctrl.unblockSpamSender);
   router.get('/payments', ctrl.listPayments);
+  router.get('/payments/ledger', ctrl.getPaymentLedger);
+  router.get('/payments/export.csv', ctrl.exportPaymentsCsv);
+  router.post('/payments/poll-now', ctrl.pollPaymentsNow);
   router.post('/payments/send', ctrl.sendPaymentRequest);
   router.post('/payments/:id/approve', ctrl.approvePayment);
   router.post('/payments/:id/reject', ctrl.rejectPayment);
+  router.post('/payments/:id/refund', ctrl.refundPayment);
   router.post('/payments/verify-screenshot', ctrl.verifyPaymentScreenshot);
   router.get('/workflows', ctrl.listWorkflows);
   router.post('/workflows', ctrl.saveWorkflow);

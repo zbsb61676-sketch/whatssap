@@ -8,11 +8,14 @@ const FILTERS = [
   { id: 'flagged_fraud', label: 'Fraud Flagged' },
   { id: 'pending', label: 'Pending UTR' },
   { id: 'verified', label: 'Verified' },
+  { id: 'refunded', label: 'Refunded' },
+  { id: 'expired', label: 'Expired' },
   { id: 'rejected', label: 'Rejected' },
 ];
 
 export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeedback }) {
   const [payments, setPayments] = useState([]);
+  const [ledger, setLedger] = useState(null);
   const [filter, setFilter] = useState('all');
   const [loading, setLoading] = useState(false);
   const [phone, setPhone] = useState('');
@@ -21,18 +24,34 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   const [verifyTargetId, setVerifyTargetId] = useState('');
   const [verifyFile, setVerifyFile] = useState(null);
   const [verifyResult, setVerifyResult] = useState(null);
+  const [autoConfirm, setAutoConfirm] = useState(false);
+  const [expiryMinutes, setExpiryMinutes] = useState('30');
+  const [deliveryText, setDeliveryText] = useState('');
 
   const loadPayments = useCallback(async () => {
     if (!tenantId) return;
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/api/whatsapp/payments`, {
-        credentials: 'include',
-        headers: { 'x-tenant-id': tenantId },
-      });
-      const json = await res.json();
-      if (res.ok && json.status) {
-        setPayments(Array.isArray(json.data) ? json.data : []);
+      const [payRes, ledgerRes, cfgRes] = await Promise.all([
+        fetch(`${API_BASE}/api/whatsapp/payments`, { credentials: 'include', headers: { 'x-tenant-id': tenantId } }),
+        fetch(`${API_BASE}/api/whatsapp/payments/ledger`, { credentials: 'include', headers: { 'x-tenant-id': tenantId } }),
+        fetch(`${API_BASE}/api/whatsapp/ai-config`, { credentials: 'include', headers: { 'x-tenant-id': tenantId } }),
+      ]);
+      const [payJson, ledgerJson, cfgJson] = await Promise.all([
+        payRes.json().catch(() => ({})),
+        ledgerRes.json().catch(() => ({})),
+        cfgRes.json().catch(() => ({})),
+      ]);
+      if (payRes.ok && payJson.status) {
+        setPayments(Array.isArray(payJson.data) ? payJson.data : []);
+      }
+      if (ledgerRes.ok && ledgerJson.status) {
+        setLedger(ledgerJson.data || null);
+      }
+      if (cfgRes.ok && cfgJson.status && cfgJson.data) {
+        setAutoConfirm(Boolean(cfgJson.data.paymentAutoConfirm));
+        setExpiryMinutes(String(cfgJson.data.paymentExpiryMinutes ?? 30));
+        setDeliveryText(String(cfgJson.data.paymentDeliveryText || ''));
       }
     } catch {
       // ignore initial load error
@@ -107,8 +126,128 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
 
   const visiblePayments = filter === 'all' ? payments : payments.filter((p) => p.status === filter);
 
+  const handleRefund = async (p) => {
+    await runAction(`refund-${p.id}`, async () => {
+      const res = await fetch(`${API_BASE}/api/whatsapp/payments/${encodeURIComponent(p.id)}/refund`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+        body: JSON.stringify({ reason: 'Refunded by merchant via UPI Review' }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.status) throw new Error(json.error || 'Refund failed');
+      setFeedback?.({ type: 'success', text: `Refunded payment ${p.id} and notified customer.` });
+      await loadPayments();
+    });
+  };
+
+  const handleSavePaymentRules = async (e) => {
+    e.preventDefault();
+    await runAction('save-payment-rules', async () => {
+      const res = await fetch(`${API_BASE}/api/whatsapp/ai-config`, {
+        method: 'PUT',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
+        body: JSON.stringify({
+          paymentAutoConfirm: autoConfirm,
+          paymentExpiryMinutes: Number(expiryMinutes) || 30,
+          paymentDeliveryText: deliveryText,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.status) throw new Error(json.error || 'Failed to save payment automation rules');
+      setFeedback?.({ type: 'success', text: 'Saved Auto-Confirm, Expiry & Auto-Delivery settings.' });
+    });
+  };
+
+  const handlePollNow = async () => {
+    await runAction('poll-payments', async () => {
+      const res = await fetch(`${API_BASE}/api/whatsapp/payments/poll-now`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'x-tenant-id': tenantId },
+      });
+      const json = await res.json();
+      if (!res.ok || !json.status) throw new Error(json.error || 'Sync failed');
+      const d = json.data || {};
+      setFeedback?.({
+        type: 'success',
+        text: `Synced ZapUPI (${d.zapVerified || 0} confirmed), sent ${d.remindersSent || 0} reminders, expired ${d.expiredCount || 0}.`,
+      });
+      await loadPayments();
+    });
+  };
+
+  const handleExportCsv = async () => {
+    const res = await fetch(`${API_BASE}/api/whatsapp/payments/export.csv`, {
+      credentials: 'include',
+      headers: { 'x-tenant-id': tenantId },
+    });
+    const csv = await res.text();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = `payments-${tenantId}.csv`;
+    a.click();
+  };
+
   return (
     <div className="stack">
+      {ledger && (
+        <section className="card">
+          <div className="card-header">
+            <h3>Revenue Ledger &amp; Settlement Summary</h3>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={busyAction !== null} onClick={handlePollNow}>
+                {busyAction === 'poll-payments' ? 'Syncing...' : 'Sync ZapUPI & Expiries'}
+              </button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportCsv}>
+                Export CSV
+              </button>
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10, marginTop: 12 }}>
+            <div className="subpanel"><strong>₹{ledger.totalRevenue}</strong><div className="muted">Total Revenue ({ledger.verifiedCount} paid)</div></div>
+            <div className="subpanel"><strong>₹{ledger.todayRevenue}</strong><div className="muted">Today</div></div>
+            <div className="subpanel"><strong>₹{ledger.monthRevenue}</strong><div className="muted">This Month</div></div>
+            <div className="subpanel"><strong>₹{ledger.manualFeesCollected}</strong><div className="muted">2% Manual Fees</div></div>
+            <div className="subpanel"><strong>₹{ledger.refundedTotal}</strong><div className="muted">Refunded ({ledger.refundedCount})</div></div>
+          </div>
+        </section>
+      )}
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h3>Auto-Confirm, Expiry &amp; Auto-Delivery</h3>
+            <p className="muted">Automatically send a stamped PAID PDF receipt + fulfillment message upon verification.</p>
+          </div>
+        </div>
+        <form onSubmit={handleSavePaymentRules} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginTop: 12 }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <input type="checkbox" checked={autoConfirm} onChange={(e) => setAutoConfirm(e.target.checked)} />
+            <span>Auto-confirm safe manual UPI screenshots (non-edited, unique 12-digit UTR, valid amount)</span>
+          </label>
+          <div>
+            <label className="label">Payment Link Expiry (minutes)</label>
+            <input type="number" min="5" max="1440" value={expiryMinutes} onChange={(e) => setExpiryMinutes(e.target.value)} />
+          </div>
+          <div style={{ gridColumn: '1 / -1' }}>
+            <label className="label">Auto-Delivery Fulfillment Message (sent on WhatsApp after PAID receipt)</label>
+            <textarea
+              rows={2}
+              value={deliveryText}
+              onChange={(e) => setDeliveryText(e.target.value)}
+              placeholder="e.g. Here is your download/course link: https://... Thank you!"
+            />
+          </div>
+          <div>
+            <button type="submit" className="btn btn-primary btn-sm" disabled={busyAction !== null}>
+              {busyAction === 'save-payment-rules' ? 'Saving...' : 'Save Payment Automation'}
+            </button>
+          </div>
+        </form>
+      </section>
+
       <section className="card">
         <div className="card-header">
           <div>
@@ -322,7 +461,21 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   {p.status === 'verified' ? (
-                    <span className="badge badge-success">✓ Verified</span>
+                    <>
+                      <span className="badge badge-success">✓ Verified</span>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={busyAction !== null}
+                        onClick={() => handleRefund(p)}
+                      >
+                        Refund
+                      </button>
+                    </>
+                  ) : p.status === 'refunded' ? (
+                    <span className="badge badge-warn">↩ Refunded</span>
+                  ) : p.status === 'expired' ? (
+                    <span className="badge badge-neutral">⌛ Expired</span>
                   ) : p.status === 'flagged_fraud' ? (
                     <span className="badge badge-danger">🚨 Fraud Flagged</span>
                   ) : p.status === 'rejected' ? (
