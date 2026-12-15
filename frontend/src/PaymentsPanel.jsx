@@ -27,6 +27,8 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   const [autoConfirm, setAutoConfirm] = useState(false);
   const [expiryMinutes, setExpiryMinutes] = useState('30');
   const [deliveryText, setDeliveryText] = useState('');
+  const [bankSmsSecret, setBankSmsSecret] = useState('');
+  const [hasBankSmsSecret, setHasBankSmsSecret] = useState(false);
 
   const loadPayments = useCallback(async () => {
     if (!tenantId) return;
@@ -52,6 +54,7 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
         setAutoConfirm(Boolean(cfgJson.data.paymentAutoConfirm));
         setExpiryMinutes(String(cfgJson.data.paymentExpiryMinutes ?? 30));
         setDeliveryText(String(cfgJson.data.paymentDeliveryText || ''));
+        setHasBankSmsSecret(Boolean(cfgJson.data.hasBankSmsSecret));
       }
     } catch {
       // ignore initial load error
@@ -144,18 +147,26 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   const handleSavePaymentRules = async (e) => {
     e.preventDefault();
     await runAction('save-payment-rules', async () => {
+      const payload = {
+        paymentAutoConfirm: autoConfirm,
+        paymentExpiryMinutes: Number(expiryMinutes) || 30,
+        paymentDeliveryText: deliveryText,
+      };
+      if (bankSmsSecret.trim()) {
+        payload.bankSmsSecret = bankSmsSecret.trim();
+      }
       const res = await fetch(`${API_BASE}/api/whatsapp/ai-config`, {
         method: 'PUT',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
-        body: JSON.stringify({
-          paymentAutoConfirm: autoConfirm,
-          paymentExpiryMinutes: Number(expiryMinutes) || 30,
-          paymentDeliveryText: deliveryText,
-        }),
+        body: JSON.stringify(payload),
       });
       const json = await res.json();
       if (!res.ok || !json.status) throw new Error(json.error || 'Failed to save payment automation rules');
+      if (bankSmsSecret.trim()) {
+        setHasBankSmsSecret(true);
+        setBankSmsSecret('');
+      }
       setFeedback?.({ type: 'success', text: 'Saved Auto-Confirm, Expiry & Auto-Delivery settings.' });
     });
   };
@@ -230,6 +241,18 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
           <div>
             <label className="label">Payment Link Expiry (minutes)</label>
             <input type="number" min="5" max="1440" value={expiryMinutes} onChange={(e) => setExpiryMinutes(e.target.value)} />
+          </div>
+          <div>
+            <label className="label">Bank SMS Webhook Secret {hasBankSmsSecret ? '(Configured ✓)' : ''}</label>
+            <input
+              type="password"
+              value={bankSmsSecret}
+              onChange={(e) => setBankSmsSecret(e.target.value)}
+              placeholder={hasBankSmsSecret ? 'Leave blank to keep secret' : 'Set secret for Tasker/MacroDroid SMS'}
+            />
+            <span className="muted" style={{ fontSize: 11 }}>
+              Webhook: <code>{`${window.location.origin}/api/public/payments/bank-sms/${tenantId}`}</code>
+            </span>
           </div>
           <div style={{ gridColumn: '1 / -1' }}>
             <label className="label">Auto-Delivery Fulfillment Message (sent on WhatsApp after PAID receipt)</label>
@@ -406,6 +429,14 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
                   ZapUPI: {verifyResult.zapUpiCheck.status} (UTR {verifyResult.zapUpiCheck.utr || 'N/A'})
                 </span>
               )}
+              {typeof verifyResult.riskScore === 'number' && (
+                <span className={`badge ${verifyResult.riskLevel === 'critical' || verifyResult.riskLevel === 'high' ? 'badge-danger' : verifyResult.riskLevel === 'medium' ? 'badge-warn' : 'badge-success'}`}>
+                  Risk: {verifyResult.riskScore}/100 ({String(verifyResult.riskLevel || 'low').toUpperCase()})
+                </span>
+              )}
+              {verifyResult.bankSmsMatched && (
+                <span className="badge badge-success">🏦 Bank SMS Matched</span>
+              )}
             </div>
             <p className="muted" style={{ marginTop: 6 }}>
               Extracted UTR: <code>{verifyResult.extracted?.utr || 'Not found'}</code> · Amount: ₹{verifyResult.extracted?.amount || '?'} · Status: {verifyResult.extracted?.statusText || '?'} · UPI: {verifyResult.extracted?.upiId || '?'}
@@ -448,6 +479,17 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
                   <strong>₹{p.manualTotal || p.amount}</strong>{' '}
                   <span className="muted">(Base ₹{p.baseAmount || p.amount} + 2% fee ₹{p.manualFee || '0'})</span>{' '}
                   <span className="badge badge-neutral">{p.mode === 'test' ? '🧪 Test' : '🟢 Live'}</span>
+                  {typeof p.riskScore === 'number' && (
+                    <span
+                      className={`badge ${p.riskLevel === 'critical' || p.riskLevel === 'high' ? 'badge-danger' : p.riskLevel === 'medium' ? 'badge-warn' : 'badge-success'}`}
+                      style={{ marginLeft: 6 }}
+                    >
+                      Risk {p.riskScore}/100
+                    </span>
+                  )}
+                  {p.bankSmsMatched && (
+                    <span className="badge badge-success" style={{ marginLeft: 6 }}>🏦 Bank SMS</span>
+                  )}
                   <div className="muted" style={{ marginTop: 4 }}>
                     ID: <code>{p.id}</code> · Customer: +{p.jid?.split('@')[0]} · Note: {p.note}
                     {p.utr ? ` · UTR: ${p.utr}` : ''}

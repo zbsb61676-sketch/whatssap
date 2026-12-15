@@ -506,6 +506,8 @@ export class NemotronService {
       paymentAutoConfirm: Boolean(config.paymentAutoConfirm),
       paymentExpiryMinutes: Math.min(1440, Math.max(5, Number(config.paymentExpiryMinutes ?? 30) || 30)),
       paymentDeliveryText: String(config.paymentDeliveryText || '').trim(),
+      hasBankSmsSecret: Boolean(String(config.bankSmsSecret || '').trim()),
+      bankSmsSecretMasked: maskApiKey(String(config.bankSmsSecret || '').trim()),
       spamShieldEnabled: config.spamShieldEnabled !== false,
       spamBlockLinks: config.spamBlockLinks !== false,
       spamBlockedSenders: Array.isArray(config.spamBlockedSenders) ? config.spamBlockedSenders : [],
@@ -855,6 +857,12 @@ export class NemotronService {
         updates.paymentDeliveryText !== undefined
           ? String(updates.paymentDeliveryText || '').trim().slice(0, 1000)
           : String(current.paymentDeliveryText || '').trim(),
+      bankSmsSecret:
+        updates.bankSmsSecret !== undefined
+          ? updates.bankSmsSecret === null || updates.bankSmsSecret === ''
+            ? ''
+            : String(updates.bankSmsSecret).trim().slice(0, 128)
+          : String(current.bankSmsSecret || ''),
       spamShieldEnabled:
         updates.spamShieldEnabled !== undefined
           ? Boolean(updates.spamShieldEnabled)

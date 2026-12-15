@@ -911,6 +911,21 @@ export const createApp = (options = {}) => {
     }
   });
 
+  app.post('/api/public/payments/bank-sms/:tenantId', async (req, res, next) => {
+    try {
+      const secret = req.headers['x-bank-sms-secret'] || req.body?.secret || '';
+      const result = await service.handleBankSmsWebhook(req.params.tenantId, {
+        secret,
+        smsText: req.body?.sms || req.body?.text || req.body?.message || '',
+        utr: req.body?.utr || '',
+        amount: req.body?.amount ?? null,
+      });
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   app.post('/api/public/zapupi/customer-webhook/:tenantId', async (req, res) => {
     try {
       const zapCfg = authService?.getZapUpiConfig?.();

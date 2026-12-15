@@ -409,3 +409,155 @@ test('Payment upgrades: auto-confirm, PAID PDF receipt + auto-delivery, expiry r
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('Payment verification forensics: editor metadata, duplicate screenshot hash, fake UTR, repeat auto-block & Bank SMS webhook', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-pay-sec-'));
+  const auth = new OwnerAuthService({ sessionsBaseDir: tmpDir, sessionsDirName: 'sessions' });
+  const service = new WhatsAppService({
+    sessionsBaseDir: tmpDir,
+    sessionsDirName: 'sessions',
+    disableReminderScheduler: true,
+    disableCampaignScheduler: true,
+    disablePaymentPoller: true,
+    pacerOptions: { minDelayMs: 0, maxDelayMs: 0, enforceQuietHours: false },
+  });
+  const app = createApp({ service, authService: auth, disableAuthRateLimit: true });
+  const server = http.createServer(app);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    auth.setupPassword('ownerpass123');
+    const reg = auth.registerUser({ username: 'secowner', password: 'Password123!', displayName: 'Sec Owner' });
+    const tenantId = reg.defaultTenantId;
+    const authHeaders = { Authorization: `Bearer ${reg.token}`, 'x-tenant-id': tenantId };
+
+    service.nemotron.updateConfig(tenantId, {
+      enabled: true,
+      apiKey: 'nvapi-test-key',
+      upiId: '6372971148@postbank',
+      merchantName: 'Sec Store',
+      upiMode: 'real',
+      bankSmsSecret: 'sms_secret_999',
+      paymentDeliveryText: 'Unlocked via Bank SMS!',
+    });
+
+    const sentMsgs = [];
+    service.sessions.set(tenantId, {
+      tenantId,
+      status: 'CONNECTED',
+      phoneNumber: '919999900004',
+      sock: {
+        user: { id: '919999900004:1@s.whatsapp.net' },
+        sendMessage: async (jid, payload) => {
+          sentMsgs.push({ jid, payload });
+          return { key: { id: `sec_${sentMsgs.length}` } };
+        },
+        sendPresenceUpdate: async () => {},
+      },
+    });
+
+    // 1. Editor metadata signature (Adobe Photoshop) caught BEFORE Vision AI
+    const pFraud = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919111100001@s.whatsapp.net',
+      amount: '300',
+      note: 'Bundle',
+      upiId: '6372971148@postbank',
+    });
+    const psBuffer = Buffer.from('\x89PNG\r\n\x1a\n...Adobe Photoshop CC 2025...');
+    const psRes = await fetch(`${base}/api/whatsapp/payments/verify-screenshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ orderId: pFraud.id, mimeType: 'image/png', dataBase64: psBuffer.toString('base64') }),
+    });
+    const psJson = await psRes.json();
+    assert.equal(psJson.data.flaggedFraud, true);
+    assert.ok(psJson.data.riskScore >= 50);
+    assert.ok(psJson.data.riskSignals.includes('editor_metadata_detected'));
+
+    // 2. Second fraud strike from same JID triggers auto-block
+    const pFraud2 = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919111100001@s.whatsapp.net',
+      amount: '300',
+      note: 'Bundle 2',
+      upiId: '6372971148@postbank',
+    });
+    const psRes2 = await fetch(`${base}/api/whatsapp/payments/verify-screenshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ orderId: pFraud2.id, mimeType: 'image/png', dataBase64: psBuffer.toString('base64') }),
+    });
+    const psJson2 = await psRes2.json();
+    assert.equal(psJson2.data.flaggedFraud, true);
+    assert.ok(service.nemotron.getConfig(tenantId).spamBlockedSenders.includes('919111100001'));
+
+    // 3. Implausible UTR & Stale Screenshot rejection
+    const implausible = service.paymentVerify.submitPaymentProof(tenantId, {
+      jid: '919222200002@s.whatsapp.net',
+      utr: '123456789012',
+    });
+    assert.equal(implausible.submitted, false);
+    assert.equal(implausible.reason, 'implausible_utr');
+
+    // 4. Duplicate screenshot hash rejection (even with a different UTR)
+    const pDup = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919333300003@s.whatsapp.net',
+      amount: '150',
+      note: 'Plan',
+      upiId: '6372971148@postbank',
+    });
+    const cleanProof = service.paymentVerify.submitPaymentProof(tenantId, {
+      jid: '919333300003@s.whatsapp.net',
+      utr: '512345678901',
+      amount: '153',
+      imageHash: 'hash_abc_123',
+    });
+    assert.equal(cleanProof.submitted, true);
+    const pDup2 = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919444400004@s.whatsapp.net',
+      amount: '150',
+      note: 'Plan 2',
+      upiId: '6372971148@postbank',
+    });
+    const dupHashRes = service.paymentVerify.submitPaymentProof(tenantId, {
+      jid: '919444400004@s.whatsapp.net',
+      utr: '612345678909',
+      amount: '153',
+      imageHash: 'hash_abc_123',
+    });
+    assert.equal(dupHashRes.flaggedFraud, true);
+    assert.equal(dupHashRes.reason, 'duplicate_screenshot');
+    assert.ok(pDup.id && pDup2.id);
+
+    // 5. Real Bank Credit SMS webhook auto-matches & verifies pending payment + sends PAID PDF receipt
+    const pSms = service.paymentVerify.recordPendingPayment(tenantId, {
+      jid: '919555500005@s.whatsapp.net',
+      amount: '500',
+      note: 'Pro Pack',
+      upiId: '6372971148@postbank',
+    });
+    const badSms = await fetch(`${base}/api/public/payments/bank-sms/${tenantId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-bank-sms-secret': 'wrong' },
+      body: JSON.stringify({ sms: 'Credited Rs.510.00 via UPI/987654321099' }),
+    });
+    assert.equal(badSms.status, 401);
+
+    const okSms = await fetch(`${base}/api/public/payments/bank-sms/${tenantId}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-bank-sms-secret': 'sms_secret_999' },
+      body: JSON.stringify({ sms: 'A/c XX1234 credited by Rs.510.00 on 15-12-26. UPI Ref No 987654321099' }),
+    });
+    assert.equal(okSms.status, 200);
+    const okSmsJson = await okSms.json();
+    assert.equal(okSmsJson.data.matched, true);
+    assert.equal(okSmsJson.data.verified, true);
+    assert.equal(okSmsJson.data.utr, '987654321099');
+    assert.equal(service.paymentVerify.getByOrderId(tenantId, pSms.id).status, 'verified');
+    assert.ok(sentMsgs.some((m) => m.payload?.fileName === `receipt_${pSms.id}.pdf`));
+    assert.ok(sentMsgs.some((m) => String(m.payload?.text || '').includes('Unlocked via Bank SMS!')));
+  } finally {
+    await new Promise((r) => server.close(r));
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

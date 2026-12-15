@@ -4,6 +4,94 @@ import path from 'node:path';
 import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
 
 const MAX_PAYMENT_RECORDS = 300;
+const EDITOR_SIGNATURES = [
+  'Adobe Photoshop',
+  'Photoshop',
+  'GIMP',
+  'Canva',
+  'PicsArt',
+  'Snapseed',
+  'Pixlr',
+  'Affinity Photo',
+  'CorelDRAW',
+  'Paint.NET',
+  'Stable Diffusion',
+  'Midjourney',
+  'DALL-E',
+  'ComfyUI',
+];
+
+export function inspectPaymentImageBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { imageHash: '', editorDetected: false, editorTool: '' };
+  }
+  const imageHash = crypto.createHash('sha256').update(buffer).digest('hex');
+  const headText = buffer.subarray(0, Math.min(buffer.length, 65536)).toString('latin1');
+  const matchedTool = EDITOR_SIGNATURES.find((sig) =>
+    headText.toLowerCase().includes(sig.toLowerCase())
+  );
+  return {
+    imageHash,
+    editorDetected: Boolean(matchedTool),
+    editorTool: matchedTool || '',
+  };
+}
+
+export function isPlausibleUtr(rawUtr) {
+  const clean = String(rawUtr || '').replace(/\D/g, '');
+  if (!/^\d{12}$/.test(clean)) return false;
+  if (/^(\d)\1{11}$/.test(clean)) return false;
+  if (/^(\d\d)\1{5}$/.test(clean)) return false;
+  if (clean === '123456789012' || clean === '012345678901' || clean === '987654321098') return false;
+  return true;
+}
+
+export function parseBankCreditSms(smsText) {
+  const text = String(smsText || '').trim();
+  const isCredit = /(credited|received|deposited|cr\b|added to)/i.test(text) && !/(debited|sent|paid to|dr\b)/i.test(text);
+  const utrMatch =
+    text.match(/(?:utr|rrn|ref(?:\s*no)?|upi[\/:\s-]*)[\s.:#-]*(\d{12})\b/i) ||
+    text.match(/\b(\d{12})\b/);
+  const amtMatch = text.match(/(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
+  const amount = amtMatch ? Number(amtMatch[1].replace(/,/g, '')) : null;
+  return {
+    isCredit,
+    utr: utrMatch ? utrMatch[1] : '',
+    amount: Number.isFinite(amount) && amount > 0 ? amount : null,
+  };
+}
+
+export function computeVerificationRiskScore({
+  editedSuspected = false,
+  editorDetected = false,
+  duplicateUtr = false,
+  duplicateImage = false,
+  implausibleUtr = false,
+  staleScreenshot = false,
+  amountMismatch = false,
+  upiMismatch = false,
+  priorFraudStrikes = 0,
+  bankSmsMatched = false,
+} = {}) {
+  if (bankSmsMatched && !editedSuspected && !duplicateUtr && !duplicateImage) {
+    return { riskScore: 0, riskLevel: 'low', riskSignals: ['bank_sms_verified'] };
+  }
+  let score = 5;
+  const signals = [];
+  if (editedSuspected) { score += 70; signals.push('ai_edited_suspected'); }
+  if (editorDetected) { score += 55; signals.push('editor_metadata_detected'); }
+  if (duplicateImage) { score += 65; signals.push('duplicate_screenshot_hash'); }
+  if (duplicateUtr) { score += 60; signals.push('duplicate_utr'); }
+  if (implausibleUtr) { score += 50; signals.push('implausible_utr_pattern'); }
+  if (staleScreenshot) { score += 45; signals.push('stale_timestamp'); }
+  if (amountMismatch) { score += 30; signals.push('amount_mismatch'); }
+  if (upiMismatch) { score += 35; signals.push('upi_id_mismatch'); }
+  if (priorFraudStrikes > 0) { score += Math.min(30, priorFraudStrikes * 15); signals.push(`prior_strikes_${priorFraudStrikes}`); }
+
+  const riskScore = Math.min(100, Math.max(0, score));
+  const riskLevel = riskScore >= 75 ? 'critical' : riskScore >= 45 ? 'high' : riskScore >= 20 ? 'medium' : 'low';
+  return { riskScore, riskLevel, riskSignals: signals };
+}
 
 export function calculatePaymentAmounts(rawBaseAmount) {
   const numeric = Number(String(rawBaseAmount || '0').replace(/[^\d.]/g, ''));
@@ -30,16 +118,20 @@ export class PaymentVerifyService {
   readState(tenantId) {
     const filePath = this.getFilePath(tenantId);
     if (!fs.existsSync(filePath)) {
-      return { payments: [], usedUtrs: [] };
+      return { payments: [], usedUtrs: [], usedImageHashes: [], fraudStrikesByJid: {}, bankCredits: [] };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       return {
         payments: Array.isArray(parsed?.payments) ? parsed.payments : [],
         usedUtrs: Array.isArray(parsed?.usedUtrs) ? parsed.usedUtrs : [],
+        usedImageHashes: Array.isArray(parsed?.usedImageHashes) ? parsed.usedImageHashes : [],
+        fraudStrikesByJid:
+          parsed?.fraudStrikesByJid && typeof parsed.fraudStrikesByJid === 'object' ? parsed.fraudStrikesByJid : {},
+        bankCredits: Array.isArray(parsed?.bankCredits) ? parsed.bankCredits : [],
       };
     } catch {
-      return { payments: [], usedUtrs: [] };
+      return { payments: [], usedUtrs: [], usedImageHashes: [], fraudStrikesByJid: {}, bankCredits: [] };
     }
   }
 
@@ -127,22 +219,85 @@ export class PaymentVerifyService {
 
   submitPaymentProof(
     tenantId,
-    { jid, utr = '', amount = '', upiId = '', statusText = 'paid', editedSuspected = false, fraudReason = '', autoConfirm = false } = {}
+    {
+      jid,
+      utr = '',
+      amount = '',
+      upiId = '',
+      statusText = 'paid',
+      editedSuspected = false,
+      fraudReason = '',
+      autoConfirm = false,
+      imageHash = '',
+      editorDetected = false,
+      editorTool = '',
+      screenshotTimestamp = '',
+    } = {}
   ) {
     const state = this.readState(tenantId);
-    const pending = state.payments.find((p) => p.jid === String(jid || '') && p.status === 'pending') || null;
+    const senderJid = String(jid || '');
+    const pending = state.payments.find((p) => p.jid === senderJid && p.status === 'pending') || null;
     const cleanUtr = String(utr || '').replace(/\D/g, '');
+    const priorStrikes = Number(state.fraudStrikesByJid?.[senderJid] || 0);
 
-    if (editedSuspected) {
-      const reasonText = String(fraudReason || 'Possible edited or AI-generated payment screenshot detected').slice(0, 200);
+    if (senderJid && priorStrikes >= 2) {
+      return {
+        submitted: false,
+        flaggedFraud: true,
+        autoBlocked: true,
+        reason: 'repeat_fraud_blocked',
+        utr: cleanUtr,
+        riskScore: 100,
+        riskLevel: 'critical',
+        riskSignals: [`prior_strikes_${priorStrikes}`],
+        message: 'Sender is blocked due to repeated fraudulent payment proofs.',
+      };
+    }
+
+    const duplicateImage = Boolean(imageHash && state.usedImageHashes.includes(imageHash));
+    const duplicateUtr = Boolean(cleanUtr && state.usedUtrs.includes(cleanUtr));
+    const implausibleUtr = Boolean(cleanUtr && !isPlausibleUtr(cleanUtr));
+
+    let staleScreenshot = false;
+    if (pending?.createdAt && screenshotTimestamp) {
+      const shotMs = Date.parse(screenshotTimestamp);
+      const billMs = Date.parse(pending.createdAt);
+      if (Number.isFinite(shotMs) && Number.isFinite(billMs) && shotMs < billMs - 5 * 60_000) {
+        staleScreenshot = true;
+      }
+    }
+
+    if (editedSuspected || editorDetected || duplicateImage) {
+      const reasonText = duplicateImage
+        ? 'Duplicate payment screenshot image was already submitted previously'
+        : editorDetected
+          ? `Image metadata contains editing software signature (${editorTool})`
+          : String(fraudReason || 'Possible edited or AI-generated payment screenshot detected').slice(0, 200);
+      const risk = computeVerificationRiskScore({
+        editedSuspected: Boolean(editedSuspected),
+        editorDetected: Boolean(editorDetected),
+        duplicateImage,
+        duplicateUtr,
+        implausibleUtr,
+        priorFraudStrikes: priorStrikes,
+      });
+      let strikes = priorStrikes;
+      if (senderJid) {
+        strikes = priorStrikes + 1;
+        state.fraudStrikesByJid[senderJid] = strikes;
+      }
       if (pending) {
         pending.status = 'flagged_fraud';
         pending.utr = cleanUtr;
+        pending.imageHash = imageHash || pending.imageHash || '';
         pending.fraudReason = reasonText;
+        pending.riskScore = risk.riskScore;
+        pending.riskLevel = risk.riskLevel;
+        pending.riskSignals = risk.riskSignals;
       } else {
         state.payments.unshift({
           id: `pay_${crypto.randomBytes(5).toString('hex')}`,
-          jid: String(jid || ''),
+          jid: senderJid,
           baseAmount: String(amount || '0'),
           manualFee: '0',
           manualTotal: String(amount || '0'),
@@ -152,7 +307,11 @@ export class PaymentVerifyService {
           mode: 'real',
           status: 'flagged_fraud',
           utr: cleanUtr,
+          imageHash: imageHash || '',
           fraudReason: reasonText,
+          riskScore: risk.riskScore,
+          riskLevel: risk.riskLevel,
+          riskSignals: risk.riskSignals,
           createdAt: new Date().toISOString(),
           verifiedAt: null,
         });
@@ -161,11 +320,15 @@ export class PaymentVerifyService {
       return {
         submitted: false,
         flaggedFraud: true,
-        reason: 'edited_screenshot_fraud',
+        autoBlocked: strikes >= 2,
+        reason: duplicateImage ? 'duplicate_screenshot' : editorDetected ? 'editor_metadata' : 'edited_screenshot_fraud',
         utr: cleanUtr,
         fraudReason: reasonText,
+        riskScore: risk.riskScore,
+        riskLevel: risk.riskLevel,
+        riskSignals: risk.riskSignals,
         payment: pending || state.payments[0],
-        message: 'This payment screenshot appears edited or tampered with. An admin has been notified for manual inspection.',
+        message: `${reasonText}. An admin has been notified for manual inspection.`,
       };
     }
 
@@ -173,12 +336,39 @@ export class PaymentVerifyService {
       return { submitted: false, reason: 'invalid_utr', message: 'Please provide a valid 12-digit UPI UTR / Reference number.' };
     }
 
-    if (state.usedUtrs.includes(cleanUtr)) {
+    if (implausibleUtr) {
+      return {
+        submitted: false,
+        reason: 'implausible_utr',
+        utr: cleanUtr,
+        riskScore: 65,
+        riskLevel: 'high',
+        riskSignals: ['implausible_utr_pattern'],
+        message: `UTR ${cleanUtr} looks like an invalid/test number sequence. Please send the real 12-digit UPI Ref/UTR.`,
+      };
+    }
+
+    if (duplicateUtr) {
       return {
         submitted: false,
         reason: 'duplicate_utr',
         utr: cleanUtr,
+        riskScore: 75,
+        riskLevel: 'critical',
+        riskSignals: ['duplicate_utr'],
         message: `UTR ${cleanUtr} has already been used for another payment.`,
+      };
+    }
+
+    if (staleScreenshot) {
+      return {
+        submitted: false,
+        reason: 'stale_screenshot',
+        utr: cleanUtr,
+        riskScore: 55,
+        riskLevel: 'high',
+        riskSignals: ['stale_timestamp'],
+        message: 'This payment screenshot is older than the payment request. Please send a fresh payment screenshot.',
       };
     }
 
@@ -214,12 +404,31 @@ export class PaymentVerifyService {
       };
     }
 
+    const matchedBankCredit = state.bankCredits.find((b) => b.utr === cleanUtr) || null;
+    const bankSmsMatched = Boolean(
+      matchedBankCredit &&
+        (!pending ||
+          matchedBankCredit.amount === null ||
+          matchedBankCredit.amount >= Number(pending.baseAmount || 0) - 0.01)
+    );
+    const risk = computeVerificationRiskScore({ priorFraudStrikes: priorStrikes, bankSmsMatched });
+    if (imageHash && !state.usedImageHashes.includes(imageHash)) {
+      state.usedImageHashes.push(imageHash);
+      if (state.usedImageHashes.length > 1000) state.usedImageHashes = state.usedImageHashes.slice(-1000);
+    }
+
     const isPaidStatus = /paid|success|completed|done|settled/i.test(String(statusText || 'paid'));
+    const shouldVerifyNow = (autoConfirm || bankSmsMatched) && isPaidStatus;
     if (pending) {
       pending.utr = cleanUtr;
-      if (autoConfirm && isPaidStatus) {
+      pending.imageHash = imageHash || pending.imageHash || '';
+      pending.riskScore = risk.riskScore;
+      pending.riskLevel = risk.riskLevel;
+      pending.riskSignals = risk.riskSignals;
+      pending.bankSmsMatched = bankSmsMatched;
+      if (shouldVerifyNow) {
         pending.status = 'verified';
-        pending.method = 'manual_upi_auto';
+        pending.method = bankSmsMatched ? 'bank_sms_auto' : 'manual_upi_auto';
         pending.verifiedAt = new Date().toISOString();
         if (cleanUtr) state.usedUtrs.push(cleanUtr);
         if (state.usedUtrs.length > 1000) state.usedUtrs = state.usedUtrs.slice(-1000);
@@ -228,17 +437,21 @@ export class PaymentVerifyService {
           submitted: true,
           verified: true,
           autoConfirmed: true,
+          bankSmsMatched,
           awaitingApproval: false,
           utr: cleanUtr,
+          riskScore: risk.riskScore,
+          riskLevel: risk.riskLevel,
+          riskSignals: risk.riskSignals,
           payment: pending,
         };
       }
       pending.status = 'awaiting_approval';
     } else {
-      const nextStatus = autoConfirm && isPaidStatus ? 'verified' : 'awaiting_approval';
+      const nextStatus = shouldVerifyNow ? 'verified' : 'awaiting_approval';
       state.payments.unshift({
         id: `pay_${crypto.randomBytes(5).toString('hex')}`,
-        jid: String(jid || ''),
+        jid: senderJid,
         baseAmount: String(amount || ''),
         manualFee: '0',
         manualTotal: String(amount || ''),
@@ -246,10 +459,15 @@ export class PaymentVerifyService {
         note: 'Manual Proof Submitted',
         upiId: String(upiId || ''),
         mode: 'real',
-        method: nextStatus === 'verified' ? 'manual_upi_auto' : 'manual_upi',
+        method: nextStatus === 'verified' ? (bankSmsMatched ? 'bank_sms_auto' : 'manual_upi_auto') : 'manual_upi',
         status: nextStatus,
         utr: cleanUtr,
+        imageHash: imageHash || '',
         fraudReason: '',
+        riskScore: risk.riskScore,
+        riskLevel: risk.riskLevel,
+        riskSignals: risk.riskSignals,
+        bankSmsMatched,
         createdAt: new Date().toISOString(),
         verifiedAt: nextStatus === 'verified' ? new Date().toISOString() : null,
       });
@@ -266,10 +484,72 @@ export class PaymentVerifyService {
       submitted: true,
       verified: saved.status === 'verified',
       autoConfirmed: saved.status === 'verified',
+      bankSmsMatched,
       awaitingApproval: saved.status === 'awaiting_approval',
       utr: cleanUtr,
+      riskScore: risk.riskScore,
+      riskLevel: risk.riskLevel,
+      riskSignals: risk.riskSignals,
       payment: saved,
     };
+  }
+
+  recordAndMatchBankSms(tenantId, { smsText = '', utr = '', amount = null } = {}) {
+    const parsed = smsText ? parseBankCreditSms(smsText) : { isCredit: true, utr: '', amount: null };
+    const cleanUtr = String(utr || parsed.utr || '').replace(/\D/g, '');
+    const creditAmt = amount !== null && Number.isFinite(Number(amount)) ? Number(amount) : parsed.amount;
+    if (smsText && !parsed.isCredit) {
+      return { matched: false, ignored: true, reason: 'not_a_credit_sms' };
+    }
+    if (!/^\d{12}$/.test(cleanUtr)) {
+      return { matched: false, ignored: true, reason: 'missing_12_digit_utr' };
+    }
+
+    const state = this.readState(tenantId);
+    if (!state.bankCredits.some((b) => b.utr === cleanUtr)) {
+      state.bankCredits.unshift({
+        utr: cleanUtr,
+        amount: creditAmt,
+        smsText: String(smsText || '').slice(0, 300),
+        receivedAt: new Date().toISOString(),
+      });
+      state.bankCredits = state.bankCredits.slice(0, 200);
+    }
+
+    const target = state.payments.find(
+      (p) =>
+        (p.utr === cleanUtr ||
+          ((p.status === 'pending' || p.status === 'awaiting_approval') &&
+            creditAmt !== null &&
+            Math.abs(Number(p.manualTotal || p.baseAmount || 0) - creditAmt) <= 0.05)) &&
+        p.status !== 'verified' &&
+        p.status !== 'refunded'
+    );
+
+    if (!target) {
+      this.writeState(tenantId, state);
+      return { matched: false, stored: true, utr: cleanUtr, amount: creditAmt };
+    }
+
+    if (creditAmt !== null && creditAmt < Number(target.baseAmount || 0) - 0.01) {
+      this.writeState(tenantId, state);
+      return { matched: false, reason: 'underpaid', utr: cleanUtr, amount: creditAmt };
+    }
+
+    target.status = 'verified';
+    target.method = 'bank_sms_auto';
+    target.utr = cleanUtr;
+    target.bankSmsMatched = true;
+    target.riskScore = 0;
+    target.riskLevel = 'low';
+    target.riskSignals = ['bank_sms_verified'];
+    target.verifiedAt = new Date().toISOString();
+    if (!state.usedUtrs.includes(cleanUtr)) {
+      state.usedUtrs.push(cleanUtr);
+      if (state.usedUtrs.length > 1000) state.usedUtrs = state.usedUtrs.slice(-1000);
+    }
+    this.writeState(tenantId, state);
+    return { matched: true, verified: true, payment: target, utr: cleanUtr, amount: creditAmt };
   }
 
   approvePayment(tenantId, utrOrId) {

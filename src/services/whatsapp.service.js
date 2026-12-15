@@ -46,7 +46,7 @@ import { buildPaymentBillPdfBuffer, buildPaymentReceiptPdfBuffer } from './invoi
 import { linkService } from './link.service.js';
 import { MediaVaultService } from './media.vault.service.js';
 import { MessagePacer } from './message.pacer.js';
-import { calculatePaymentAmounts, PaymentVerifyService } from './payment.verify.service.js';
+import { calculatePaymentAmounts, inspectPaymentImageBuffer, PaymentVerifyService } from './payment.verify.service.js';
 import { ZapUpiService } from './zapupi.service.js';
 import {
   BUSY_PRESETS,
@@ -639,6 +639,29 @@ export class WhatsAppService {
 
     const targetPayment =
       (paymentId || orderId ? this.paymentVerify.getByOrderId(cleanTenantId, paymentId || orderId) : null) || null;
+    const forensics = inspectPaymentImageBuffer(buffer);
+    if (forensics.editorDetected) {
+      const fraudRes = this.paymentVerify.submitPaymentProof(cleanTenantId, {
+        jid: targetPayment?.jid || '',
+        imageHash: forensics.imageHash,
+        editorDetected: true,
+        editorTool: forensics.editorTool,
+      });
+      if (targetPayment?.jid) {
+        this.notifyPaymentFraud(cleanTenantId, targetPayment.jid, fraudRes);
+      }
+      return {
+        verified: false,
+        flaggedFraud: true,
+        riskScore: fraudRes.riskScore,
+        riskLevel: fraudRes.riskLevel,
+        riskSignals: fraudRes.riskSignals,
+        extracted: { statusText: '', amount: '', utr: '', upiId: '', editedSuspected: true, fraudReason: fraudRes.fraudReason },
+        payment: fraudRes.payment,
+        message: fraudRes.message,
+      };
+    }
+
     const expectedAmt = targetPayment ? targetPayment.manualTotal || targetPayment.baseAmount : 'any';
     const expectedUpi = targetPayment?.upiId || this.nemotron.getConfig(cleanTenantId).upiId || '';
 
@@ -646,7 +669,7 @@ export class WhatsAppService {
       'Analyze this UPI payment screenshot strictly.',
       `Expected amount: ${expectedAmt}. Expected payee UPI: ${expectedUpi || 'any'}.`,
       'Check for any signs of Photoshop editing, misaligned fonts, pasted UTR digits, or AI generation.',
-      'Respond ONLY with: [[VERIFY_PAYMENT:<status>|<amount>|<12_digit_utr>|<payee_upi>|<edited_yes_or_no>|<short_fraud_reason>]]',
+      'Respond ONLY with: [[VERIFY_PAYMENT:<status>|<amount>|<12_digit_utr>|<payee_upi>|<edited_yes_or_no>|<short_fraud_reason>|<iso_or_date_if_visible>]]',
     ].join(' ');
 
     const aiRes = await this.nemotron.generateReply(
@@ -671,6 +694,7 @@ export class WhatsAppService {
       upiId: parts[3] || '',
       editedSuspected: /^(yes|true|edited|fake|ai|tampered)$/i.test(parts[4] || ''),
       fraudReason: parts[5] || '',
+      screenshotTimestamp: parts[6] || '',
     };
 
     if (extracted.editedSuspected) {
@@ -682,6 +706,7 @@ export class WhatsAppService {
         statusText: extracted.statusText,
         editedSuspected: true,
         fraudReason: extracted.fraudReason || 'Edited/AI screenshot detected by Vision AI',
+        imageHash: forensics.imageHash,
       });
       if (targetPayment?.jid) {
         this.notifyPaymentFraud(cleanTenantId, targetPayment.jid, fraudRes);
@@ -689,6 +714,9 @@ export class WhatsAppService {
       return {
         verified: false,
         flaggedFraud: true,
+        riskScore: fraudRes.riskScore,
+        riskLevel: fraudRes.riskLevel,
+        riskSignals: fraudRes.riskSignals,
         extracted,
         payment: fraudRes.payment,
         message: fraudRes.message,
@@ -747,7 +775,24 @@ export class WhatsAppService {
       upiId: extracted.upiId,
       statusText: extracted.statusText || 'paid',
       autoConfirm: Boolean(fullCfg.paymentAutoConfirm),
+      imageHash: forensics.imageHash,
+      screenshotTimestamp: extracted.screenshotTimestamp,
     });
+    if (proof.flaggedFraud) {
+      if (targetPayment?.jid) {
+        this.notifyPaymentFraud(cleanTenantId, targetPayment.jid, proof);
+      }
+      return {
+        verified: false,
+        flaggedFraud: true,
+        riskScore: proof.riskScore,
+        riskLevel: proof.riskLevel,
+        riskSignals: proof.riskSignals,
+        extracted,
+        payment: proof.payment || targetPayment,
+        message: proof.message,
+      };
+    }
     if (proof.verified && proof.payment?.jid) {
       this.handleVerifiedPayment(cleanTenantId, proof.payment.jid, {
         verified: true,
@@ -758,19 +803,28 @@ export class WhatsAppService {
       return {
         verified: true,
         autoConfirmed: true,
+        bankSmsMatched: Boolean(proof.bankSmsMatched),
         awaitingApproval: false,
+        riskScore: proof.riskScore,
+        riskLevel: proof.riskLevel,
+        riskSignals: proof.riskSignals,
         extracted,
         payment: proof.payment,
-        message: `Auto-confirmed safe manual UPI payment (UTR ${proof.utr}).`,
+        message: proof.bankSmsMatched
+          ? `Verified via Real Bank Credit SMS (UTR ${proof.utr}).`
+          : `Auto-confirmed safe manual UPI payment (UTR ${proof.utr}).`,
       };
     }
     return {
       verified: false,
       awaitingApproval: Boolean(proof.awaitingApproval),
+      riskScore: proof.riskScore,
+      riskLevel: proof.riskLevel,
+      riskSignals: proof.riskSignals,
       extracted,
       payment: proof.payment || targetPayment,
       message: proof.awaitingApproval
-        ? `Extracted UTR ${proof.utr}. Moved to Awaiting Approval.`
+        ? `Extracted UTR ${proof.utr} (Risk: ${proof.riskScore}/100 ${String(proof.riskLevel || 'low').toUpperCase()}). Moved to Awaiting Approval.`
         : proof.message,
     };
   }
@@ -778,6 +832,13 @@ export class WhatsAppService {
   notifyPaymentFraud(cleanTenantId, safeJid, proofResult) {
     const customerPhone = extractPhoneFromJid(safeJid) || safeJid;
     const reason = proofResult?.fraudReason || 'Possible edited or AI-generated screenshot detected';
+    if (proofResult?.autoBlocked && safeJid) {
+      const cfg = this.nemotron.getConfig(cleanTenantId);
+      const blocked = Array.isArray(cfg.spamBlockedSenders) ? cfg.spamBlockedSenders : [];
+      if (!blocked.includes(customerPhone)) {
+        this.nemotron.updateConfig(cleanTenantId, { spamBlockedSenders: [...blocked, customerPhone] });
+      }
+    }
     this.alerts?.recordAlert?.({
       type: 'payment_fraud_suspected',
       severity: 'critical',
@@ -864,6 +925,33 @@ export class WhatsAppService {
       }).catch(() => null);
       await this.deliverPaidReceiptAndFulfillment(cleanTenantId, res.payment);
     }
+    return res;
+  }
+
+  async handleBankSmsWebhook(tenantId, { secret = '', smsText = '', utr = '', amount = null } = {}) {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const fullCfg = this.nemotron.getConfig(cleanTenantId);
+    if (!fullCfg.bankSmsSecret || String(secret || '').trim() !== fullCfg.bankSmsSecret) {
+      throw new ValidationError('Invalid or missing Bank SMS webhook secret', 401);
+    }
+    const res = this.paymentVerify.recordAndMatchBankSms(cleanTenantId, { smsText, utr, amount });
+    if (res.matched && res.payment?.jid) {
+      this.handleVerifiedPayment(cleanTenantId, res.payment.jid, {
+        verified: true,
+        utr: res.utr,
+        payment: res.payment,
+      });
+      const session = this.sessions.get(cleanTenantId);
+      if (session?.sock) {
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(res.payment.jid),
+          replyText: `✅ *Bank Credit Confirmed!*\nAmount: ₹${res.payment.manualTotal || res.payment.amount}\nUTR: \`${res.utr}\`\n\nThank you for your payment!`,
+          skipQuietHours: true,
+        }).catch(() => null);
+        await this.deliverPaidReceiptAndFulfillment(cleanTenantId, res.payment);
+      }
+    }
+    this.onStateMutated?.();
     return res;
   }
 
@@ -4128,9 +4216,13 @@ export class WhatsAppService {
           return { replied: true, verified: Boolean(proof.verified), awaitingApproval: Boolean(proof.awaitingApproval), utr: proof.utr };
         }
       }
+      let imageForensics = { imageHash: '', editorDetected: false, editorTool: '' };
       if (pendingPayment && mediaPayload?.kind === 'image') {
+        if (Buffer.isBuffer(mediaPayload.buffer)) {
+          imageForensics = inspectPaymentImageBuffer(mediaPayload.buffer);
+        }
         contextParts.push(
-          `[PAYMENT_PROOF_CHECK: Customer has a pending ₹${pendingPayment.manualTotal || pendingPayment.amount} manual-review UPI payment to ${pendingPayment.upiId}. Inspect this image carefully for ANY signs of Photoshop editing, pasted/misaligned fonts, AI-generated artifacts, or altered UTR/amount. Include [[VERIFY_PAYMENT:<status>|<amount>|<12_digit_utr>|<payee_upi>|<edited_yes_or_no>|<short_fraud_reason>]] once in your reply.]`
+          `[PAYMENT_PROOF_CHECK: Customer has a pending ₹${pendingPayment.manualTotal || pendingPayment.amount} manual-review UPI payment to ${pendingPayment.upiId}. Inspect this image carefully for ANY signs of Photoshop editing, pasted/misaligned fonts, AI-generated artifacts, or altered UTR/amount. Include [[VERIFY_PAYMENT:<status>|<amount>|<12_digit_utr>|<payee_upi>|<edited_yes_or_no>|<short_fraud_reason>|<iso_or_date_if_visible>]] once in your reply.]`
         );
       }
       if (fullAiConfig.orderLookupEnabled && fullAiConfig.orderLookupUrl && !mediaPayload) {
@@ -4238,6 +4330,10 @@ export class WhatsAppService {
           upiId: parts[3] || '',
           editedSuspected: editedFlag,
           fraudReason: parts[5] || '',
+          screenshotTimestamp: parts[6] || '',
+          imageHash: imageForensics.imageHash,
+          editorDetected: imageForensics.editorDetected,
+          editorTool: imageForensics.editorTool,
           autoConfirm: Boolean(fullAiConfig.paymentAutoConfirm),
         });
         if (proof.flaggedFraud) {
