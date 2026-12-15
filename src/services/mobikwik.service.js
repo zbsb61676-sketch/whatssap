@@ -261,7 +261,12 @@ export class MobiKwikService {
     } catch {
       json = {};
     }
-    const token = json?.data?.token || json?.token || json?.authToken || '';
+    const token =
+      json?.data?.token ||
+      json?.token ||
+      json?.authToken ||
+      res.headers?.get?.('authorization')?.replace(/^Bearer\s+/i, '') ||
+      '';
     const setCookie = res.headers?.get?.('set-cookie') || '';
     if (!res.ok || json?.success === false || (!token && !setCookie)) {
       throw new ValidationError(json?.message?.text || json?.error || `MobiKwik OTP verification failed (HTTP ${res.status})`, 401);
@@ -285,6 +290,9 @@ export class MobiKwikService {
 
     const headers = {
       Accept: 'application/json, text/html',
+      'X-MClient': '0',
+      Origin: 'https://www.mobikwik.com',
+      Referer: 'https://www.mobikwik.com/',
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
     };
     if (s.token) headers.Authorization = `Bearer ${s.token}`;
@@ -304,6 +312,10 @@ export class MobiKwikService {
       parsed = JSON.parse(rawBody);
     } catch {
       // keep raw HTML/text for extractMobiKwikTransactions fallback
+    }
+    if (parsed && typeof parsed === 'object' && parsed.success === false) {
+      const errDetail = parsed?.message?.text || parsed?.message?.code || 'History access denied';
+      throw new ValidationError(`MobiKwik history failed (${errDetail})`, 401);
     }
     const credits = extractMobiKwikTransactions(parsed);
     this.writeSession(tenantId, {

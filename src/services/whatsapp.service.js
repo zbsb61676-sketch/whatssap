@@ -802,43 +802,8 @@ export class WhatsAppService {
       };
     }
 
-    // If MobiKwik is connected and not yet verified, match extracted UTR against MobiKwik history
-    if (!proof.verified && proof.utr && this.mobikwik?.getPublicStatus?.(cleanTenantId)?.connected) {
-      try {
-        const mkMatch = await this.mobikwik.matchUtr(cleanTenantId, {
-          utr: proof.utr,
-          minAmount: targetPayment ? Number(targetPayment.baseAmount || 0) : null,
-        });
-        if (mkMatch?.matched) {
-          const mkMarked = this.paymentVerify.markMobiKwikVerified(cleanTenantId, proof.payment?.id || proof.utr, {
-            utr: proof.utr,
-            paidAmount: mkMatch.transaction?.amount ?? null,
-          });
-          const verifiedPay = mkMarked?.payment || proof.payment;
-          if (verifiedPay?.jid) {
-            this.handleVerifiedPayment(cleanTenantId, verifiedPay.jid, {
-              verified: true,
-              utr: proof.utr,
-              payment: verifiedPay,
-            });
-            await this.deliverPaidReceiptAndFulfillment(cleanTenantId, verifiedPay);
-          }
-          return {
-            verified: true,
-            mobikwikMatched: true,
-            awaitingApproval: false,
-            riskScore: 0,
-            riskLevel: 'low',
-            riskSignals: ['mobikwik_history_verified'],
-            extracted,
-            payment: verifiedPay,
-            message: `Verified via MobiKwik Transaction History (UTR ${proof.utr}).`,
-          };
-        }
-      } catch {
-        // Fall through to awaitingApproval if MobiKwik check temporarily fails
-      }
-    }
+    const mkCheck = await this.tryAutoVerifyWithMobiKwik(cleanTenantId, proof, targetPayment);
+    if (mkCheck) return { ...mkCheck, extracted };
     if (proof.verified && proof.payment?.jid) {
       this.handleVerifiedPayment(cleanTenantId, proof.payment.jid, {
         verified: true,
@@ -1019,6 +984,44 @@ export class WhatsAppService {
       }).catch(() => null);
     }
     return res;
+  }
+
+  async tryAutoVerifyWithMobiKwik(cleanTenantId, proof, targetPayment = null) {
+    if (!proof || proof.verified || !proof.utr) return null;
+    if (!this.mobikwik?.getPublicStatus?.(cleanTenantId)?.connected) return null;
+    try {
+      const mkMatch = await this.mobikwik.matchUtr(cleanTenantId, {
+        utr: proof.utr,
+        minAmount: targetPayment ? Number(targetPayment.baseAmount || 0) : null,
+      });
+      if (!mkMatch?.matched) return null;
+      const mkMarked = this.paymentVerify.markMobiKwikVerified(cleanTenantId, proof.payment?.id || proof.utr, {
+        utr: proof.utr,
+        paidAmount: mkMatch.transaction?.amount ?? null,
+      });
+      const verifiedPay = mkMarked?.payment || proof.payment;
+      if (verifiedPay?.jid) {
+        this.handleVerifiedPayment(cleanTenantId, verifiedPay.jid, {
+          verified: true,
+          utr: proof.utr,
+          payment: verifiedPay,
+        });
+        await this.deliverPaidReceiptAndFulfillment(cleanTenantId, verifiedPay);
+      }
+      return {
+        verified: true,
+        mobikwikMatched: true,
+        awaitingApproval: false,
+        riskScore: 0,
+        riskLevel: 'low',
+        riskSignals: ['mobikwik_history_verified'],
+        payment: verifiedPay,
+        utr: proof.utr,
+        message: `Verified via MobiKwik Transaction History (UTR ${proof.utr}).`,
+      };
+    } catch {
+      return null;
+    }
   }
 
   async syncMobiKwikHistory(tenantId) {
@@ -4304,8 +4307,13 @@ export class WhatsAppService {
             statusText: 'paid',
             autoConfirm: Boolean(fullAiConfig.paymentAutoConfirm),
           });
+          const mkRes = await this.tryAutoVerifyWithMobiKwik(cleanTenantId, proof, pendingPayment);
+          const finalVerified = Boolean(mkRes?.verified || proof.verified);
+          const finalPayment = mkRes?.payment || proof.payment;
           let replyMsg = `⚠️ *Payment Verification Issue:* ${proof.message}`;
-          if (proof.verified) {
+          if (mkRes?.verified) {
+            replyMsg = `✅ *MobiKwik Payment Confirmed!*\nAmount: ₹${finalPayment.amount || finalPayment.manualTotal}\nUTR: \`${proof.utr}\`\n\nSending your PAID receipt now!`;
+          } else if (proof.verified) {
             this.handleVerifiedPayment(cleanTenantId, safeJid, { verified: true, utr: proof.utr, payment: proof.payment });
             replyMsg = `✅ *Payment Auto-Confirmed!*\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\nUTR: \`${proof.utr}\`\n\nSending your PAID receipt now!`;
           } else if (proof.awaitingApproval) {
@@ -4319,11 +4327,11 @@ export class WhatsAppService {
             replyText: replyMsg,
             skipQuietHours: aiPublic.skipQuietHours,
           });
-          if (proof.verified) {
+          if (proof.verified && !mkRes?.verified) {
             await this.deliverPaidReceiptAndFulfillment(cleanTenantId, proof.payment);
           }
           delivered = true;
-          return { replied: true, verified: Boolean(proof.verified), awaitingApproval: Boolean(proof.awaitingApproval), utr: proof.utr };
+          return { replied: true, verified: finalVerified, mobikwikMatched: Boolean(mkRes?.verified), awaitingApproval: !finalVerified && Boolean(proof.awaitingApproval), utr: proof.utr };
         }
       }
       let imageForensics = { imageHash: '', editorDetected: false, editorTool: '' };
@@ -4449,17 +4457,22 @@ export class WhatsAppService {
         if (proof.flaggedFraud) {
           this.notifyPaymentFraud(cleanTenantId, safeJid, proof);
           aiResult.replyText = `🚨 *Verification Flagged:* ${proof.message}`;
-        } else if (proof.verified) {
-          this.handleVerifiedPayment(cleanTenantId, safeJid, { verified: true, utr: proof.utr, payment: proof.payment });
-          aiResult.replyText = `✅ *Payment Auto-Confirmed!*\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\nUTR: \`${proof.utr}\`\n\nYour PAID receipt is on the way!`;
-          setTimeout(() => {
-            this.deliverPaidReceiptAndFulfillment(cleanTenantId, proof.payment).catch(() => {});
-          }, 50);
-        } else if (proof.awaitingApproval) {
-          this.notifyOwnerPaymentProof(cleanTenantId, safeJid, proof);
-          aiResult.replyText = `⏳ *Payment Screenshot Received!*\nUTR: \`${proof.utr}\`\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\n\nWaiting for owner confirmation.`;
         } else {
-          aiResult.replyText = `⚠️ *Payment Verification Issue:* ${proof.message}`;
+          const mkRes = await this.tryAutoVerifyWithMobiKwik(cleanTenantId, proof, pendingPayment);
+          if (mkRes?.verified) {
+            aiResult.replyText = `✅ *MobiKwik Payment Confirmed!*\nAmount: ₹${mkRes.payment.amount || mkRes.payment.manualTotal}\nUTR: \`${proof.utr}\`\n\nYour PAID receipt is on the way!`;
+          } else if (proof.verified) {
+            this.handleVerifiedPayment(cleanTenantId, safeJid, { verified: true, utr: proof.utr, payment: proof.payment });
+            aiResult.replyText = `✅ *Payment Auto-Confirmed!*\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\nUTR: \`${proof.utr}\`\n\nYour PAID receipt is on the way!`;
+            setTimeout(() => {
+              this.deliverPaidReceiptAndFulfillment(cleanTenantId, proof.payment).catch(() => {});
+            }, 50);
+          } else if (proof.awaitingApproval) {
+            this.notifyOwnerPaymentProof(cleanTenantId, safeJid, proof);
+            aiResult.replyText = `⏳ *Payment Screenshot Received!*\nUTR: \`${proof.utr}\`\nAmount: ₹${proof.payment.manualTotal || proof.payment.amount}\n\nWaiting for owner confirmation.`;
+          } else {
+            aiResult.replyText = `⚠️ *Payment Verification Issue:* ${proof.message}`;
+          }
         }
       }
 
