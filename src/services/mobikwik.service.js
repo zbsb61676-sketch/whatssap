@@ -179,14 +179,16 @@ export class MobiKwikService {
     if (!/^\d{10}$/.test(cleanPhone)) {
       throw new ValidationError('Enter a valid 10-digit MobiKwik mobile number');
     }
-    const res = await this.fetchFn(`${this.baseUrl}/p/user/otp/send`, {
+    const res = await this.fetchFn(`${this.baseUrl}/p/otp/v1/generate`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        Origin: 'https://www.mobikwik.com',
+        Referer: 'https://www.mobikwik.com/',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
       },
-      body: JSON.stringify({ cell: cleanPhone, mobile: cleanPhone }),
+      body: JSON.stringify({ cell: cleanPhone }),
     });
     const text = await res.text();
     let json = {};
@@ -203,8 +205,8 @@ export class MobiKwikService {
     return {
       sent: true,
       phone: cleanPhone,
-      otpRef: json?.data?.otpRef || json?.otpRef || '',
-      message: json?.message?.text || 'OTP sent to your MobiKwik number.',
+      otpRef: json?.data?.requestProcessTimeId || json?.data?.otpRef || json?.otpRef || '',
+      message: json?.data?.generalMessage || json?.message?.text || 'OTP sent to your MobiKwik number.',
     };
   }
 
@@ -216,14 +218,21 @@ export class MobiKwikService {
       throw new ValidationError('Valid 10-digit phone and OTP are required');
     }
 
-    const res = await this.fetchFn(`${this.baseUrl}/p/user/otp/verify`, {
+    const res = await this.fetchFn(`${this.baseUrl}/p/account/onboard/verify/v3`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        Origin: 'https://www.mobikwik.com',
+        Referer: 'https://www.mobikwik.com/',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
       },
-      body: JSON.stringify({ cell: cleanPhone, mobile: cleanPhone, otp: cleanOtp, otpRef }),
+      body: JSON.stringify({
+        v: 3,
+        cell: cleanPhone,
+        otp: cleanOtp,
+        generateOtpRequestTimeId: otpRef,
+      }),
     });
     const text = await res.text();
     let json = {};

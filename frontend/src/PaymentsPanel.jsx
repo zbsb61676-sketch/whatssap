@@ -33,8 +33,6 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
   const [mkPhone, setMkPhone] = useState('');
   const [mkOtp, setMkOtp] = useState('');
   const [mkOtpRef, setMkOtpRef] = useState('');
-  const [mkOtpSent, setMkOtpSent] = useState(false);
-  const [mkToken, setMkToken] = useState('');
 
   const loadPayments = useCallback(async () => {
     if (!tenantId) return;
@@ -218,7 +216,7 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
         <div className="card-header">
           <div>
             <h3>MobiKwik History Auto-Verifier</h3>
-            <p className="muted">Login to MobiKwik via OTP (or paste session token) to extract credit UTRs from history and auto-match user payments.</p>
+            <p className="muted">Login to MobiKwik via Mobile + OTP to extract credit UTRs from history and auto-match user payments.</p>
           </div>
           <span className={`badge ${mkStatus?.connected ? 'badge-success' : 'badge-neutral'}`}>
             {mkStatus?.connected ? `Connected (+91 ${mkStatus.phone || 'linked'})` : 'Not Connected'}
@@ -226,7 +224,7 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
         </div>
 
         {!mkStatus?.connected ? (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12, marginTop: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, marginTop: 12 }}>
             <div>
               <label className="label">MobiKwik Mobile Number (10 digits)</label>
               <div style={{ display: 'flex', gap: 8 }}>
@@ -246,7 +244,6 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
                       const j = await r.json();
                       if (!r.ok || !j.status) throw new Error(j.error || 'OTP send failed');
                       setMkOtpRef(j.data?.otpRef || '');
-                      setMkOtpSent(true);
                       setFeedback?.({ type: 'success', text: j.data?.message || 'MobiKwik OTP sent.' });
                     })
                   }
@@ -256,63 +253,31 @@ export default function PaymentsPanel({ tenantId, runAction, busyAction, setFeed
               </div>
             </div>
 
-            {mkOtpSent && (
-              <div>
-                <label className="label">Enter MobiKwik OTP</label>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input value={mkOtp} onChange={(e) => setMkOtp(e.target.value)} placeholder="6-digit OTP" />
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={busyAction !== null}
-                    onClick={() =>
-                      runAction('mk-verify-otp', async () => {
-                        const r = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/verify-otp`, {
-                          method: 'POST',
-                          credentials: 'include',
-                          headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
-                          body: JSON.stringify({ phone: mkPhone, otp: mkOtp, otpRef: mkOtpRef }),
-                        });
-                        const j = await r.json();
-                        if (!r.ok || !j.status) throw new Error(j.error || 'OTP verify failed');
-                        setMkOtp('');
-                        setMkOtpSent(false);
-                        setFeedback?.({ type: 'success', text: 'MobiKwik connected!' });
-                        await loadPayments();
-                      })
-                    }
-                  >
-                    Verify OTP
-                  </button>
-                </div>
-              </div>
-            )}
-
             <div>
-              <label className="label">Or Paste Session Token / Cookie</label>
+              <label className="label">Enter MobiKwik OTP</label>
               <div style={{ display: 'flex', gap: 8 }}>
-                <input type="password" value={mkToken} onChange={(e) => setMkToken(e.target.value)} placeholder="Bearer token or Cookie" />
+                <input value={mkOtp} onChange={(e) => setMkOtp(e.target.value)} placeholder="6-digit OTP" />
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  className="btn btn-primary btn-sm"
                   disabled={busyAction !== null}
                   onClick={() =>
-                    runAction('mk-save-token', async () => {
-                      const r = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/session`, {
+                    runAction('mk-verify-otp', async () => {
+                      const r = await fetch(`${API_BASE}/api/whatsapp/payments/mobikwik/verify-otp`, {
                         method: 'POST',
                         credentials: 'include',
                         headers: { 'Content-Type': 'application/json', 'x-tenant-id': tenantId },
-                        body: JSON.stringify({ phone: mkPhone, token: mkToken }),
+                        body: JSON.stringify({ phone: mkPhone, otp: mkOtp, otpRef: mkOtpRef }),
                       });
                       const j = await r.json();
-                      if (!r.ok || !j.status) throw new Error(j.error || 'Failed to save session');
-                      setMkToken('');
-                      setFeedback?.({ type: 'success', text: 'MobiKwik session saved!' });
+                      if (!r.ok || !j.status) throw new Error(j.error || 'OTP verify failed');
+                      setMkOtp('');
+                      setFeedback?.({ type: 'success', text: 'MobiKwik connected!' });
                       await loadPayments();
                     })
                   }
                 >
-                  Save Token
+                  Verify OTP
                 </button>
               </div>
             </div>

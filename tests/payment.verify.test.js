@@ -578,14 +578,14 @@ test('MobiKwikService OTP login, history UTR extraction, screenshot match, and /
   const mobikwik = new MobiKwikService({
     sessionsRoot: path.join(tmpDir, 'sessions'),
     fetchFn: async (url) => {
-      if (url.includes('/otp/send')) {
+      if (url.includes('/p/otp/v1/generate')) {
         return {
           ok: true,
           status: 200,
-          text: async () => JSON.stringify({ success: true, data: { otpRef: 'ref_mk_1' } }),
+          text: async () => JSON.stringify({ success: true, data: { requestProcessTimeId: 'ref_mk_1' } }),
         };
       }
-      if (url.includes('/otp/verify')) {
+      if (url.includes('/p/account/onboard/verify/v3')) {
         return {
           ok: true,
           status: 200,
