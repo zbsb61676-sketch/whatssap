@@ -198,9 +198,9 @@ export class MobiKwikService {
       phone: s.phone,
       connectedAt: s.connectedAt,
       lastSyncAt: s.lastSyncAt,
-      recentCreditCount: s.recentCredits.length,
-      recentCredits: (s.recentCredits || []).slice(0, 25),
-      recentHistory: (s.recentHistory || []).slice(0, 30),
+      recentCreditCount: (s.recentCredits || []).length,
+      recentCredits: (s.recentCredits || []).slice(0, 50),
+      recentHistory: (s.recentHistory || []).slice(0, 100),
       lastRawPreview: s.lastRawPreview || '',
     };
   }
@@ -355,38 +355,86 @@ export class MobiKwikService {
       return h;
     };
 
-    const url = `${this.baseUrl}/p/wallet/history?limit=${Math.min(100, Math.max(5, Number(limit) || 30))}`;
-    let res = await this.fetchFn(url, { method: 'GET', headers: buildHeaders(false) });
-    let rawBody = await res.text();
-    let parsed = rawBody;
-    try {
-      parsed = JSON.parse(rawBody);
-    } catch {
-      // keep raw HTML/text
-    }
-    if ((res.status === 401 || parsed?.success === false) && s.token) {
-      res = await this.fetchFn(url, { method: 'GET', headers: buildHeaders(true) });
-      rawBody = await res.text();
-      parsed = rawBody;
+    const fetchPage = async (url) => {
+      let res = await this.fetchFn(url, { method: 'GET', headers: buildHeaders(false) });
+      let rawBody = await res.text();
+      let parsed = rawBody;
       try {
         parsed = JSON.parse(rawBody);
       } catch {
         // keep raw HTML/text
       }
+      if ((res.status === 401 || parsed?.success === false) && s.token) {
+        res = await this.fetchFn(url, { method: 'GET', headers: buildHeaders(true) });
+        rawBody = await res.text();
+        parsed = rawBody;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          // keep raw HTML/text
+        }
+      }
+      return { res, parsed };
+    };
+
+    const pageLimit = Math.min(100, Math.max(10, Number(limit) || 50));
+    const endpoints = [
+      `${this.baseUrl}/p/upi/history?page=1&limit=${pageLimit}`,
+      `${this.baseUrl}/p/upi/history?page=2&limit=${pageLimit}`,
+      `${this.baseUrl}/p/wallet/history?page=1&limit=${pageLimit}`,
+      `${this.baseUrl}/p/wallet/history?page=2&limit=${pageLimit}`,
+    ];
+
+    const allHistory = [];
+    const credits = [];
+    const seenHist = new Set();
+    const seenCred = new Set();
+    let anyOk = false;
+    let lastError = null;
+    let firstRaw = '';
+
+    for (const url of endpoints) {
+      try {
+        const { res, parsed } = await fetchPage(url);
+        if (!res.ok) {
+          lastError = `HTTP ${res.status}`;
+          continue;
+        }
+        if (parsed && typeof parsed === 'object' && parsed.success === false) {
+          lastError = parsed?.message?.text || parsed?.message?.code || 'History access denied';
+          continue;
+        }
+        anyOk = true;
+        if (!firstRaw) {
+          firstRaw = typeof parsed === 'string' ? parsed.slice(0, 300) : JSON.stringify(parsed).slice(0, 300);
+        }
+        const rows = extractMobiKwikHistoryAll(parsed);
+        for (const r of rows) {
+          const k = `${r.transactionId}:${r.utr}:${r.amount ?? ''}:${r.date}`;
+          if (!seenHist.has(k)) {
+            seenHist.add(k);
+            allHistory.push(r);
+          }
+        }
+        const creds = extractMobiKwikTransactions(parsed);
+        for (const c of creds) {
+          const k = `${c.utr}:${c.amount ?? ''}`;
+          if (!seenCred.has(k)) {
+            seenCred.add(k);
+            credits.push(c);
+          }
+        }
+      } catch (err) {
+        lastError = err?.message || 'Fetch error';
+      }
     }
-    if (!res.ok) {
-      throw new ValidationError(`MobiKwik history fetch failed (HTTP ${res.status})`, res.status === 401 ? 401 : 502);
+
+    if (!anyOk && lastError) {
+      throw new ValidationError(`MobiKwik history failed (${lastError})`, 401);
     }
-    if (parsed && typeof parsed === 'object' && parsed.success === false) {
-      const errDetail = parsed?.message?.text || parsed?.message?.code || 'History access denied';
-      throw new ValidationError(`MobiKwik history failed (${errDetail})`, 401);
-    }
-    const credits = extractMobiKwikTransactions(parsed);
-    const allHistory = extractMobiKwikHistoryAll(parsed);
-    const rawPreview =
-      allHistory.length === 0 && credits.length === 0
-        ? (typeof parsed === 'string' ? parsed.slice(0, 300) : JSON.stringify(parsed).slice(0, 300))
-        : '';
+
+    allHistory.sort((a, b) => (Date.parse(b.date || '') || 0) - (Date.parse(a.date || '') || 0));
+    const rawPreview = allHistory.length === 0 && credits.length === 0 ? firstRaw : '';
     this.writeSession(tenantId, {
       ...s,
       lastSyncAt: new Date().toISOString(),
