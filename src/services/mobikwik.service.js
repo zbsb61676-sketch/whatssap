@@ -1,8 +1,18 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
 
 const DEFAULT_MOBIKWIK_API_BASE = process.env.MOBIKWIK_API_BASE || 'https://webapi.mobikwik.com';
+const MOBIKWIK_LOGIN_PUBKEY_B64 =
+  'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8ZQ1xafwImhvjVeJZmPVCXjG8k5A63j9t3NzEn0TIfzI0ZJCYJ87TQWXTG7c7ODu/lloyQ/gUMJw8hdCmG6J+mbuVRCBghg90Wecbp54lfOswH4xALJ1CBJN+1eAvvcjogadRMCSb0RuoJTSEZ6wzS23W46agvLIt8yhAo4Qkkpc2vSpvtgqZ7kz63Mp61Fl+1QnpNdpQx9RdDpNiuyH2q+I3/EMbDf8y4saEwKEjJKbfn/qZPjZeiownsKmAJ1LGTMwDeHPpJXTSGsku+I7I50fhBjODXQ5ArmpAtc8iz4rEpWuhtMV2R/a+1GZcbnqHBeOvDQhPAA9tlRn322+lwIDAQAB';
+
+function encryptMobiKwikPayload(obj) {
+  const pem = `-----BEGIN PUBLIC KEY-----\n${MOBIKWIK_LOGIN_PUBKEY_B64.match(/.{1,64}/g).join('\n')}\n-----END PUBLIC KEY-----`;
+  return crypto
+    .publicEncrypt({ key: pem, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(JSON.stringify(obj), 'utf8'))
+    .toString('base64');
+}
 
 /**
  * Parse MobiKwik transaction history JSON or HTML/text into normalized credit records
@@ -179,16 +189,22 @@ export class MobiKwikService {
     if (!/^\d{10}$/.test(cleanPhone)) {
       throw new ValidationError('Enter a valid 10-digit MobiKwik mobile number');
     }
+    const encryptedData = encryptMobiKwikPayload({
+      cell: cleanPhone,
+      module: 'LOGIN',
+      otpTime: Date.now(),
+    });
     const res = await this.fetchFn(`${this.baseUrl}/p/otp/v1/generate`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        'X-MClient': '0',
         Origin: 'https://www.mobikwik.com',
         Referer: 'https://www.mobikwik.com/',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
       },
-      body: JSON.stringify({ cell: cleanPhone }),
+      body: JSON.stringify({ data: encryptedData }),
     });
     const text = await res.text();
     let json = {};
@@ -198,7 +214,8 @@ export class MobiKwikService {
       json = {};
     }
     if (!res.ok || json?.success === false) {
-      throw new ValidationError(json?.message?.text || json?.error || `MobiKwik OTP send failed (HTTP ${res.status})`, 502);
+      const errDetail = json?.message?.text || json?.message?.code || json?.error || `HTTP ${res.status}`;
+      throw new ValidationError(`MobiKwik OTP send failed (${errDetail})`, 502);
     }
     const existing = this.readSession(tenantId);
     this.writeSession(tenantId, { ...existing, phone: cleanPhone });
@@ -223,6 +240,7 @@ export class MobiKwikService {
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
+        'X-MClient': '0',
         Origin: 'https://www.mobikwik.com',
         Referer: 'https://www.mobikwik.com/',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -232,6 +250,8 @@ export class MobiKwikService {
         cell: cleanPhone,
         otp: cleanOtp,
         generateOtpRequestTimeId: otpRef,
+        module: 'LOGIN',
+        otpTime: Date.now(),
       }),
     });
     const text = await res.text();
