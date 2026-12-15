@@ -270,7 +270,12 @@ export class MobiKwikService {
     } catch {
       json = {};
     }
+    const hdrToken = res.headers?.get?.('token') || '';
+    const hdrHashId = res.headers?.get?.('hashid') || '';
+    const combinedHeaderToken = hdrToken && hdrHashId ? `${hdrHashId}.${hdrToken}` : hdrToken;
     const token =
+      combinedHeaderToken ||
+      json?.data?.loginResponse?.token ||
       json?.data?.token ||
       json?.token ||
       json?.authToken ||
