@@ -7,6 +7,15 @@ const DEFAULT_MOBIKWIK_API_BASE = process.env.MOBIKWIK_API_BASE || 'https://weba
 const MOBIKWIK_LOGIN_PUBKEY_B64 =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA8ZQ1xafwImhvjVeJZmPVCXjG8k5A63j9t3NzEn0TIfzI0ZJCYJ87TQWXTG7c7ODu/lloyQ/gUMJw8hdCmG6J+mbuVRCBghg90Wecbp54lfOswH4xALJ1CBJN+1eAvvcjogadRMCSb0RuoJTSEZ6wzS23W46agvLIt8yhAo4Qkkpc2vSpvtgqZ7kz63Mp61Fl+1QnpNdpQx9RdDpNiuyH2q+I3/EMbDf8y4saEwKEjJKbfn/qZPjZeiownsKmAJ1LGTMwDeHPpJXTSGsku+I7I50fhBjODXQ5ArmpAtc8iz4rEpWuhtMV2R/a+1GZcbnqHBeOvDQhPAA9tlRn322+lwIDAQAB';
 
+function parseSetCookieHeader(rawSetCookie) {
+  if (!rawSetCookie) return '';
+  const parts = String(rawSetCookie).split(/,(?=\s*[A-Za-z0-9_.-]+=)/);
+  return parts
+    .map((c) => c.split(';')[0].trim())
+    .filter((kv) => kv.includes('='))
+    .join('; ');
+}
+
 function encryptMobiKwikPayload(obj) {
   const pem = `-----BEGIN PUBLIC KEY-----\n${MOBIKWIK_LOGIN_PUBKEY_B64.match(/.{1,64}/g).join('\n')}\n-----END PUBLIC KEY-----`;
   return crypto
@@ -267,7 +276,11 @@ export class MobiKwikService {
       json?.authToken ||
       res.headers?.get?.('authorization')?.replace(/^Bearer\s+/i, '') ||
       '';
-    const setCookie = res.headers?.get?.('set-cookie') || '';
+    const rawSetCookie =
+      typeof res.headers?.getSetCookie === 'function'
+        ? res.headers.getSetCookie().join(', ')
+        : res.headers?.get?.('set-cookie') || '';
+    const setCookie = parseSetCookieHeader(rawSetCookie);
     if (!res.ok || json?.success === false || (!token && !setCookie)) {
       throw new ValidationError(json?.message?.text || json?.error || `MobiKwik OTP verification failed (HTTP ${res.status})`, 401);
     }
@@ -288,30 +301,40 @@ export class MobiKwikService {
       throw new ValidationError('MobiKwik is not connected. Login with OTP or set a session token first.', 400);
     }
 
-    const headers = {
-      Accept: 'application/json, text/html',
-      'X-MClient': '0',
-      Origin: 'https://www.mobikwik.com',
-      Referer: 'https://www.mobikwik.com/',
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    const buildHeaders = (useBearer) => {
+      const h = {
+        Accept: 'application/json, text/html',
+        'X-MClient': '0',
+        Origin: 'https://www.mobikwik.com',
+        Referer: 'https://www.mobikwik.com/',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      };
+      if (s.token) h.Authorization = useBearer ? `Bearer ${s.token}` : s.token;
+      if (s.cookies) h.Cookie = parseSetCookieHeader(s.cookies) || s.cookies;
+      return h;
     };
-    if (s.token) headers.Authorization = `Bearer ${s.token}`;
-    if (s.cookies) headers.Cookie = s.cookies;
 
-    const res = await this.fetchFn(`${this.baseUrl}/p/wallet/history?limit=${Math.min(100, Math.max(5, Number(limit) || 30))}`, {
-      method: 'GET',
-      headers,
-    });
-    const rawBody = await res.text();
-    if (!res.ok) {
-      throw new ValidationError(`MobiKwik history fetch failed (HTTP ${res.status})`, res.status === 401 ? 401 : 502);
-    }
-
+    const url = `${this.baseUrl}/p/wallet/history?limit=${Math.min(100, Math.max(5, Number(limit) || 30))}`;
+    let res = await this.fetchFn(url, { method: 'GET', headers: buildHeaders(false) });
+    let rawBody = await res.text();
     let parsed = rawBody;
     try {
       parsed = JSON.parse(rawBody);
     } catch {
-      // keep raw HTML/text for extractMobiKwikTransactions fallback
+      // keep raw HTML/text
+    }
+    if ((res.status === 401 || parsed?.success === false) && s.token) {
+      res = await this.fetchFn(url, { method: 'GET', headers: buildHeaders(true) });
+      rawBody = await res.text();
+      parsed = rawBody;
+      try {
+        parsed = JSON.parse(rawBody);
+      } catch {
+        // keep raw HTML/text
+      }
+    }
+    if (!res.ok) {
+      throw new ValidationError(`MobiKwik history fetch failed (HTTP ${res.status})`, res.status === 401 ? 401 : 502);
     }
     if (parsed && typeof parsed === 'object' && parsed.success === false) {
       const errDetail = parsed?.message?.text || parsed?.message?.code || 'History access denied';
