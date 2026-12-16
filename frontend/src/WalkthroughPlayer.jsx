@@ -7,6 +7,7 @@ const SCENES = [
     nav: 'Device & Messaging',
     title: 'Device & Messaging · Link WhatsApp in Seconds',
     subtitle: 'Scan the live QR code (or 8-char Pairing Code) to connect your number, then send messages & attachments directly.',
+    narration: 'Step 1: Device and Messaging. Open Device and Messaging, scan the live QR code or enter an 8-character pairing code from WhatsApp Linked Devices to connect your number.',
     durationMs: 3600,
   },
   {
@@ -15,6 +16,7 @@ const SCENES = [
     nav: 'AI & Automation',
     title: 'AI & Automation · 24/7 Smart Auto-Reply',
     subtitle: 'Enable AI Auto-Reply, pick Shared Host Key (included) or your own key, add your Knowledge Base, and reply instantly.',
+    narration: 'Step 2: AI and Automation. Turn on AI Auto-Reply, choose the included Shared Host Key, add your business Knowledge Base, and your WhatsApp will reply to customers 24/7.',
     durationMs: 3600,
   },
   {
@@ -23,6 +25,7 @@ const SCENES = [
     nav: 'Flow Builder',
     title: 'Flow Builder · Visual Nodes & Quick Menus',
     subtitle: 'Build n8n-style trigger -> menu -> reply workflows that route customer replies automatically.',
+    narration: 'Step 3: Flow Builder. Create visual trigger, quick menu, and auto-reply workflows so customer messages are routed automatically.',
     durationMs: 3600,
   },
   {
@@ -31,6 +34,7 @@ const SCENES = [
     nav: 'Media Vault',
     title: 'Media Vault · Auto-Send Brochures & Images',
     subtitle: 'Store PDFs, price lists, and product images with keyword tags so AI sends the exact file when asked.',
+    narration: 'Step 4: Media Vault. Upload your PDFs, brochures, and product images with keyword tags so the AI sends the right file automatically.',
     durationMs: 3400,
   },
   {
@@ -39,6 +43,7 @@ const SCENES = [
     nav: 'Campaigns',
     title: 'Campaigns · Paced 1-on-1 Broadcasts',
     subtitle: 'Send personalized {name} updates to opted-in contacts with randomized anti-ban delays and daily caps.',
+    narration: 'Step 5: Campaigns. Upload opted-in contacts and send personalized one-on-one broadcasts with built-in anti-ban delays.',
     durationMs: 3400,
   },
   {
@@ -47,6 +52,7 @@ const SCENES = [
     nav: 'Chats & Leads',
     title: 'Chats & Leads · Live CRM & Human Takeover',
     subtitle: 'Inspect conversations, tag HOT/BOOKED leads, export CSVs, and pause AI anytime to reply manually.',
+    narration: 'Step 6: Chats and Leads. View live conversations, tag hot leads, export to CSV, or pause AI anytime to reply yourself.',
     durationMs: 3400,
   },
   {
@@ -55,6 +61,7 @@ const SCENES = [
     nav: 'API & Webhooks',
     title: 'API & Webhooks · Connect Your Store or CRM',
     subtitle: 'Capture website leads via /api/v1/leads/capture and stream real-time HMAC webhook events.',
+    narration: 'Step 7: API and Webhooks. Connect your website or CRM using your developer API key and real-time HMAC webhooks.',
     durationMs: 3400,
   },
   {
@@ -63,6 +70,7 @@ const SCENES = [
     nav: 'Plans & Billing',
     title: 'Plans & Billing · Start at ₹79 & Install Desktop App',
     subtitle: 'Pick 15-Day Starter (₹79), Weekly Pro (₹149), or Monthly plans and click Install App for a standalone Desktop window.',
+    narration: 'Step 8: Plans and Billing. Start with the 15-Day Starter at 79 rupees or upgrade anytime, and click Install App to run WhatsApp AI Studio as a standalone desktop app.',
     durationMs: 3600,
   },
 ];
@@ -70,11 +78,13 @@ const SCENES = [
 export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [autoScrollPage, setAutoScrollPage] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const playerRef = useRef(null);
   const sidebarRef = useRef(null);
   const timelineRef = useRef(null);
+  const speechSupported = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -94,20 +104,44 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
     }
   };
 
+  const advanceScene = () => {
+    setIndex((prev) => {
+      const next = (prev + 1) % SCENES.length;
+      if (autoScrollPage && next === 0 && typeof document !== 'undefined') {
+        const heroEl = document.querySelector('.lp-hero-section');
+        heroEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      return next;
+    });
+  };
+
   useEffect(() => {
-    if (!playing) return undefined;
-    const timer = setTimeout(() => {
-      setIndex((prev) => {
-        const next = (prev + 1) % SCENES.length;
-        if (autoScrollPage && next === 0 && typeof document !== 'undefined') {
-          const heroEl = document.querySelector('.lp-hero-section');
-          heroEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }
-        return next;
-      });
-    }, SCENES[index].durationMs);
+    if (!speechSupported) return undefined;
+    window.speechSynthesis.cancel();
+    if (!voiceEnabled) return undefined;
+
+    let cancelled = false;
+    const utter = new SpeechSynthesisUtterance(SCENES[index].narration);
+    utter.lang = 'en-IN';
+    utter.rate = 1.0;
+    utter.onend = () => {
+      if (!cancelled && playing) {
+        advanceScene();
+      }
+    };
+    window.speechSynthesis.speak(utter);
+
+    return () => {
+      cancelled = true;
+      window.speechSynthesis.cancel();
+    };
+  }, [index, voiceEnabled, playing, speechSupported]);
+
+  useEffect(() => {
+    if (!playing || voiceEnabled) return undefined;
+    const timer = setTimeout(advanceScene, SCENES[index].durationMs);
     return () => clearTimeout(timer);
-  }, [index, playing, autoScrollPage]);
+  }, [index, playing, voiceEnabled, autoScrollPage]);
 
   // Automatically scroll active sidebar item & timeline tab into view inside their containers
   useEffect(() => {
@@ -180,6 +214,16 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
           >
             Next ▶
           </button>
+          {speechSupported && (
+            <button
+              type="button"
+              className={`btn btn-sm ${voiceEnabled ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => setVoiceEnabled((v) => !v)}
+              title="Toggle spoken voice guide for every step"
+            >
+              {voiceEnabled ? '🔊 Voice: ON' : '🔇 Voice Guide'}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -230,11 +274,22 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
             <span className="wt-step-badge">Page {scene.step} · {scene.nav}</span>
             <h3>{scene.title}</h3>
             <p>{scene.subtitle}</p>
-            {onGetStarted && (
-              <button type="button" className="btn btn-primary btn-sm" onClick={onGetStarted}>
-                Try {scene.nav} →
-              </button>
-            )}
+            <div className="btn-row">
+              {onGetStarted && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={onGetStarted}>
+                  Try {scene.nav} →
+                </button>
+              )}
+              {speechSupported && !voiceEnabled && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setVoiceEnabled(true)}
+                >
+                  🔊 Hear Voice Guide
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="wt-screen">
