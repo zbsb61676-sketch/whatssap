@@ -20,7 +20,7 @@ export const DOCS_SECTIONS = [
     points: [
       'Connect nodes visually on an interactive canvas with drag-and-drop edges.',
       'Branch conversations automatically using IF conditions and {{variable}} interpolation.',
-      'Combine deterministic Quick Menus with Nemotron 3 Ultra AI fallback.',
+      'Combine deterministic Quick Menus with Smart AI fallback.',
     ],
   },
   {

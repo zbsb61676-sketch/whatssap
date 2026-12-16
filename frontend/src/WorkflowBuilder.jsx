@@ -74,7 +74,7 @@ const NODE_CATALOG = [
   {
     type: 'ai_reply',
     category: 'ai',
-    label: 'Nemotron AI Reply',
+    label: 'AI Assistant Reply',
     subtitle: 'Sets {{aiReply}}',
     outputs: [{ id: 'out', label: 'Out' }],
     defaultConfig: {
@@ -222,7 +222,7 @@ function createStarterWorkflow() {
       {
         id: 'n_ai',
         type: 'ai_reply',
-        label: 'Nemotron AI Reply',
+        label: 'AI Assistant Reply',
         x: 640,
         y: 260,
         config: { systemPrompt: 'You are a helpful WhatsApp assistant. Answer briefly and clearly.' },
@@ -366,7 +366,7 @@ function summarizeNode(node) {
     case 'action_payment_link':
       return `UPI ₹${c.amount || '499'}`;
     case 'ai_reply':
-      return String(c.systemPrompt || 'Nemotron 3 Ultra').slice(0, 32);
+      return String(c.systemPrompt || 'AI Assistant').slice(0, 32);
     case 'ai_image':
       return String(c.prompt || '{{message}}').slice(0, 32);
     default:

@@ -145,7 +145,7 @@ export default function LandingPage({
             </div>
             <div>
               <strong>WhatsApp AI Studio</strong>
-              <span>Cloud Desktop App · Nemotron 3 Ultra</span>
+              <span>Cloud Desktop App · Smart AI Gateway</span>
             </div>
           </div>
 
@@ -267,7 +267,7 @@ export default function LandingPage({
           {/* Right Auth Card */}
           <div id="auth-card" className="card auth-card lp-auth-card">
             <span className="eyebrow">Private Multi-User WhatsApp Gateway</span>
-            <h2>WhatsApp &amp; Nemotron Gateway</h2>
+            <h2>WhatsApp &amp; AI Automation Gateway</h2>
             <p className="status-hint">
               {!auth.configured
                 ? 'First-time setup: create the administrator password to secure this gateway.'
@@ -585,7 +585,7 @@ export default function LandingPage({
             <div className="lp-bento">
               <div className="lp-bento-card">
                 <span className="feat-icon"><BotIcon /></span>
-                <h3>Multimodal Nemotron AI</h3>
+                <h3>Multimodal WhatsApp AI</h3>
                 <p>Understands text, photos, voice notes, PDFs, stickers, and YouTube/web links — and replies with text, voice notes, or generated images.</p>
               </div>
               <div className="lp-bento-card">

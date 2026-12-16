@@ -151,7 +151,7 @@ export default function App() {
   const [aiApiKey, setAiApiKey] = useState('');
   const [aiPersonaName, setAiPersonaName] = useState('');
   const [aiSystemPrompt, setAiSystemPrompt] = useState(
-    'You are a helpful, concise WhatsApp assistant powered by NVIDIA Nemotron 3 Ultra. Answer incoming messages clearly, politely, and briefly.'
+    'You are a helpful, concise WhatsApp AI assistant. Answer incoming messages clearly, politely, and briefly.'
   );
   const [aiKnowledgeBase, setAiKnowledgeBase] = useState('');
   const [aiKeywordTriggers, setAiKeywordTriggers] = useState('');
@@ -575,9 +575,17 @@ export default function App() {
 
   const buildAiPayload = () => ({
     enabled: aiEnabled,
-    provider: aiProvider,
-    baseUrl: aiBaseUrl,
-    model: aiModel,
+    ...(isAdmin
+      ? {
+          provider: aiProvider,
+          baseUrl: aiBaseUrl,
+          model: aiModel,
+          visionModel: aiVisionModel,
+          audioModel: aiAudioModel,
+          imageGenModel: aiImageGenModel,
+          imageGenEndpoint: aiImageGenEndpoint,
+        }
+      : {}),
     ...(aiKeyMode === 'shared' && session.ai?.allowSharedAiKey !== false
       ? { clearApiKey: true }
       : { apiKey: aiApiKey.trim() || undefined }),
@@ -661,7 +669,7 @@ export default function App() {
       setAiApiKey('');
       setFeedback({
         type: 'success',
-        text: `Saved Nemotron 3 Ultra settings (${saved.enabled ? 'Auto-Reply Active' : 'Paused'}, filter: ${saved.contactFilterMode}, groups blocked).`,
+        text: `Saved AI Auto-Reply settings (${saved.enabled ? 'Auto-Reply Active' : 'Paused'}, filter: ${saved.contactFilterMode}, groups blocked).`,
       });
     });
   };
@@ -695,7 +703,7 @@ export default function App() {
       setAiTestResult(res);
       setFeedback({
         type: 'success',
-        text: `Nemotron 3 Ultra connected (${res.latencyMs}ms).`,
+        text: `AI Assistant connected (${res.latencyMs}ms).`,
       });
     });
   };
@@ -1154,7 +1162,7 @@ export default function App() {
               <strong className="kpi-value">
                 {session.pacing ? `${session.pacing.dailyImages ?? 0}/${session.pacing.dailyImageCap ?? 20}` : '0/20'}
               </strong>
-              <span className="muted">FLUX / Pollinations / Horde</span>
+              <span className="muted">Built-in Image Engine</span>
             </div>
           </div>
           <main className="grid">
@@ -1730,13 +1738,13 @@ export default function App() {
 
       {activeTab === 'ai' && (
         <>
-          {/* Nemotron 3 Ultra Auto-Reply & Persona Card */}
+          {/* AI Auto-Reply & Persona Card */}
       <section className="card">
         <div className="card-header">
           <div>
-            <h2>Nemotron 3 Ultra Auto-Reply &amp; Persona</h2>
+            <h2>AI Auto-Reply &amp; Persona</h2>
             <p className="muted">
-              Automatically replies to incoming 1-on-1 DMs using <code>{aiModel}</code>. Groups &amp;
+              Automatically replies to incoming 1-on-1 DMs{isAdmin ? <> using <code>{aiModel}</code></> : null}. Groups &amp;
               broadcasts are strictly blocked.
             </p>
           </div>
@@ -1979,7 +1987,7 @@ export default function App() {
                 checked={aiImageGenEnabled}
                 onChange={(e) => setAiImageGenEnabled(e.target.checked)}
               />
-              <span>AI Image &amp; Meme Generator (/imagine &amp; /meme via NVIDIA FLUX / GenAI)</span>
+              <span>AI Image &amp; Meme Generator (/imagine &amp; /meme)</span>
             </label>
 
             <label className="checkbox-row">
@@ -2119,65 +2127,69 @@ export default function App() {
           )}
 
           <div className="ai-grid">
-            <div>
-              <label className="label">Provider</label>
-              <select
-                value={aiProvider}
-                onChange={(e) => {
-                  const next = e.target.value;
-                  setAiProvider(next);
-                  if (PROVIDER_URLS[next]) {
-                    setAiBaseUrl(PROVIDER_URLS[next]);
-                  }
-                }}
-              >
-                <option value="nvidia">NVIDIA NIM (integrate.api.nvidia.com)</option>
-                <option value="openrouter">OpenRouter (openrouter.ai)</option>
-                <option value="custom">Custom OpenAI-Compatible Endpoint</option>
-              </select>
-            </div>
+            {isAdmin && (
+              <>
+                <div>
+                  <label className="label">Provider</label>
+                  <select
+                    value={aiProvider}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setAiProvider(next);
+                      if (PROVIDER_URLS[next]) {
+                        setAiBaseUrl(PROVIDER_URLS[next]);
+                      }
+                    }}
+                  >
+                    <option value="nvidia">NVIDIA NIM (integrate.api.nvidia.com)</option>
+                    <option value="openrouter">OpenRouter (openrouter.ai)</option>
+                    <option value="custom">Custom OpenAI-Compatible Endpoint</option>
+                  </select>
+                </div>
 
-            <div>
-              <label className="label">Model ID (Text)</label>
-              <input
-                type="text"
-                value={aiModel}
-                onChange={(e) => setAiModel(e.target.value)}
-                placeholder="nvidia/nemotron-3-ultra-550b-a55b"
-                required
-              />
-            </div>
+                <div>
+                  <label className="label">Model ID (Text)</label>
+                  <input
+                    type="text"
+                    value={aiModel}
+                    onChange={(e) => setAiModel(e.target.value)}
+                    placeholder="nvidia/nemotron-3-ultra-550b-a55b"
+                    required
+                  />
+                </div>
 
-            <div>
-              <label className="label">Vision Model (Images)</label>
-              <input
-                type="text"
-                value={aiVisionModel}
-                onChange={(e) => setAiVisionModel(e.target.value)}
-                placeholder="nvidia/nemotron-3.5-super-vl-120b-a12b"
-              />
-            </div>
+                <div>
+                  <label className="label">Vision Model (Images)</label>
+                  <input
+                    type="text"
+                    value={aiVisionModel}
+                    onChange={(e) => setAiVisionModel(e.target.value)}
+                    placeholder="nvidia/nemotron-3.5-super-vl-120b-a12b"
+                  />
+                </div>
 
-            <div>
-              <label className="label">Audio Model (Voice Notes)</label>
-              <input
-                type="text"
-                value={aiAudioModel}
-                onChange={(e) => setAiAudioModel(e.target.value)}
-                placeholder="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
-              />
-            </div>
+                <div>
+                  <label className="label">Audio Model (Voice Notes)</label>
+                  <input
+                    type="text"
+                    value={aiAudioModel}
+                    onChange={(e) => setAiAudioModel(e.target.value)}
+                    placeholder="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+                  />
+                </div>
 
-            <div>
-              <label className="label">API Base URL</label>
-              <input
-                type="url"
-                value={aiBaseUrl}
-                onChange={(e) => setAiBaseUrl(e.target.value)}
-                placeholder="https://integrate.api.nvidia.com/v1"
-                required
-              />
-            </div>
+                <div>
+                  <label className="label">API Base URL</label>
+                  <input
+                    type="url"
+                    value={aiBaseUrl}
+                    onChange={(e) => setAiBaseUrl(e.target.value)}
+                    placeholder="https://integrate.api.nvidia.com/v1"
+                    required
+                  />
+                </div>
+              </>
+            )}
 
             <div>
               <label className="label">
@@ -2207,7 +2219,7 @@ export default function App() {
                   type="password"
                   value={aiApiKey}
                   onChange={(e) => setAiApiKey(e.target.value)}
-                  placeholder={session.ai?.apiKeySource === 'tenant' ? 'Leave blank to keep saved key' : 'nvapi-... or sk-or-...'}
+                  placeholder={session.ai?.apiKeySource === 'tenant' ? 'Leave blank to keep saved key' : 'Enter your API key'}
                 />
               </div>
             )}
@@ -2334,25 +2346,29 @@ export default function App() {
               </div>
             </div>
 
-            <div>
-              <label className="label">Image Gen Model (/imagine, /meme)</label>
-              <input
-                type="text"
-                value={aiImageGenModel}
-                onChange={(e) => setAiImageGenModel(e.target.value)}
-                placeholder="black-forest-labs/flux.1-schnell"
-              />
-            </div>
+            {isAdmin && (
+              <>
+                <div>
+                  <label className="label">Image Gen Model (/imagine, /meme)</label>
+                  <input
+                    type="text"
+                    value={aiImageGenModel}
+                    onChange={(e) => setAiImageGenModel(e.target.value)}
+                    placeholder="black-forest-labs/flux.1-schnell"
+                  />
+                </div>
 
-            <div>
-              <label className="label">Custom Image Endpoint (blank = NVIDIA FLUX → free fallback)</label>
-              <input
-                type="url"
-                value={aiImageGenEndpoint}
-                onChange={(e) => setAiImageGenEndpoint(e.target.value)}
-                placeholder="https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell"
-              />
-            </div>
+                <div>
+                  <label className="label">Custom Image Endpoint (blank = NVIDIA FLUX → free fallback)</label>
+                  <input
+                    type="url"
+                    value={aiImageGenEndpoint}
+                    onChange={(e) => setAiImageGenEndpoint(e.target.value)}
+                    placeholder="https://ai.api.nvidia.com/v1/genai/black-forest-labs/flux.1-schnell"
+                  />
+                </div>
+              </>
+            )}
 
             <div>
               <label className="label">Trigger Keywords (optional, comma-separated)</label>
@@ -2448,7 +2464,7 @@ export default function App() {
               disabled={busyAction !== null}
               onClick={handleTestAi}
             >
-              {busyAction === 'test-ai' ? 'Testing...' : 'Test Nemotron Connection'}
+              {busyAction === 'test-ai' ? 'Testing...' : 'Test AI Connection'}
             </button>
             <button
               type="button"
@@ -2457,7 +2473,7 @@ export default function App() {
               onClick={() =>
                 runAction('clear-ai', async () => {
                   await clearAiHistory();
-                  setFeedback({ type: 'success', text: 'Cleared all Nemotron chat memory.' });
+                  setFeedback({ type: 'success', text: 'Cleared all AI chat memory.' });
                 })
               }
             >
@@ -2467,7 +2483,7 @@ export default function App() {
 
           {aiTestResult && (
             <div className="alert alert-success">
-              <strong>Nemotron Test Reply ({aiTestResult.latencyMs}ms):</strong> {aiTestResult.replyText}
+              <strong>AI Test Reply ({aiTestResult.latencyMs}ms):</strong> {aiTestResult.replyText}
             </div>
           )}
 
@@ -2883,7 +2899,7 @@ export default function App() {
         </div>
 
         {contacts.length === 0 ? (
-          <p className="muted">No direct contacts have conversed with Nemotron yet for this tenant.</p>
+          <p className="muted">No direct contacts have conversed with AI Assistant yet for this tenant.</p>
         ) : (
           <div className="contacts-table-wrap">
             <table className="contacts-table">
@@ -2971,7 +2987,7 @@ export default function App() {
             <div>
               <h2>Appointment &amp; Call Booking Slots</h2>
               <p className="muted">
-                Let Nemotron check open slots and confirm bookings directly in WhatsApp DMs with automatic pre-call reminders.
+                Let AI Assistant check open slots and confirm bookings directly in WhatsApp DMs with automatic pre-call reminders.
               </p>
             </div>
             <label className="checkbox-row" style={{ margin: 0 }}>
@@ -3090,7 +3106,7 @@ export default function App() {
           <div>
             <h2>Product Catalog &amp; Smart Recommendations</h2>
             <p className="muted">
-              Add products or services so Nemotron automatically recommends matching items, prices, and checkout links in DMs.
+              Add products or services so AI Assistant automatically recommends matching items, prices, and checkout links in DMs.
             </p>
           </div>
         </div>
@@ -3184,7 +3200,11 @@ export default function App() {
         {simResult && (
           <div className="security-box">
             <div className="btn-row">
-              <span className="mini-pill mini-polite">Model: {simResult.model}</span>
+              {isAdmin ? (
+                <span className="mini-pill mini-polite">Model: {simResult.model}</span>
+              ) : (
+                <span className="mini-pill mini-polite">WhatsApp AI Engine</span>
+              )}
               {simResult.detectedStage && <span className="mini-pill">Lead Stage: {simResult.detectedStage}</span>}
               {simResult.urgentKeyword && <span className="mini-pill mini-savage">Urgent: {simResult.urgentKeyword}</span>}
             </div>
@@ -3533,7 +3553,7 @@ export default function App() {
                         className={`bubble ${m.role === 'assistant' ? 'bubble-ai' : 'bubble-user'}`}
                       >
                         <div className="bubble-meta">
-                          <span>{m.role === 'assistant' ? 'Nemotron' : 'Sender'}</span>
+                          <span>{m.role === 'assistant' ? 'AI Assistant' : 'Sender'}</span>
                           {m.modality && m.modality !== 'text' && (
                             <span className="mini-pill mini-media">{m.modality}</span>
                           )}

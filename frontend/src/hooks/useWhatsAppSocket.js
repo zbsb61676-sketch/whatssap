@@ -932,7 +932,7 @@ export function useWhatsAppSocket(tenantId) {
       setSession((prev) => ({ ...prev, ai: data }));
       appendLog(
         'PUT /ai-config',
-        `Nemotron 3 Ultra ${data.enabled ? 'ENABLED' : 'PAUSED'} (${data.model}, filter=${data.contactFilterMode})`
+        `AI Auto-Reply ${data.enabled ? 'ENABLED' : 'PAUSED'} (filter=${data.contactFilterMode})`
       );
       fetchAllTenants();
       return data;
@@ -943,7 +943,7 @@ export function useWhatsAppSocket(tenantId) {
   const testAiConnection = useCallback(
     async (prompt) => {
       const data = await callApi('/ai-test', { body: { prompt } });
-      appendLog('POST /ai-test', `Nemotron responded in ${data.latencyMs}ms`);
+      appendLog('POST /ai-test', `AI Assistant responded in ${data.latencyMs}ms`);
       return data;
     },
     [callApi, appendLog]
@@ -954,7 +954,7 @@ export function useWhatsAppSocket(tenantId) {
       const data = await callApi('/ai-clear-history', { body: { senderJid } });
       appendLog(
         'POST /ai-clear-history',
-        senderJid ? `Cleared chat memory for ${senderJid}` : 'Cleared all Nemotron chat memory'
+        senderJid ? `Cleared chat memory for ${senderJid}` : 'Cleared all AI chat memory'
       );
       return data;
     },
