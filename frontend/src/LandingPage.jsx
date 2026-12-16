@@ -205,8 +205,15 @@ export default function LandingPage({
           </Suspense>
         ) : (
         <>
+        {/* Full-View Animated Studio Tour at Top of Landing Page */}
+        <section className="lp-section" style={{ paddingBottom: 12 }}>
+          <Suspense fallback={<div className="card">Loading studio tour...</div>}>
+            <WalkthroughPlayer fullView onGetStarted={() => jumpToAuth(canRegister ? 'register' : 'login')} />
+          </Suspense>
+        </section>
+
         {/* Hero + Auth Split */}
-        <section className="lp-hero-section">
+        <section className="lp-hero-section" style={{ paddingTop: 18 }}>
         <div className="lp-hero-grid">
           {auth.configured && (
             <div className="lp-hero-copy">
@@ -238,29 +245,6 @@ export default function LandingPage({
                 <span><CheckIcon /> Passwordless WhatsApp OTP</span>
                 <span><CheckIcon /> Flow Builder &amp; Quick Menus</span>
                 <span><CheckIcon /> Live IP &amp; Device Login Alerts</span>
-              </div>
-
-              {/* Windows Studio Framed Preview */}
-              <div className="lp-win-frame">
-                <div className="lp-win-bar">
-                  <span>WhatsApp AI Studio · Cloud Desktop App</span>
-                  <span className="mini-pill mini-polite" style={{ fontSize: 10 }}>Zero Download · Installable PWA</span>
-                </div>
-                <div className="lp-preview-card" style={{ border: 'none', borderRadius: 0, boxShadow: 'none' }}>
-                  <div className="lp-preview-head">
-                    <span className="dot" style={{ color: '#10b981' }} />
-                    <strong>Flow Builder + Self-Chat + Security</strong>
-                    <span className="mini-pill mini-polite">Realtime Live</span>
-                  </div>
-                  <div className="lp-preview-chat">
-                    <div className="lp-bubble lp-bubble-in">
-                      <strong>Customer:</strong> <code>hi</code> → <strong>Quick Menu:</strong> 1️⃣ Pricing · 2️⃣ Book Demo · 3️⃣ Support
-                    </div>
-                    <div className="lp-bubble lp-bubble-out">
-                      <strong>Security &amp; Sync:</strong> Row appended to Google Sheets · Login alert sent with exact IP &amp; Map link.
-                    </div>
-                  </div>
-                </div>
               </div>
             </div>
           )}
@@ -620,13 +604,10 @@ export default function LandingPage({
           {/* 3-Step How It Works */}
           <section id="how-it-works" className="lp-section lp-section-alt">
             <div className="lp-section-head">
-              <span className="eyebrow">Video Walkthrough · 3-Minute Setup</span>
-              <h2>Watch How to Use WhatsApp AI Studio</h2>
+              <span className="eyebrow">3-Minute Setup</span>
+              <h2>Go Live in Three Simple Steps</h2>
             </div>
-            <Suspense fallback={<div className="card">Loading interactive guide...</div>}>
-              <WalkthroughPlayer onGetStarted={() => jumpToAuth(canRegister ? 'register' : 'login')} />
-            </Suspense>
-            <div className="lp-steps-grid" style={{ marginTop: 22 }}>
+            <div className="lp-steps-grid">
               <div className="lp-step-card">
                 <span className="lp-step-num">01</span>
                 <h3>Link Your WhatsApp</h3>

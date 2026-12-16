@@ -2,43 +2,72 @@ import { useEffect, useState } from 'react';
 
 const SCENES = [
   {
-    id: 'otp',
+    id: 'device',
     step: '01',
-    title: 'Sign In via WhatsApp OTP',
-    subtitle: 'Enter your WhatsApp number and receive a 6-digit login code in seconds — no password needed.',
-    durationMs: 4200,
-  },
-  {
-    id: 'connect',
-    step: '02',
-    title: 'Link Your WhatsApp Device',
-    subtitle: 'Open Device & Messaging, scan the live QR code (or 8-char pairing code), and go live.',
-    durationMs: 4200,
+    nav: 'Device & Messaging',
+    title: 'Device & Messaging · Link WhatsApp in Seconds',
+    subtitle: 'Scan the live QR code (or 8-char Pairing Code) to connect your number, then send messages & attachments directly.',
+    durationMs: 3600,
   },
   {
     id: 'ai',
-    step: '03',
-    title: 'Enable AI Auto-Reply',
-    subtitle: 'Turn on AI Auto-Reply, use the Shared Host Key, add your Knowledge Base, and reply 24/7.',
-    durationMs: 4500,
+    step: '02',
+    nav: 'AI & Automation',
+    title: 'AI & Automation · 24/7 Smart Auto-Reply',
+    subtitle: 'Enable AI Auto-Reply, pick Shared Host Key (included) or your own key, add your Knowledge Base, and reply instantly.',
+    durationMs: 3600,
   },
   {
     id: 'flows',
-    step: '04',
-    title: 'Run Visual Flows & Campaigns',
-    subtitle: 'Send Quick Menus, capture leads, and launch paced 1-on-1 broadcasts with anti-ban delays.',
-    durationMs: 4500,
+    step: '03',
+    nav: 'Flow Builder',
+    title: 'Flow Builder · Visual Nodes & Quick Menus',
+    subtitle: 'Build n8n-style trigger -> menu -> reply workflows that route customer replies automatically.',
+    durationMs: 3600,
   },
   {
-    id: 'pwa',
+    id: 'vault',
+    step: '04',
+    nav: 'Media Vault',
+    title: 'Media Vault · Auto-Send Brochures & Images',
+    subtitle: 'Store PDFs, price lists, and product images with keyword tags so AI sends the exact file when asked.',
+    durationMs: 3400,
+  },
+  {
+    id: 'campaigns',
     step: '05',
-    title: 'Install as Desktop App',
-    subtitle: 'Click "Install App" in Chrome or Edge to launch WhatsApp AI Studio in its own desktop window.',
-    durationMs: 4200,
+    nav: 'Campaigns',
+    title: 'Campaigns · Paced 1-on-1 Broadcasts',
+    subtitle: 'Send personalized {name} updates to opted-in contacts with randomized anti-ban delays and daily caps.',
+    durationMs: 3400,
+  },
+  {
+    id: 'chats',
+    step: '06',
+    nav: 'Chats & Leads',
+    title: 'Chats & Leads · Live CRM & Human Takeover',
+    subtitle: 'Inspect conversations, tag HOT/BOOKED leads, export CSVs, and pause AI anytime to reply manually.',
+    durationMs: 3400,
+  },
+  {
+    id: 'api',
+    step: '07',
+    nav: 'API & Webhooks',
+    title: 'API & Webhooks · Connect Your Store or CRM',
+    subtitle: 'Capture website leads via /api/v1/leads/capture and stream real-time HMAC webhook events.',
+    durationMs: 3400,
+  },
+  {
+    id: 'plans',
+    step: '08',
+    nav: 'Plans & Billing',
+    title: 'Plans & Billing · Start at ₹79 & Install Desktop App',
+    subtitle: 'Pick 15-Day Starter (₹79), Weekly Pro (₹149), or Monthly plans and click Install App for a standalone Desktop window.',
+    durationMs: 3600,
   },
 ];
 
-export default function WalkthroughPlayer({ onGetStarted }) {
+export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
 
@@ -53,19 +82,24 @@ export default function WalkthroughPlayer({ onGetStarted }) {
   const scene = SCENES[index];
 
   return (
-    <div className="wt-player" role="region" aria-label="Interactive how-to-use video animation">
+    <div
+      className={`wt-player ${fullView ? 'wt-player-full' : ''}`}
+      role="region"
+      aria-label="Interactive full-view tour of all WhatsApp AI Studio pages"
+    >
       {/* Top Player Bar */}
       <div className="wt-bar">
         <div className="wt-bar-left">
           <span className="wt-rec-dot" style={{ animationPlayState: playing ? 'running' : 'paused' }} />
-          <strong>Interactive Guide · Step {scene.step} of 0{SCENES.length}</strong>
+          <strong>WhatsApp AI Studio · Live Page Tour ({scene.step}/0{SCENES.length})</strong>
+          <span className="mini-pill mini-polite" style={{ fontSize: 10.5 }}>{scene.nav}</span>
         </div>
         <div className="wt-bar-actions">
           <button
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => setIndex((prev) => (prev - 1 + SCENES.length) % SCENES.length)}
-            aria-label="Previous step"
+            aria-label="Previous page"
           >
             ◀ Prev
           </button>
@@ -80,98 +114,148 @@ export default function WalkthroughPlayer({ onGetStarted }) {
             type="button"
             className="btn btn-secondary btn-sm"
             onClick={() => setIndex((prev) => (prev + 1) % SCENES.length)}
-            aria-label="Next step"
+            aria-label="Next page"
           >
             Next ▶
           </button>
         </div>
       </div>
 
-      {/* Animated Stage */}
-      <div className="wt-stage" key={scene.id}>
-        <div className="wt-caption">
-          <span className="wt-step-badge">Step {scene.step}</span>
-          <h3>{scene.title}</h3>
-          <p>{scene.subtitle}</p>
-          {onGetStarted && (
-            <button type="button" className="btn btn-primary btn-sm" onClick={onGetStarted}>
-              Try This Now →
+      {/* Full-View Desktop Studio Frame: Mini Sidebar + Animated Page */}
+      <div className="wt-studio-body">
+        <aside className="wt-mini-sidebar" aria-label="Studio pages">
+          {SCENES.map((s, idx) => (
+            <button
+              key={s.id}
+              type="button"
+              className={`wt-side-btn ${idx === index ? 'wt-side-btn-active' : ''}`}
+              onClick={() => setIndex(idx)}
+            >
+              <span className="wt-tab-num">{s.step}</span>
+              <span>{s.nav}</span>
             </button>
-          )}
-        </div>
+          ))}
+        </aside>
 
-        <div className="wt-screen">
-          {scene.id === 'otp' && (
-            <div className="wt-anim-card">
-              <div className="wt-mock-label">WhatsApp OTP Login</div>
-              <div className="wt-mock-input wt-anim-type">+91 98765 43210</div>
-              <div className="wt-mock-toast wt-anim-pop-1">
-                <span>WhatsApp:</span> Your login OTP is <strong>482910</strong>
-              </div>
-              <div className="wt-mock-pill wt-anim-pop-2">✓ Verified · Opening Studio...</div>
-            </div>
-          )}
+        <div className="wt-stage" key={scene.id}>
+          <div className="wt-caption">
+            <span className="wt-step-badge">Page {scene.step} · {scene.nav}</span>
+            <h3>{scene.title}</h3>
+            <p>{scene.subtitle}</p>
+            {onGetStarted && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={onGetStarted}>
+                Try {scene.nav} →
+              </button>
+            )}
+          </div>
 
-          {scene.id === 'connect' && (
-            <div className="wt-anim-card">
-              <div className="wt-mock-label">Device &amp; Messaging</div>
-              <div className="wt-qr-box">
-                <div className="wt-qr-grid" />
-                <div className="wt-qr-scanline" />
-              </div>
-              <div className="wt-mock-pill wt-anim-pop-2">● CONNECTED · Ready to automate</div>
-            </div>
-          )}
-
-          {scene.id === 'ai' && (
-            <div className="wt-anim-card">
-              <div className="wt-mock-label">AI Auto-Reply · Shared Host Key</div>
-              <div className="wt-chat-row wt-chat-in wt-anim-pop-1">
-                <strong>Customer:</strong> Hi, what are your timings &amp; pricing?
-              </div>
-              <div className="wt-typing wt-anim-pop-2">AI is typing<span>.</span><span>.</span><span>.</span></div>
-              <div className="wt-chat-row wt-chat-out wt-anim-pop-3">
-                <strong>AI Assistant:</strong> We are open 9 AM–8 PM! Plans start at ₹79 for 15 days.
-              </div>
-            </div>
-          )}
-
-          {scene.id === 'flows' && (
-            <div className="wt-anim-card">
-              <div className="wt-mock-label">Visual Flow Builder &amp; Campaigns</div>
-              <div className="wt-flow-chain">
-                <div className="wt-node wt-anim-pop-1">Trigger: "hi"</div>
-                <span className="wt-arrow">→</span>
-                <div className="wt-node wt-anim-pop-2">Quick Menu</div>
-                <span className="wt-arrow">→</span>
-                <div className="wt-node wt-node-accent wt-anim-pop-3">Book / Reply</div>
-              </div>
-              <div className="wt-progress-track wt-anim-pop-3">
-                <div className="wt-progress-fill" />
-              </div>
-              <span className="muted" style={{ fontSize: 11.5 }}>Paced 1-on-1 Campaign: 48/50 sent safely</span>
-            </div>
-          )}
-
-          {scene.id === 'pwa' && (
-            <div className="wt-anim-card">
-              <div className="wt-mock-label">Cloud Desktop App (PWA)</div>
-              <div className="wt-pwa-window wt-anim-pop-1">
-                <div className="wt-pwa-head">
-                  <span className="wt-pwa-dot" />
-                  <span>WhatsApp AI Studio</span>
-                  <span className="wt-install-chip wt-anim-pop-2">✓ Installed</span>
+          <div className="wt-screen">
+            {scene.id === 'device' && (
+              <div className="wt-anim-card">
+                <div className="wt-mock-label">Device &amp; Messaging</div>
+                <div className="wt-qr-box">
+                  <div className="wt-qr-grid" />
+                  <div className="wt-qr-scanline" />
                 </div>
-                <div className="wt-pwa-body">
-                  <span>Runs in a dedicated desktop window · No .exe download needed</span>
+                <div className="wt-mock-pill wt-anim-pop-2">● CONNECTED · +91 98765 43210</div>
+                <div className="wt-mock-toast wt-anim-pop-3">Sent welcome message + PDF brochure</div>
+              </div>
+            )}
+
+            {scene.id === 'ai' && (
+              <div className="wt-anim-card">
+                <div className="wt-mock-label">AI Auto-Reply · Shared Host Key</div>
+                <div className="wt-chat-row wt-chat-in wt-anim-pop-1">
+                  <strong>Customer:</strong> Hi, what are your timings &amp; pricing?
+                </div>
+                <div className="wt-typing wt-anim-pop-2">AI is typing<span>.</span><span>.</span><span>.</span></div>
+                <div className="wt-chat-row wt-chat-out wt-anim-pop-3">
+                  <strong>AI Assistant:</strong> Open 9 AM–8 PM! Plans start at ₹79 for 15 days.
                 </div>
               </div>
-            </div>
-          )}
+            )}
+
+            {scene.id === 'flows' && (
+              <div className="wt-anim-card">
+                <div className="wt-mock-label">Visual Flow Builder</div>
+                <div className="wt-flow-chain">
+                  <div className="wt-node wt-anim-pop-1">Trigger: "hi"</div>
+                  <span className="wt-arrow">→</span>
+                  <div className="wt-node wt-anim-pop-2">Quick Menu</div>
+                  <span className="wt-arrow">→</span>
+                  <div className="wt-node wt-node-accent wt-anim-pop-3">Book / Reply</div>
+                </div>
+                <div className="wt-mock-toast wt-anim-pop-3">Customer tapped "1 · Pricing" → Auto-routed</div>
+              </div>
+            )}
+
+            {scene.id === 'vault' && (
+              <div className="wt-anim-card">
+                <div className="wt-mock-label">Media Vault</div>
+                <div className="wt-mock-toast wt-anim-pop-1">
+                  <strong>catalog.pdf</strong> · Keywords: <code>catalog, price, menu</code>
+                </div>
+                <div className="wt-mock-toast wt-anim-pop-2">
+                  <strong>offer-banner.png</strong> · Keywords: <code>offer, discount</code>
+                </div>
+                <div className="wt-mock-pill wt-anim-pop-3">✓ Auto-attached in AI replies</div>
+              </div>
+            )}
+
+            {scene.id === 'campaigns' && (
+              <div className="wt-anim-card">
+                <div className="wt-mock-label">Paced 1-on-1 Campaigns</div>
+                <div className="wt-mock-input wt-anim-pop-1">Hi {'{name}'}, weekend offer is live!</div>
+                <div className="wt-progress-track wt-anim-pop-2">
+                  <div className="wt-progress-fill" />
+                </div>
+                <div className="wt-mock-pill wt-anim-pop-3">48 / 50 sent · Anti-ban pacer active</div>
+              </div>
+            )}
+
+            {scene.id === 'chats' && (
+              <div className="wt-anim-card">
+                <div className="wt-mock-label">Chats &amp; Leads CRM</div>
+                <div className="wt-chat-row wt-chat-in wt-anim-pop-1">
+                  <strong>Aarav Sharma</strong> · <span className="mini-pill mini-polite">HOT</span>
+                </div>
+                <div className="wt-chat-row wt-chat-out wt-anim-pop-2">
+                  <strong>Priya Verma</strong> · <span className="mini-pill">BOOKED · Tomorrow 4 PM</span>
+                </div>
+                <div className="wt-mock-pill wt-anim-pop-3">✓ Synced to CSV &amp; Google Sheets</div>
+              </div>
+            )}
+
+            {scene.id === 'api' && (
+              <div className="wt-anim-card">
+                <div className="wt-mock-label">Developer API &amp; Outbound Webhooks</div>
+                <div className="wt-mock-input wt-anim-pop-1">POST /api/v1/leads/capture → 200 OK</div>
+                <div className="wt-mock-toast wt-anim-pop-2">
+                  Webhook: <code>lead.qualified</code> signed with HMAC-SHA256
+                </div>
+              </div>
+            )}
+
+            {scene.id === 'plans' && (
+              <div className="wt-anim-card">
+                <div className="wt-mock-label">Plans &amp; Installable Desktop App</div>
+                <div className="wt-pwa-window wt-anim-pop-1">
+                  <div className="wt-pwa-head">
+                    <span className="wt-pwa-dot" />
+                    <span>WhatsApp AI Studio</span>
+                    <span className="wt-install-chip wt-anim-pop-2">✓ Installed</span>
+                  </div>
+                  <div className="wt-pwa-body">
+                    <span>15-Day ₹79 · Weekly ₹149 · Monthly ₹499 · Business ₹1,299</span>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Timeline Tabs */}
+      {/* Bottom Progress Bar */}
       <div className="wt-timeline" role="tablist">
         {SCENES.map((s, idx) => (
           <button
@@ -183,7 +267,7 @@ export default function WalkthroughPlayer({ onGetStarted }) {
             onClick={() => setIndex(idx)}
           >
             <span className="wt-tab-num">{s.step}</span>
-            <span className="wt-tab-title">{s.title}</span>
+            <span className="wt-tab-title">{s.nav}</span>
             {idx === index && playing && (
               <span
                 className="wt-tab-bar"
