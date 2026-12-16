@@ -15,6 +15,7 @@ import {
 import { usePwaInstall } from './hooks/usePwaInstall.js';
 
 const PublicSeoPages = lazy(() => import('./PublicSeoPages.jsx'));
+const WalkthroughPlayer = lazy(() => import('./WalkthroughPlayer.jsx'));
 
 function resolveRoutePage() {
   if (typeof window === 'undefined') return 'home';
@@ -619,10 +620,13 @@ export default function LandingPage({
           {/* 3-Step How It Works */}
           <section id="how-it-works" className="lp-section lp-section-alt">
             <div className="lp-section-head">
-              <span className="eyebrow">3-Minute Setup</span>
-              <h2>Go Live in Three Simple Steps</h2>
+              <span className="eyebrow">Video Walkthrough · 3-Minute Setup</span>
+              <h2>Watch How to Use WhatsApp AI Studio</h2>
             </div>
-            <div className="lp-steps-grid">
+            <Suspense fallback={<div className="card">Loading interactive guide...</div>}>
+              <WalkthroughPlayer onGetStarted={() => jumpToAuth(canRegister ? 'register' : 'login')} />
+            </Suspense>
+            <div className="lp-steps-grid" style={{ marginTop: 22 }}>
               <div className="lp-step-card">
                 <span className="lp-step-num">01</span>
                 <h3>Link Your WhatsApp</h3>
