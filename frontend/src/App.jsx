@@ -611,10 +611,14 @@ export default function App() {
     linkReaderEnabled: aiLinkReaderEnabled,
     autoLanguageVoice: aiAutoLanguageVoice,
     autoLanguageMatch: aiAutoLanguageMatch,
-    upiId: aiUpiId,
-    merchantName: aiMerchantName,
-    upiMode: aiUpiMode,
-    ...(aiZapUpiKey.trim() ? { zapUpiKey: aiZapUpiKey.trim() } : {}),
+    ...(isAdmin
+      ? {
+          upiId: aiUpiId,
+          merchantName: aiMerchantName,
+          upiMode: aiUpiMode,
+          ...(aiZapUpiKey.trim() ? { zapUpiKey: aiZapUpiKey.trim() } : {}),
+        }
+      : {}),
     spamShieldEnabled: aiSpamShieldEnabled,
     spamBlockLinks: aiSpamBlockLinks,
     vipVoiceName: aiVipVoiceName,
