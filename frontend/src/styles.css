@@ -3243,14 +3243,50 @@ input, textarea, select {
   box-shadow: 0 22px 52px rgba(0, 0, 0, 0.24);
 }
 
+.wt-fullscreen-hero {
+  width: 100%;
+  padding: 0;
+  margin: 0;
+}
+
 .wt-player-full {
-  max-width: 1180px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  min-height: calc(100vh - 64px);
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.wt-player-full .wt-studio-body {
+  flex: 1;
+  min-height: 0;
+}
+
+.wt-player-full .wt-stage {
+  min-height: 100%;
+  padding: 40px 44px;
+}
+
+.wt-player-full .wt-caption h3 {
+  font-size: 28px;
+}
+
+.wt-player-full .wt-caption p {
+  font-size: 15.5px;
+}
+
+.wt-player-full .wt-anim-card {
+  max-width: 520px;
+  padding: 22px;
 }
 
 .wt-studio-body {
   display: grid;
-  grid-template-columns: 210px minmax(0, 1fr);
+  grid-template-columns: 230px minmax(0, 1fr);
 }
 
 .wt-mini-sidebar {

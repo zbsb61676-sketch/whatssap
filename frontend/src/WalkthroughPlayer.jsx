@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const SCENES = [
   {
@@ -70,6 +70,26 @@ const SCENES = [
 export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const playerRef = useRef(null);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && playerRef.current?.requestFullscreen) {
+        await playerRef.current.requestFullscreen();
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen permission errors
+    }
+  };
 
   useEffect(() => {
     if (!playing) return undefined;
@@ -83,6 +103,7 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
 
   return (
     <div
+      ref={playerRef}
       className={`wt-player ${fullView ? 'wt-player-full' : ''}`}
       role="region"
       aria-label="Interactive full-view tour of all WhatsApp AI Studio pages"
@@ -117,6 +138,14 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
             aria-label="Next page"
           >
             Next ▶
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={toggleFullscreen}
+            title="Toggle browser fullscreen"
+          >
+            {isFullscreen ? '✕ Exit Fullscreen' : '⛶ Fullscreen'}
           </button>
         </div>
       </div>

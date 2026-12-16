@@ -205,9 +205,9 @@ export default function LandingPage({
           </Suspense>
         ) : (
         <>
-        {/* Full-View Animated Studio Tour at Top of Landing Page */}
-        <section className="lp-section" style={{ paddingBottom: 12 }}>
-          <Suspense fallback={<div className="card">Loading studio tour...</div>}>
+        {/* Full-Screen Animated Studio Tour at Top of Landing Page */}
+        <section className="wt-fullscreen-hero">
+          <Suspense fallback={<div className="card" style={{ margin: 24 }}>Loading studio tour...</div>}>
             <WalkthroughPlayer fullView onGetStarted={() => jumpToAuth(canRegister ? 'register' : 'login')} />
           </Suspense>
         </section>
