@@ -1,0 +1,32 @@
+{
+  "name": "WhatsApp AI Studio",
+  "short_name": "WA AI Studio",
+  "description": "Multi-tenant WhatsApp AI Automation, Visual Flow Builder, Payments & Campaigns Desktop App.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b111b",
+  "theme_color": "#10b981",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

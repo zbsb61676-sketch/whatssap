@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import HtmlWebpackPlugin from 'html-webpack-plugin';
@@ -28,6 +29,18 @@ class InlineCssMinifyPlugin {
           }
         }
       );
+    });
+  }
+}
+
+class CopyPublicPlugin {
+  apply(compiler) {
+    compiler.hooks.afterEmit.tap('CopyPublicPlugin', () => {
+      const publicDir = path.join(__dirname, 'public');
+      const outDir = path.join(__dirname, 'dist');
+      if (fs.existsSync(publicDir)) {
+        fs.cpSync(publicDir, outDir, { recursive: true });
+      }
     });
   }
 }
@@ -76,6 +89,7 @@ export default (_env, argv) => {
         'import.meta.env.VITE_SOCKET_URL': JSON.stringify(process.env.VITE_SOCKET_URL || ''),
       }),
       ...(isProd ? [new InlineCssMinifyPlugin()] : []),
+      new CopyPublicPlugin(),
     ],
     optimization: isProd
       ? {

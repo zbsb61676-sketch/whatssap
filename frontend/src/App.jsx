@@ -25,6 +25,7 @@ import {
   ZapIcon,
 } from './Icons.jsx';
 import { useWhatsAppSocket } from './hooks/useWhatsAppSocket.js';
+import { usePwaInstall } from './hooks/usePwaInstall.js';
 
 const STATUS_META = {
   DISCONNECTED: { label: 'Disconnected', tone: 'neutral', hint: 'No active session. Click Connect to link a WhatsApp account.' },
@@ -97,6 +98,7 @@ export default function App() {
   const [showNewWorkspace, setShowNewWorkspace] = useState(false);
   const [explorerOpen, setExplorerOpen] = useState(true);
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const { canInstall, isStandalone, promptInstall } = usePwaInstall();
   const [cmdPaletteOpen, setCmdPaletteOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
@@ -809,17 +811,27 @@ export default function App() {
   ].filter((c) => !cmdQuery.trim() || c.label.toLowerCase().includes(cmdQuery.trim().toLowerCase()));
 
   return (
-    <div className="win-shell">
-      {/* Windows Studio Titlebar */}
-      <header className="win-titlebar">
-        <div className="win-titlebar-left">
-          <div className="win-app-badge">
-            <LogoMark size={15} />
+    <div className="desktop-shell">
+      {/* Modern Desktop Topbar */}
+      <header className="desktop-topbar">
+        <div className="desktop-topbar-left">
+          <button
+            type="button"
+            className="desktop-icon-btn"
+            title={explorerOpen ? 'Collapse Sidebar' : 'Expand Sidebar'}
+            onClick={() => setExplorerOpen((prev) => !prev)}
+          >
+            <CodeIcon />
+          </button>
+          <div className="desktop-brand">
+            <div className="win-app-badge">
+              <LogoMark size={15} />
+            </div>
+            <span className="win-app-name">WhatsApp AI Studio</span>
+            <span className="win-app-tag">{isStandalone ? 'Desktop App' : 'Desktop Web'}</span>
           </div>
-          <span className="win-app-name">WhatsApp AI Studio</span>
-          <span className="win-app-tag">Desktop Edition</span>
           {activeWorkspace && (
-            <span className="pill" style={{ padding: '2px 8px', fontSize: 11.5 }}>
+            <span className="pill desktop-ws-pill">
               <span className={`fleet-dot ${activeWorkspace.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
               {activeWorkspace.label || activeWorkspace.tenantId}
             </span>
@@ -838,16 +850,34 @@ export default function App() {
           <kbd>Ctrl+K</kbd>
         </button>
 
-        <div className="win-titlebar-right">
+        <div className="desktop-topbar-right">
+          {canInstall && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={promptInstall}
+              title="Install WhatsApp AI Studio as a standalone Desktop App"
+            >
+              Install App
+            </button>
+          )}
           {session.pacing && (
-            <span className="pill" style={{ padding: '2px 8px', fontSize: 11.5 }}>
+            <span className="pill" style={{ padding: '3px 9px', fontSize: 11.5 }}>
               Msgs {session.pacing.dailySent}/{session.pacing.dailyCap}
             </span>
           )}
-          <div className={`pill ${socketConnected ? 'pill-live' : 'pill-offline'}`} style={{ padding: '2px 8px', fontSize: 11.5 }}>
+          <div className={`pill ${socketConnected ? 'pill-live' : 'pill-offline'}`} style={{ padding: '3px 9px', fontSize: 11.5 }}>
             <span className="dot" />
             {socketConnected ? 'Live' : 'Syncing'}
           </div>
+          <button
+            type="button"
+            className={`btn btn-secondary btn-sm ${consoleOpen ? 'btn-active-pill' : ''}`}
+            onClick={() => setConsoleOpen((prev) => !prev)}
+            title="Toggle Live Socket.IO & API Event Console"
+          >
+            Console ({logs.length})
+          </button>
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -856,42 +886,14 @@ export default function App() {
           >
             {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
           </button>
-          <span className="win-caption-dots" aria-hidden="true">─ □ ×</span>
         </div>
       </header>
 
-      <div className="win-body">
-        {/* Far-left Activity Icon Rail */}
-        <nav className="win-rail" aria-label="Activity bar">
-          <div className="win-rail-top">
-            {navItems.map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                title={label}
-                className={`win-rail-btn ${activeTab === id ? 'win-rail-btn-active' : ''}`}
-                onClick={() => setActiveTab(id)}
-              >
-                <Icon />
-              </button>
-            ))}
-          </div>
-          <div className="win-rail-bottom">
-            <button
-              type="button"
-              title={explorerOpen ? 'Hide Explorer' : 'Show Explorer'}
-              className={`win-rail-btn ${explorerOpen ? 'win-rail-btn-active' : ''}`}
-              onClick={() => setExplorerOpen((prev) => !prev)}
-            >
-              <CodeIcon />
-            </button>
-          </div>
-        </nav>
-
-        {/* Collapsible Explorer Sidebar */}
-        <aside className={`win-explorer ${explorerOpen ? '' : 'win-explorer-collapsed'}`}>
-          <div>
-            <div className="sidebar-section" style={{ marginBottom: 14 }}>
+      <div className="desktop-body">
+        {/* Clean Collapsible Desktop Sidebar */}
+        <aside className={`desktop-sidebar ${explorerOpen ? '' : 'desktop-sidebar-collapsed'}`}>
+          <div className="desktop-sidebar-top">
+            <div className="sidebar-section" style={{ marginBottom: 16 }}>
               <div className="sidebar-section-head">
                 <span className="sidebar-label">
                   Workspaces ({tenantFleet.length}/{isAdmin ? '∞' : auth.user?.maxTenants ?? 3})
@@ -947,7 +949,7 @@ export default function App() {
             </div>
 
             <nav className="sidebar-nav" aria-label="Workspace sections">
-              <span className="sidebar-label">Studio Editors</span>
+              <span className="sidebar-label">Studio</span>
               {navItems.map(({ id, label, badge, Icon }) => (
                 <button
                   key={id}
@@ -963,125 +965,107 @@ export default function App() {
             </nav>
           </div>
 
-        <div className="sidebar-footer">
-          <div className="user-card">
-            <div className="user-avatar">
-              {(auth.user?.displayName || auth.user?.username || 'U').slice(0, 1).toUpperCase()}
-            </div>
-            <div className="user-meta">
-              <strong>{auth.user?.displayName || auth.user?.username || 'User'}</strong>
-              <span>
-                @{auth.user?.username || 'admin'} · {auth.user?.planName || 'Free'}
-              </span>
-            </div>
-          </div>
-          <div className="sidebar-footer-actions">
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              style={{ gridColumn: 'span 2' }}
-              onClick={() => {
-                setSecStatus(null);
-                setSecurityModalOpen(true);
-                fetchAuthSessions?.().then((d) => setAuthSessions(d?.sessions || [])).catch(() => {});
-              }}
-            >
-              <ShieldIcon />
-              <span>{auth.user?.phoneVerified ? 'Security (Verified)' : 'Verify & Recovery'}</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-            >
-              {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
-              <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                setActiveTab('overview');
-                setTenantId('');
-                logoutOwner();
-              }}
-            >
-              <LogOutIcon />
-              <span>Sign Out</span>
-            </button>
-          </div>
-          <div className="legal-links" style={{ justifyContent: 'center', marginTop: 4 }}>
-            <button type="button" className="link-btn" onClick={() => setLegalDoc('terms')}>Terms</button>
-            <button type="button" className="link-btn" onClick={() => setLegalDoc('privacy')}>Privacy</button>
-            <button type="button" className="link-btn" onClick={() => setLegalDoc('refund')}>Refunds</button>
-          </div>
-        </div>
-      </aside>
-
-      <div className="win-main">
-        {/* Windows Studio Editor Tab Strip */}
-        <div className="win-tabstrip" role="tablist">
-          {navItems.map(({ id, label, badge, Icon }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === id}
-              className={`win-editor-tab ${activeTab === id ? 'win-editor-tab-active' : ''}`}
-              onClick={() => setActiveTab(id)}
-            >
-              <Icon />
-              <span>{label}</span>
-              {badge !== null && badge !== undefined && <span className="nav-badge">{badge}</span>}
-            </button>
-          ))}
-        </div>
-
-        <header className="workspace-header" style={{ padding: '10px 18px', borderBottom: '1px solid var(--border)' }}>
-          <div className="workspace-header-left">
-            <div className="workspace-title-row">
-              <h1>{activeNav.label}</h1>
-              {activeWorkspace && (
-                <span className="pill">
-                  <span className={`fleet-dot ${activeWorkspace.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
-                  {activeWorkspace.label || activeWorkspace.tenantId}
-                  {activeWorkspace.phoneNumber ? ` · +${activeWorkspace.phoneNumber}` : ''}
+          <div className="sidebar-footer">
+            <div className="user-card">
+              <div className="user-avatar">
+                {(auth.user?.displayName || auth.user?.username || 'U').slice(0, 1).toUpperCase()}
+              </div>
+              <div className="user-meta">
+                <strong>{auth.user?.displayName || auth.user?.username || 'User'}</strong>
+                <span>
+                  @{auth.user?.username || 'admin'} · {auth.user?.planName || 'Free'}
                 </span>
+              </div>
+            </div>
+            <div className="sidebar-footer-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                style={{ gridColumn: 'span 2' }}
+                onClick={() => {
+                  setSecStatus(null);
+                  setSecurityModalOpen(true);
+                  fetchAuthSessions?.().then((d) => setAuthSessions(d?.sessions || [])).catch(() => {});
+                }}
+              >
+                <ShieldIcon />
+                <span>{auth.user?.phoneVerified ? 'Security (Verified)' : 'Verify & Recovery'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+                title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+              >
+                {theme === 'dark' ? <SunIcon /> : <MoonIcon />}
+                <span>{theme === 'dark' ? 'Light' : 'Dark'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setActiveTab('overview');
+                  setTenantId('');
+                  logoutOwner();
+                }}
+              >
+                <LogOutIcon />
+                <span>Sign Out</span>
+              </button>
+            </div>
+            <div className="legal-links" style={{ justifyContent: 'center', marginTop: 4 }}>
+              <button type="button" className="link-btn" onClick={() => setLegalDoc('terms')}>Terms</button>
+              <button type="button" className="link-btn" onClick={() => setLegalDoc('privacy')}>Privacy</button>
+              <button type="button" className="link-btn" onClick={() => setLegalDoc('refund')}>Refunds</button>
+            </div>
+          </div>
+        </aside>
+
+        <div className="desktop-canvas">
+          <header className="desktop-section-header">
+            <div className="workspace-header-left">
+              <div className="workspace-title-row">
+                <h1>{activeNav.label}</h1>
+                {activeWorkspace && (
+                  <span className="pill">
+                    <span className={`fleet-dot ${activeWorkspace.status === 'CONNECTED' ? 'fleet-on' : ''}`} />
+                    {activeWorkspace.label || activeWorkspace.tenantId}
+                    {activeWorkspace.phoneNumber ? ` · +${activeWorkspace.phoneNumber}` : ''}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="workspace-header-right">
+              {tenantId && (
+                <form className="header-ws-tools" onSubmit={handleRenameWorkspace}>
+                  <input
+                    type="text"
+                    placeholder="Rename workspace"
+                    value={renameWorkspaceInput}
+                    onChange={(e) => setRenameWorkspaceInput(e.target.value)}
+                  />
+                  <button type="submit" className="btn btn-secondary btn-sm" disabled={busyAction === 'rename-ws'}>
+                    Rename
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    disabled={busyAction === 'delete-ws' || (!isAdmin && tenantFleet.length <= 1)}
+                    title={!isAdmin && tenantFleet.length <= 1 ? 'Create another workspace before deleting your last one' : 'Delete workspace'}
+                    onClick={handleDeleteWorkspace}
+                  >
+                    Delete
+                  </button>
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={refreshTenants}>
+                    Sync
+                  </button>
+                </form>
               )}
             </div>
-          </div>
+          </header>
 
-          <div className="workspace-header-right">
-            {tenantId && (
-              <form className="header-ws-tools" onSubmit={handleRenameWorkspace}>
-                <input
-                  type="text"
-                  placeholder="Rename workspace"
-                  value={renameWorkspaceInput}
-                  onChange={(e) => setRenameWorkspaceInput(e.target.value)}
-                />
-                <button type="submit" className="btn btn-secondary btn-sm" disabled={busyAction === 'rename-ws'}>
-                  Rename
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-danger btn-sm"
-                  disabled={busyAction === 'delete-ws' || (!isAdmin && tenantFleet.length <= 1)}
-                  title={!isAdmin && tenantFleet.length <= 1 ? 'Create another workspace before deleting your last one' : 'Delete workspace'}
-                  onClick={handleDeleteWorkspace}
-                >
-                  Delete
-                </button>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={refreshTenants}>
-                  Sync
-                </button>
-              </form>
-            )}
-          </div>
-        </header>
-
-        <div className="win-editor-scroll">
+          <div className="desktop-scroll">
 
       {feedback && (
         <div className={`alert toast-banner ${feedback.type === 'error' ? 'alert-error' : 'alert-success'}`}>
@@ -3526,7 +3510,7 @@ export default function App() {
       )}
         </div>
 
-        {/* Collapsible Studio Output Console */}
+        {/* Slide-up Live Console Drawer */}
         {consoleOpen && (
           <div className="win-console-drawer">
             <div className="win-console-head">
@@ -3552,24 +3536,6 @@ export default function App() {
             </div>
           </div>
         )}
-
-        {/* Windows Studio Bottom Statusbar */}
-        <footer className="win-statusbar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <span>Workspace: <strong>{tenantId || 'none'}</strong></span>
-            <span>WhatsApp: <strong>{meta.label}</strong></span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <button
-              type="button"
-              className="win-statusbar-btn"
-              onClick={() => setConsoleOpen((prev) => !prev)}
-            >
-              <span>Output Console ({logs.length})</span>
-            </button>
-            <span>Theme: {theme === 'dark' ? 'Dark' : 'Light'}</span>
-          </div>
-        </footer>
       </div>
       </div>
 

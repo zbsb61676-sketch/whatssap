@@ -12,6 +12,7 @@ import {
   SunIcon,
   ZapIcon,
 } from './Icons.jsx';
+import { usePwaInstall } from './hooks/usePwaInstall.js';
 
 const PublicSeoPages = lazy(() => import('./PublicSeoPages.jsx'));
 
@@ -83,6 +84,7 @@ export default function LandingPage({
   const [recStatus, setRecStatus] = useState(null);
   const [recBusy, setRecBusy] = useState(false);
   const [activePage, setActivePage] = useState(resolveRoutePage);
+  const { canInstall, isStandalone, promptInstall } = usePwaInstall();
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -143,7 +145,7 @@ export default function LandingPage({
             </div>
             <div>
               <strong>WhatsApp AI Studio</strong>
-              <span>Desktop Studio Edition · Nemotron 3 Ultra</span>
+              <span>Cloud Desktop App · Nemotron 3 Ultra</span>
             </div>
           </div>
 
@@ -158,6 +160,16 @@ export default function LandingPage({
           )}
 
           <div className="lp-nav-actions">
+            {canInstall && !isStandalone && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={promptInstall}
+                title="Install WhatsApp AI Studio as a standalone Desktop App"
+              >
+                Install Desktop App
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-secondary btn-sm"
@@ -197,7 +209,7 @@ export default function LandingPage({
         <div className="lp-hero-grid">
           {auth.configured && (
             <div className="lp-hero-copy">
-              <span className="lp-eyebrow">Windows Desktop Studio · WhatsApp OTP Sign-In</span>
+              <span className="lp-eyebrow">Installable Cloud Desktop App · WhatsApp OTP Sign-In</span>
               <h1>Visual WhatsApp Flows, AI Agents &amp; Instant OTP Access</h1>
               <p className="lp-subtitle">
                 Sign in with your WhatsApp number in seconds. Build n8n-style node workflows, send Polls &amp; Quick Menus, control any chat from Self-Chat, sync leads to Google Sheets, and protect every login with live IP &amp; device alerts.
@@ -230,8 +242,8 @@ export default function LandingPage({
               {/* Windows Studio Framed Preview */}
               <div className="lp-win-frame">
                 <div className="lp-win-bar">
-                  <span>WhatsApp AI Studio · Desktop Edition</span>
-                  <span aria-hidden="true">─ □ ×</span>
+                  <span>WhatsApp AI Studio · Cloud Desktop App</span>
+                  <span className="mini-pill mini-polite" style={{ fontSize: 10 }}>Zero Download · Installable PWA</span>
                 </div>
                 <div className="lp-preview-card" style={{ border: 'none', borderRadius: 0, boxShadow: 'none' }}>
                   <div className="lp-preview-head">
