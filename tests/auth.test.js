@@ -425,11 +425,11 @@ test('Weekly & Monthly public plans, upgrade requests, admin alerts, and auto-ex
     fs.rmSync(baseDir, { recursive: true, force: true });
   });
 
-  // 1. Public /api/plans lists Free, Weekly Pro, Monthly Pro, and Monthly Business
+  // 1. Public /api/plans lists 15-Day Starter (₹79), Weekly Pro, Monthly Pro, and Monthly Business
   const plansJson = await (await fetch(`${baseUrl}/api/plans`)).json();
   assert.deepEqual(
     plansJson.data.map((p) => p.id),
-    ['free', 'weekly_pro', 'monthly_pro', 'monthly_business']
+    ['starter_15d', 'weekly_pro', 'monthly_pro', 'monthly_business']
   );
 
   // 2. Setup admin & register public user

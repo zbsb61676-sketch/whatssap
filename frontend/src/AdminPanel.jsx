@@ -323,9 +323,11 @@ export default function AdminPanel({
               <div>
                 <label className="label">Initial Plan</label>
                 <select value={newPlanId} onChange={(e) => setNewPlanId(e.target.value)}>
-                  <option value="free">Free Starter</option>
+                  <option value="free">Unpaid / Base</option>
+                  <option value="starter_15d">15-Day Starter (₹79 · 15d)</option>
                   <option value="weekly_pro">Weekly Pro (7d)</option>
                   <option value="monthly_pro">Monthly Pro (30d)</option>
+                  <option value="monthly_business">Monthly Business (30d)</option>
                   <option value="monthly_business">Monthly Business (30d)</option>
                 </select>
               </div>
@@ -435,9 +437,11 @@ export default function AdminPanel({
                             }))
                           }
                         >
-                          <option value="free">Free Starter</option>
+                          <option value="free">Unpaid / Base</option>
+                          <option value="starter_15d">15-Day Starter (₹79 · 15d)</option>
                           <option value="weekly_pro">Weekly Pro (7d)</option>
                           <option value="monthly_pro">Monthly Pro (30d)</option>
+                          <option value="monthly_business">Monthly Business (30d)</option>
                           <option value="monthly_business">Monthly Business (30d)</option>
                         </select>
                       </label>

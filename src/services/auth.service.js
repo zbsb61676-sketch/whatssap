@@ -17,12 +17,13 @@ const RESERVED_USERNAMES = new Set(['owner', 'admin', 'root', 'system', 'all', '
 export const SUBSCRIPTION_PLANS = Object.freeze({
   free: {
     id: 'free',
-    name: 'Free Starter',
+    name: 'Unpaid / Base',
     billingCycle: 'free',
     durationDays: null,
     priceInr: 0,
     priceUsd: 0,
-    badge: 'Free',
+    badge: 'Base',
+    public: false,
     maxTenants: 1,
     dailyMessageCap: 50,
     dailyImageCap: 5,
@@ -33,6 +34,27 @@ export const SUBSCRIPTION_PLANS = Object.freeze({
       '50 AI messages / day',
       '5 AI images / day',
       'Up to 25 campaign contacts',
+    ],
+  },
+  starter_15d: {
+    id: 'starter_15d',
+    name: '15-Day Starter',
+    billingCycle: '15 days',
+    durationDays: 15,
+    priceInr: 79,
+    priceUsd: 1,
+    badge: '15 Days',
+    maxTenants: 1,
+    dailyMessageCap: 150,
+    dailyImageCap: 15,
+    campaignMaxRecipients: 100,
+    allowSharedAiKey: true,
+    features: [
+      '1 WhatsApp workspace',
+      '150 AI messages / day',
+      '15 AI images / day',
+      'Up to 100 campaign contacts',
+      'Shared AI key included',
     ],
   },
   weekly_pro: {
@@ -1375,7 +1397,7 @@ export class OwnerAuthService {
   }
 
   listPlans() {
-    return Object.values(SUBSCRIPTION_PLANS);
+    return Object.values(SUBSCRIPTION_PLANS).filter((p) => p.public !== false);
   }
 
   checkExpiringPlans(windowMs = 24 * 3600 * 1000) {

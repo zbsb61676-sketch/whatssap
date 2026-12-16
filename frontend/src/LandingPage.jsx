@@ -646,7 +646,7 @@ export default function LandingPage({
             <section id="pricing" className="lp-section">
               <div className="lp-section-head">
                 <span className="eyebrow">Simple Pricing</span>
-                <h2>Start Free, Upgrade Weekly or Monthly</h2>
+                <h2>Simple 15-Day, Weekly &amp; Monthly Plans</h2>
               </div>
               <div className="plans-grid">
                 {publicPlans.map((p) => (
