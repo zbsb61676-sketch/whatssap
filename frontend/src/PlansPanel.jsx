@@ -11,6 +11,7 @@ export default function PlansPanel({
   changePassword,
   onClose,
 }) {
+  const isAdmin = user?.role === 'admin';
   const [plans, setPlans] = useState([]);
   const [orders, setOrders] = useState([]);
   const [mobile, setMobile] = useState('');
@@ -26,12 +27,12 @@ export default function PlansPanel({
     fetchPlans()
       .then((list) => setPlans(Array.isArray(list) ? list : []))
       .catch((err) => setError(err.message));
-    if (fetchBillingOrders) {
+    if (isAdmin && fetchBillingOrders) {
       fetchBillingOrders()
         .then((list) => setOrders(Array.isArray(list) ? list : []))
         .catch(() => {});
     }
-  }, [fetchPlans, fetchBillingOrders]);
+  }, [fetchPlans, fetchBillingOrders, isAdmin]);
 
   // Auto-check order status if user returned from ZapUPI checkout (?order_id=...)
   useEffect(() => {
@@ -235,7 +236,7 @@ export default function PlansPanel({
         })}
       </div>
 
-      {orders.length > 0 && (
+      {isAdmin && orders.length > 0 && (
         <div className="security-box">
           <h3>Billing History &amp; Receipts</h3>
           <div className="followup-list">

@@ -650,7 +650,7 @@ export const createApp = (options = {}) => {
   };
 
   app.get('/api/billing/orders', requireAuth, (req, res) => {
-    const orders = authService ? authService.listBillingOrdersForUser(req.user) : [];
+    const orders = authService && req.user?.role === 'admin' ? authService.listBillingOrdersForUser(req.user) : [];
     res.json({ status: true, data: orders });
   });
 
