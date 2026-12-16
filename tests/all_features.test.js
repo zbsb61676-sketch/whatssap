@@ -90,6 +90,7 @@ test('Templates, AI auto-qualification, lead funnel, inbound lead webhook, and t
   ).json();
   const ownerToken = regOwner.data.token;
   const tenantId = regOwner.data.defaultTenantId;
+  authService.adminUpdateUser(regOwner.data.user.id, { planId: 'monthly_pro' });
 
   const regAgent = await (
     await fetch(`${baseUrl}/api/auth/register`, {

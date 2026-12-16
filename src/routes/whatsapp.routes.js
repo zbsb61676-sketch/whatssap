@@ -1,11 +1,14 @@
 import { Router } from 'express';
 import { createWhatsAppController } from '../controllers/whatsapp.controller.js';
-import { createAdminMiddleware } from '../middleware/auth.middleware.js';
+import { createAdminMiddleware, createPlanFeatureMiddleware } from '../middleware/auth.middleware.js';
 
 export const createWhatsAppRouter = (service) => {
   const router = Router();
   const ctrl = createWhatsAppController(service);
   const requireAdmin = createAdminMiddleware();
+  const requireCampaigns = createPlanFeatureMiddleware('campaigns', '15-Day Starter (₹79)');
+  const requireWorkflows = createPlanFeatureMiddleware('workflows', 'Weekly Pro (₹149)');
+  const requireDeveloperApi = createPlanFeatureMiddleware('developerApi', 'Monthly Pro (₹499)');
 
   router.get('/status', ctrl.getStatus);
   router.post('/connect', ctrl.connect);
@@ -71,22 +74,22 @@ export const createWhatsAppRouter = (service) => {
   router.post('/voice-test', ctrl.testVoice);
   router.post('/image-generate', ctrl.generateImage);
 
-  router.get('/campaigns', ctrl.listCampaigns);
-  router.post('/campaigns', ctrl.createCampaign);
-  router.post('/campaigns/:id/pause', ctrl.pauseCampaign);
-  router.post('/campaigns/:id/resume', ctrl.resumeCampaign);
-  router.delete('/campaigns/:id', ctrl.deleteCampaign);
+  router.get('/campaigns', requireCampaigns, ctrl.listCampaigns);
+  router.post('/campaigns', requireCampaigns, ctrl.createCampaign);
+  router.post('/campaigns/:id/pause', requireCampaigns, ctrl.pauseCampaign);
+  router.post('/campaigns/:id/resume', requireCampaigns, ctrl.resumeCampaign);
+  router.delete('/campaigns/:id', requireCampaigns, ctrl.deleteCampaign);
 
   router.get('/contacts/export.csv', ctrl.exportContactsCsv);
 
-  router.get('/developer', ctrl.getDeveloperConfig);
-  router.post('/developer/key', ctrl.generateDeveloperApiKey);
-  router.delete('/developer/key', ctrl.revokeDeveloperApiKey);
-  router.put('/developer/webhook', ctrl.updateDeveloperWebhook);
-  router.post('/developer/webhook/test', ctrl.testDeveloperWebhook);
+  router.get('/developer', requireDeveloperApi, ctrl.getDeveloperConfig);
+  router.post('/developer/key', requireDeveloperApi, ctrl.generateDeveloperApiKey);
+  router.delete('/developer/key', requireDeveloperApi, ctrl.revokeDeveloperApiKey);
+  router.put('/developer/webhook', requireDeveloperApi, ctrl.updateDeveloperWebhook);
+  router.post('/developer/webhook/test', requireDeveloperApi, ctrl.testDeveloperWebhook);
 
-  router.get('/workflows/catalog', ctrl.getWorkflowCatalog);
-  router.get('/workflows/presets', ctrl.listWorkflowPresets);
+  router.get('/workflows/catalog', requireWorkflows, ctrl.getWorkflowCatalog);
+  router.get('/workflows/presets', requireWorkflows, ctrl.listWorkflowPresets);
   router.post('/spam-shield/unblock', ctrl.unblockSpamSender);
   router.get('/payments', requireAdmin, ctrl.listPayments);
   router.get('/payments/ledger', requireAdmin, ctrl.getPaymentLedger);
@@ -103,16 +106,16 @@ export const createWhatsAppRouter = (service) => {
   router.post('/payments/:id/reject', requireAdmin, ctrl.rejectPayment);
   router.post('/payments/:id/refund', requireAdmin, ctrl.refundPayment);
   router.post('/payments/verify-screenshot', requireAdmin, ctrl.verifyPaymentScreenshot);
-  router.get('/workflows', ctrl.listWorkflows);
-  router.post('/workflows', ctrl.saveWorkflow);
-  router.put('/workflows/:id', ctrl.saveWorkflow);
-  router.delete('/workflows/:id', ctrl.deleteWorkflow);
+  router.get('/workflows', requireWorkflows, ctrl.listWorkflows);
+  router.post('/workflows', requireWorkflows, ctrl.saveWorkflow);
+  router.put('/workflows/:id', requireWorkflows, ctrl.saveWorkflow);
+  router.delete('/workflows/:id', requireWorkflows, ctrl.deleteWorkflow);
 
   router.get('/media-vault', ctrl.listMediaVault);
   router.post('/media-vault', ctrl.addMediaVaultItem);
   router.delete('/media-vault/:id', ctrl.deleteMediaVaultItem);
   router.get('/media-vault/:id/file', ctrl.getMediaVaultFile);
-  router.post('/workflows/:id/test', ctrl.testWorkflow);
+  router.post('/workflows/:id/test', requireWorkflows, ctrl.testWorkflow);
 
   return router;
 };

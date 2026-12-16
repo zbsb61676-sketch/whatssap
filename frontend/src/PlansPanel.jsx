@@ -196,11 +196,16 @@ export default function PlansPanel({
                   <>
                     <strong>₹{p.priceInr}</strong>{' '}
                     <span className="muted">
-                      / {p.billingCycle === 'weekly' ? 'week' : 'month'} (${p.priceUsd})
+                      / {p.billingCycle === 'weekly' ? 'week' : p.billingCycle === 'monthly' ? 'month' : p.billingCycle} (${p.priceUsd})
                     </span>
                   </>
                 )}
               </div>
+              {p.audience && (
+                <p className="muted" style={{ fontSize: 12, margin: '4px 0 8px' }}>
+                  Best for: {p.audience}
+                </p>
+              )}
               <ul className="plan-features">
                 {(p.features || []).map((f, i) => (
                   <li key={i}>✓ {f}</li>

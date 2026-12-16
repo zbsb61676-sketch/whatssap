@@ -99,6 +99,7 @@ test('Developer API keys (/api/v1/*), HMAC outbound webhooks, SSRF guard, CSV ex
     ).json()
   ).data;
   const tid = reg.defaultTenantId;
+  authService.adminUpdateUser(reg.user.id, { planId: 'monthly_pro' });
 
   await service.initializeSession(tid);
   sock.ev.emit('connection.update', { connection: 'open' });

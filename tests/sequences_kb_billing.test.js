@@ -77,6 +77,7 @@ test('Multi-step drip sequences, template attachments PATCH, KB importer, and bi
   ).json();
   const token = reg.data.token;
   const tenantId = reg.data.defaultTenantId;
+  authService.adminUpdateUser(reg.data.user.id, { planId: 'monthly_pro' });
 
   await fetch(`${baseUrl}/api/whatsapp/connect`, {
     method: 'POST',

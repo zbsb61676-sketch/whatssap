@@ -40,6 +40,10 @@ test('Website widget, UPI payment links, Flow presets, multi-language config, an
     });
     const tenantId = reg.defaultTenantId;
     const authHeaders = { Authorization: `Bearer ${reg.token}`, 'x-tenant-id': tenantId };
+    // Unpaid user is gated from Flow Builder until upgraded
+    const lockedRes = await fetch(`${base}/api/whatsapp/workflows/presets`, { headers: authHeaders });
+    assert.equal(lockedRes.status, 403);
+    auth.adminUpdateUser(reg.user.id, { planId: 'weekly_pro' });
 
     // 1. Public Widget JS & Chat API
     const wjsRes = await fetch(`${base}/widget.js`);

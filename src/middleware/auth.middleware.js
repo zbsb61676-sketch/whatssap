@@ -43,3 +43,21 @@ export const createAdminMiddleware = () => (req, res, next) => {
   }
   return next();
 };
+
+/**
+ * Requires an active plan entitlement (`campaigns`, `workflows`, or `developerApi`).
+ */
+export const createPlanFeatureMiddleware = (featureKey, requiredPlanLabel = 'a higher plan') => (req, res, next) => {
+  if (!req.user || req.user.role === 'admin' || !req.user.planFeatures) {
+    return next();
+  }
+  if (req.user.planFeatures[featureKey] === true) {
+    return next();
+  }
+  return res.status(403).json({
+    status: false,
+    code: 'PLAN_UPGRADE_REQUIRED',
+    feature: featureKey,
+    error: `Upgrade to ${requiredPlanLabel} to unlock this feature.`,
+  });
+};

@@ -462,6 +462,9 @@ export default function App() {
   const isConnected = session.status === 'CONNECTED';
 
   const isAdmin = auth.user?.role === 'admin';
+  const planFeatures = isAdmin
+    ? { campaigns: true, workflows: true, developerApi: true }
+    : auth.user?.planFeatures || { campaigns: false, workflows: false, developerApi: false };
   const myWorkspaces = isAdmin
     ? allTenants.filter((t) => !t.ownerId || t.ownerId === 'owner' || t.tenantId === tenantId)
     : allTenants;
@@ -787,12 +790,12 @@ export default function App() {
   const navItems = [
     { id: 'overview', label: 'Device & Messaging', Icon: DeviceIcon },
     { id: 'ai', label: 'AI & Automation', Icon: BotIcon },
-    { id: 'workflows', label: 'Flow Builder', Icon: ZapIcon },
+    { id: 'workflows', label: 'Flow Builder', badge: !planFeatures.workflows ? 'Pro' : null, Icon: ZapIcon },
     { id: 'media-vault', label: 'Media Vault', Icon: PlusIcon },
     ...(isAdmin ? [{ id: 'upi-review', label: 'UPI Review', Icon: CreditCardIcon }] : []),
-    { id: 'campaigns', label: 'Campaigns', Icon: MegaphoneIcon },
+    { id: 'campaigns', label: 'Campaigns', badge: !planFeatures.campaigns ? '₹79+' : null, Icon: MegaphoneIcon },
     { id: 'chats', label: 'Chats & Leads', badge: contacts.length > 0 ? contacts.length : null, Icon: ChatIcon },
-    { id: 'developer', label: 'API & Webhooks', Icon: CodeIcon },
+    { id: 'developer', label: 'API & Webhooks', badge: !planFeatures.developerApi ? 'Pro+' : null, Icon: CodeIcon },
     { id: 'plans', label: 'Plans & Billing', Icon: CreditCardIcon },
     ...(isAdmin ? [{ id: 'admin', label: 'Admin Console', Icon: ShieldIcon }] : []),
   ];
@@ -1608,6 +1611,17 @@ export default function App() {
       )}
 
       {activeTab === 'campaigns' && (
+        !planFeatures.campaigns ? (
+          <section className="card">
+            <h2>1-on-1 Campaigns Locked</h2>
+            <p className="muted">
+              1-on-1 paced broadcasts unlock on <strong>15-Day Starter (₹79)</strong> and above.
+            </p>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setActiveTab('plans')}>
+              Upgrade Plan →
+            </button>
+          </section>
+        ) : (
         <Suspense fallback={<div className="card">Loading campaigns...</div>}>
           <CampaignsPanel
             tenantId={tenantId}
@@ -1628,9 +1642,22 @@ export default function App() {
             setFeedback={setFeedback}
           />
         </Suspense>
+        )
       )}
 
       {activeTab === 'developer' && (
+        !planFeatures.developerApi ? (
+          <section className="card">
+            <h2>API &amp; Outbound Webhooks Locked</h2>
+            <p className="muted">
+              Developer API keys (<code>/api/v1/*</code>), HMAC outbound webhooks, and multi-seat access unlock on{' '}
+              <strong>Monthly Pro (₹499)</strong> and <strong>Monthly Business (₹1,299)</strong>.
+            </p>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setActiveTab('plans')}>
+              Upgrade Plan →
+            </button>
+          </section>
+        ) : (
         <Suspense fallback={<div className="card">Loading developer tools...</div>}>
           <DeveloperPanel
             tenantId={tenantId}
@@ -1649,9 +1676,22 @@ export default function App() {
             setFeedback={setFeedback}
           />
         </Suspense>
+        )
       )}
 
       {activeTab === 'workflows' && (
+        !planFeatures.workflows ? (
+          <section className="card">
+            <h2>Visual Flow Builder Locked</h2>
+            <p className="muted">
+              n8n-style Visual Flow Builder &amp; Quick Menus unlock on <strong>Weekly Pro (₹149)</strong>,{' '}
+              <strong>Monthly Pro (₹499)</strong>, and <strong>Monthly Business (₹1,299)</strong>.
+            </p>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setActiveTab('plans')}>
+              Upgrade Plan →
+            </button>
+          </section>
+        ) : (
         <Suspense fallback={<div className="card">Loading visual flow builder...</div>}>
           <WorkflowBuilder
             tenantId={tenantId}
@@ -1664,6 +1704,7 @@ export default function App() {
             setFeedback={setFeedback}
           />
         </Suspense>
+        )
       )}
 
       {activeTab === 'media-vault' && (
