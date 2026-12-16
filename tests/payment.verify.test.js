@@ -112,12 +112,18 @@ test('WhatsAppService sends PDF bill first, then UPI QR, handles fraud alerts, a
 
   try {
     auth.setupPassword('ownerpass123');
-    const reg = auth.registerUser({
-      username: 'payowner',
+    const regUser = auth.registerUser({
+      username: 'payuser',
       password: 'Password123!',
-      displayName: 'Pay Owner',
+      displayName: 'Pay Regular User',
     });
-    const tenantId = reg.defaultTenantId;
+    const blockedRes = await fetch(`${base}/api/whatsapp/payments`, {
+      headers: { Authorization: `Bearer ${regUser.token}`, 'x-tenant-id': regUser.defaultTenantId },
+    });
+    assert.equal(blockedRes.status, 403);
+
+    const reg = auth.loginUser({ username: 'admin', password: 'ownerpass123' });
+    const tenantId = reg.user?.defaultTenantId || 'tenant-101';
     const authHeaders = { Authorization: `Bearer ${reg.token}`, 'x-tenant-id': tenantId };
 
     service.nemotron.updateConfig(tenantId, {
@@ -294,12 +300,8 @@ test('Payment upgrades: auto-confirm, PAID PDF receipt + auto-delivery, expiry r
 
   try {
     auth.setupPassword('ownerpass123');
-    const reg = auth.registerUser({
-      username: 'upowner',
-      password: 'Password123!',
-      displayName: 'Upgrade Owner',
-    });
-    const tenantId = reg.defaultTenantId;
+    const reg = auth.loginUser({ username: 'admin', password: 'ownerpass123' });
+    const tenantId = reg.user?.defaultTenantId || 'tenant-101';
     const authHeaders = { Authorization: `Bearer ${reg.token}`, 'x-tenant-id': tenantId };
 
     service.nemotron.updateConfig(tenantId, {
@@ -428,8 +430,8 @@ test('Payment verification forensics: editor metadata, duplicate screenshot hash
 
   try {
     auth.setupPassword('ownerpass123');
-    const reg = auth.registerUser({ username: 'secowner', password: 'Password123!', displayName: 'Sec Owner' });
-    const tenantId = reg.defaultTenantId;
+    const reg = auth.loginUser({ username: 'admin', password: 'ownerpass123' });
+    const tenantId = reg.user?.defaultTenantId || 'tenant-101';
     const authHeaders = { Authorization: `Bearer ${reg.token}`, 'x-tenant-id': tenantId };
 
     service.nemotron.updateConfig(tenantId, {
@@ -653,8 +655,8 @@ test('MobiKwikService OTP login, history UTR extraction, screenshot match, and /
 
   try {
     auth.setupPassword('ownerpass123');
-    const reg = auth.registerUser({ username: 'mkowner', password: 'Password123!', displayName: 'MK Owner' });
-    const tenantId = reg.defaultTenantId;
+    const reg = auth.loginUser({ username: 'admin', password: 'ownerpass123' });
+    const tenantId = reg.user?.defaultTenantId || 'tenant-101';
     const authHeaders = { Authorization: `Bearer ${reg.token}`, 'x-tenant-id': tenantId };
 
     service.nemotron.updateConfig(tenantId, {

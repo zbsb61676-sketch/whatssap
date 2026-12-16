@@ -96,7 +96,18 @@ export const createWhatsAppController = (service = defaultService) => ({
 
   updateAiConfig: (req, res, next) => {
     try {
-      const updated = service.updateAiConfig(req.tenantId, req.body ?? {});
+      const payload = { ...(req.body ?? {}) };
+      if (req.user && req.user.role !== 'admin') {
+        delete payload.upiId;
+        delete payload.merchantName;
+        delete payload.upiMode;
+        delete payload.zapUpiKey;
+        delete payload.bankSmsSecret;
+        delete payload.autoConfirmSafeUpi;
+        delete payload.autoDeliveryMessage;
+        delete payload.paymentExpiryMinutes;
+      }
+      const updated = service.updateAiConfig(req.tenantId, payload);
       return res.json({
         status: true,
         data: updated,

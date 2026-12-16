@@ -785,7 +785,7 @@ export default function App() {
     { id: 'ai', label: 'AI & Automation', Icon: BotIcon },
     { id: 'workflows', label: 'Flow Builder', Icon: ZapIcon },
     { id: 'media-vault', label: 'Media Vault', Icon: PlusIcon },
-    { id: 'upi-review', label: 'UPI Review', Icon: CreditCardIcon },
+    ...(isAdmin ? [{ id: 'upi-review', label: 'UPI Review', Icon: CreditCardIcon }] : []),
     { id: 'campaigns', label: 'Campaigns', Icon: MegaphoneIcon },
     { id: 'chats', label: 'Chats & Leads', badge: contacts.length > 0 ? contacts.length : null, Icon: ChatIcon },
     { id: 'developer', label: 'API & Webhooks', Icon: CodeIcon },
@@ -1668,7 +1668,7 @@ export default function App() {
         </Suspense>
       )}
 
-      {activeTab === 'upi-review' && (
+      {isAdmin && activeTab === 'upi-review' && (
         <Suspense fallback={<div className="card">Loading UPI Payment Review...</div>}>
           <PaymentsPanel
             tenantId={tenantId}
@@ -1988,53 +1988,57 @@ export default function App() {
             </label>
           </div>
 
-          <div className="ai-grid" style={{ marginBottom: 12 }}>
-            <div>
-              <label className="label">Payment Mode</label>
-              <select value={aiUpiMode} onChange={(e) => setAiUpiMode(e.target.value)}>
-                <option value="real">🟢 Real / Live UPI Payments</option>
-                <option value="test">🧪 Test / Sandbox Mode (No real charge)</option>
-              </select>
-            </div>
-            <div>
-              <label className="label">UPI Payment ID (for AI &amp; Flow UPI links)</label>
-              <input
-                type="text"
-                value={aiUpiId}
-                onChange={(e) => setAiUpiId(e.target.value)}
-                placeholder="e.g. yourbusiness@okicici"
-              />
-            </div>
-            <div>
-              <label className="label">Merchant Display Name</label>
-              <input
-                type="text"
-                value={aiMerchantName}
-                onChange={(e) => setAiMerchantName(e.target.value)}
-                placeholder="e.g. WhatsApp AI Studio"
-              />
-            </div>
-            <div>
-              <label className="label">
-                ZapUPI Key (0% Fee Auto-Verify){session.ai?.hasZapUpiKey ? ` · Saved (${session.ai.zapUpiKeyMasked})` : ''}
-              </label>
-              <input
-                type="password"
-                value={aiZapUpiKey}
-                onChange={(e) => setAiZapUpiKey(e.target.value)}
-                placeholder={session.ai?.hasZapUpiKey ? 'Leave blank to keep saved key' : 'Enter your ZapUPI API key'}
-              />
-            </div>
-          </div>
+          {isAdmin && (
+            <>
+              <div className="ai-grid" style={{ marginBottom: 12 }}>
+                <div>
+                  <label className="label">Payment Mode</label>
+                  <select value={aiUpiMode} onChange={(e) => setAiUpiMode(e.target.value)}>
+                    <option value="real">🟢 Real / Live UPI Payments</option>
+                    <option value="test">🧪 Test / Sandbox Mode (No real charge)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label">UPI Payment ID (for AI &amp; Flow UPI links)</label>
+                  <input
+                    type="text"
+                    value={aiUpiId}
+                    onChange={(e) => setAiUpiId(e.target.value)}
+                    placeholder="e.g. yourbusiness@okicici"
+                  />
+                </div>
+                <div>
+                  <label className="label">Merchant Display Name</label>
+                  <input
+                    type="text"
+                    value={aiMerchantName}
+                    onChange={(e) => setAiMerchantName(e.target.value)}
+                    placeholder="e.g. WhatsApp AI Studio"
+                  />
+                </div>
+                <div>
+                  <label className="label">
+                    ZapUPI Key (0% Fee Auto-Verify){session.ai?.hasZapUpiKey ? ` · Saved (${session.ai.zapUpiKeyMasked})` : ''}
+                  </label>
+                  <input
+                    type="password"
+                    value={aiZapUpiKey}
+                    onChange={(e) => setAiZapUpiKey(e.target.value)}
+                    placeholder={session.ai?.hasZapUpiKey ? 'Leave blank to keep saved key' : 'Enter your ZapUPI API key'}
+                  />
+                </div>
+              </div>
 
-          <div className="subpanel" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span className="muted" style={{ margin: 0 }}>
-              Review incoming UTRs, upload payment screenshots, and approve/reject payments in <strong>UPI Review</strong>.
-            </span>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setActiveTab('upi-review')}>
-              Open UPI Review →
-            </button>
-          </div>
+              <div className="subpanel" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="muted" style={{ margin: 0 }}>
+                  Review incoming UTRs, upload payment screenshots, and approve/reject payments in <strong>UPI Review</strong>.
+                </span>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setActiveTab('upi-review')}>
+                  Open UPI Review →
+                </button>
+              </div>
+            </>
+          )}
 
           {aiSpamBlockedSenders.length > 0 && (
             <div className="subpanel" style={{ marginBottom: 12 }}>

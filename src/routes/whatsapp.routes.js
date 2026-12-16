@@ -1,9 +1,11 @@
 import { Router } from 'express';
 import { createWhatsAppController } from '../controllers/whatsapp.controller.js';
+import { createAdminMiddleware } from '../middleware/auth.middleware.js';
 
 export const createWhatsAppRouter = (service) => {
   const router = Router();
   const ctrl = createWhatsAppController(service);
+  const requireAdmin = createAdminMiddleware();
 
   router.get('/status', ctrl.getStatus);
   router.post('/connect', ctrl.connect);
@@ -86,21 +88,21 @@ export const createWhatsAppRouter = (service) => {
   router.get('/workflows/catalog', ctrl.getWorkflowCatalog);
   router.get('/workflows/presets', ctrl.listWorkflowPresets);
   router.post('/spam-shield/unblock', ctrl.unblockSpamSender);
-  router.get('/payments', ctrl.listPayments);
-  router.get('/payments/ledger', ctrl.getPaymentLedger);
-  router.get('/payments/export.csv', ctrl.exportPaymentsCsv);
-  router.post('/payments/poll-now', ctrl.pollPaymentsNow);
-  router.get('/payments/mobikwik/status', ctrl.getMobiKwikStatus);
-  router.post('/payments/mobikwik/send-otp', ctrl.sendMobiKwikOtp);
-  router.post('/payments/mobikwik/verify-otp', ctrl.verifyMobiKwikOtp);
-  router.post('/payments/mobikwik/session', ctrl.setMobiKwikSession);
-  router.post('/payments/mobikwik/sync', ctrl.syncMobiKwikHistory);
-  router.delete('/payments/mobikwik/session', ctrl.disconnectMobiKwik);
-  router.post('/payments/send', ctrl.sendPaymentRequest);
-  router.post('/payments/:id/approve', ctrl.approvePayment);
-  router.post('/payments/:id/reject', ctrl.rejectPayment);
-  router.post('/payments/:id/refund', ctrl.refundPayment);
-  router.post('/payments/verify-screenshot', ctrl.verifyPaymentScreenshot);
+  router.get('/payments', requireAdmin, ctrl.listPayments);
+  router.get('/payments/ledger', requireAdmin, ctrl.getPaymentLedger);
+  router.get('/payments/export.csv', requireAdmin, ctrl.exportPaymentsCsv);
+  router.post('/payments/poll-now', requireAdmin, ctrl.pollPaymentsNow);
+  router.get('/payments/mobikwik/status', requireAdmin, ctrl.getMobiKwikStatus);
+  router.post('/payments/mobikwik/send-otp', requireAdmin, ctrl.sendMobiKwikOtp);
+  router.post('/payments/mobikwik/verify-otp', requireAdmin, ctrl.verifyMobiKwikOtp);
+  router.post('/payments/mobikwik/session', requireAdmin, ctrl.setMobiKwikSession);
+  router.post('/payments/mobikwik/sync', requireAdmin, ctrl.syncMobiKwikHistory);
+  router.delete('/payments/mobikwik/session', requireAdmin, ctrl.disconnectMobiKwik);
+  router.post('/payments/send', requireAdmin, ctrl.sendPaymentRequest);
+  router.post('/payments/:id/approve', requireAdmin, ctrl.approvePayment);
+  router.post('/payments/:id/reject', requireAdmin, ctrl.rejectPayment);
+  router.post('/payments/:id/refund', requireAdmin, ctrl.refundPayment);
+  router.post('/payments/verify-screenshot', requireAdmin, ctrl.verifyPaymentScreenshot);
   router.get('/workflows', ctrl.listWorkflows);
   router.post('/workflows', ctrl.saveWorkflow);
   router.put('/workflows/:id', ctrl.saveWorkflow);
