@@ -500,7 +500,7 @@ export class NemotronService {
       autoLanguageMatch: config.autoLanguageMatch !== false,
       upiId: String(config.upiId || '').trim(),
       merchantName: String(config.merchantName || '').trim(),
-      upiMode: config.upiMode === 'test' ? 'test' : 'real',
+      upiMode: config.upiMode === 'test' ? 'test' : config.upiMode === 'off' ? 'off' : 'real',
       hasZapUpiKey: Boolean(String(config.zapUpiKey || '').trim()),
       zapUpiKeyMasked: maskApiKey(String(config.zapUpiKey || '').trim()),
       paymentAutoConfirm: Boolean(config.paymentAutoConfirm),
@@ -835,10 +835,14 @@ export class NemotronService {
         updates.upiMode !== undefined
           ? updates.upiMode === 'test'
             ? 'test'
-            : 'real'
+            : updates.upiMode === 'off'
+              ? 'off'
+              : 'real'
           : current.upiMode === 'test'
             ? 'test'
-            : 'real',
+            : current.upiMode === 'off'
+              ? 'off'
+              : 'real',
       zapUpiKey:
         updates.zapUpiKey !== undefined
           ? updates.zapUpiKey === null || updates.zapUpiKey === ''

@@ -397,7 +397,7 @@ export default function App() {
     setAiAutoLanguageMatch(session.ai.autoLanguageMatch !== false);
     setAiUpiId(session.ai.upiId || '');
     setAiMerchantName(session.ai.merchantName || '');
-    setAiUpiMode(session.ai.upiMode === 'test' ? 'test' : 'real');
+    setAiUpiMode(session.ai.upiMode === 'test' ? 'test' : session.ai.upiMode === 'off' ? 'off' : 'real');
     setAiSpamShieldEnabled(session.ai.spamShieldEnabled !== false);
     setAiSpamBlockLinks(session.ai.spamBlockLinks !== false);
     setAiSpamBlockedSenders(Array.isArray(session.ai.spamBlockedSenders) ? session.ai.spamBlockedSenders : []);
@@ -2053,6 +2053,7 @@ export default function App() {
                   <select value={aiUpiMode} onChange={(e) => setAiUpiMode(e.target.value)}>
                     <option value="real">🟢 Real / Live UPI Payments</option>
                     <option value="test">🧪 Test / Sandbox Mode (No real charge)</option>
+                    <option value="off">⛔ Off (Disable Payment Services)</option>
                   </select>
                 </div>
                 <div>
@@ -2400,8 +2401,31 @@ export default function App() {
 
           <div className="template-row">
             <label className="label" style={{ margin: 0 }}>Knowledge Base / FAQs / Business Info (injected into context)</label>
-            <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
-              Import PDF / TXT
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  setAiKnowledgeBase(
+                    [
+                      'Business: WhatsApp AI Studio (https://www.whatsaapapiservice.in/)',
+                      'Support Hours: 9:00 AM - 8:00 PM IST (Mon-Sat)',
+                      'Plans & Pricing:',
+                      '- 15-Day Starter: ₹79 / 15 days (1 workspace, 150 AI msgs/day, 15 AI images/day, 100 campaign contacts)',
+                      '- Weekly Pro: ₹149 / 7 days (2 workspaces, 250 AI msgs/day, Visual Flow Builder, 150 campaign contacts)',
+                      '- Monthly Pro: ₹499 / 30 days (3 workspaces, 500 AI msgs/day, Flow Builder, API & Webhooks, 500 campaign contacts)',
+                      '- Monthly Business: ₹1,299 / 30 days (10 workspaces, 2,000 AI msgs/day, 2,000 campaign contacts, All Features)',
+                      'Key Features: 24/7 AI Auto-Reply, Media Vault (auto-send PDFs/images), Visual Flow Builder & Quick Menus, Paced 1-on-1 Campaigns (anti-ban), Chats & Leads CRM, Installable Cloud Desktop App (PWA, no .exe download), Passwordless WhatsApp OTP Sign-In.',
+                      'How to Start: Visit https://www.whatsaapapiservice.in/, sign up or sign in with WhatsApp OTP, scan the QR code in Device & Messaging, and enable AI Auto-Reply.',
+                    ].join('\n')
+                  );
+                  setFeedback({ type: 'success', text: 'Filled Knowledge Base with WhatsApp AI Studio site info. Click Save AI Settings to apply.' });
+                }}
+              >
+                Fill Site Info
+              </button>
+              <label className="btn btn-secondary btn-sm" style={{ cursor: 'pointer' }}>
+                Import PDF / TXT
               <input
                 type="file"
                 accept=".pdf,.txt,.md,.csv"
@@ -2422,7 +2446,8 @@ export default function App() {
                   });
                 }}
               />
-            </label>
+              </label>
+            </div>
           </div>
           <div className="kb-importer">
             <input

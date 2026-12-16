@@ -1231,6 +1231,9 @@ export class WhatsAppService {
       : assertDirectChatJid(toWhatsAppChatId(jidOrPhone));
 
     const fullCfg = this.nemotron.getConfig(tenantId);
+    if (!opts.mode && fullCfg.upiMode === 'off') {
+      return { disabled: true, reason: 'Payment services are turned off for this workspace.' };
+    }
     const effectiveMode = (opts.mode || fullCfg.upiMode) === 'test' ? 'test' : 'real';
     const isTest = effectiveMode === 'test';
     let checkoutUrl = String(opts.checkoutUrl || '').trim();
