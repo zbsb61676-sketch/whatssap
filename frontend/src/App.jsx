@@ -147,6 +147,7 @@ export default function App() {
   const [aiProvider, setAiProvider] = useState('nvidia');
   const [aiBaseUrl, setAiBaseUrl] = useState(PROVIDER_URLS.nvidia);
   const [aiModel, setAiModel] = useState('nvidia/nemotron-3-ultra-550b-a55b');
+  const [aiKeyMode, setAiKeyMode] = useState('shared');
   const [aiApiKey, setAiApiKey] = useState('');
   const [aiPersonaName, setAiPersonaName] = useState('');
   const [aiSystemPrompt, setAiSystemPrompt] = useState(
@@ -357,6 +358,7 @@ export default function App() {
     setAiProvider(session.ai.provider || 'nvidia');
     setAiBaseUrl(session.ai.baseUrl || PROVIDER_URLS.nvidia);
     setAiModel(session.ai.model || 'nvidia/nemotron-3-ultra-550b-a55b');
+    setAiKeyMode(session.ai.apiKeySource === 'tenant' || session.ai.allowSharedAiKey === false ? 'personal' : 'shared');
     setAiPersonaName(session.ai.personaName || '');
     setAiSystemPrompt(session.ai.systemPrompt || '');
     setAiKnowledgeBase(session.ai.knowledgeBase || '');
@@ -576,7 +578,9 @@ export default function App() {
     provider: aiProvider,
     baseUrl: aiBaseUrl,
     model: aiModel,
-    apiKey: aiApiKey.trim() || undefined,
+    ...(aiKeyMode === 'shared' && session.ai?.allowSharedAiKey !== false
+      ? { clearApiKey: true }
+      : { apiKey: aiApiKey.trim() || undefined }),
     personaName: aiPersonaName,
     systemPrompt: aiSystemPrompt,
     knowledgeBase: aiKnowledgeBase,
@@ -2177,7 +2181,7 @@ export default function App() {
 
             <div>
               <label className="label">
-                API Key{' '}
+                API Key Mode{' '}
                 {session.ai?.hasApiKey ? (
                   <span className="muted">
                     ({session.ai.apiKeySource === 'env' ? 'Using Shared Host Key' : `Personal: ${session.ai.apiKeyMasked}`})
@@ -2186,13 +2190,27 @@ export default function App() {
                   <span className="muted">(Personal Key Required)</span>
                 ) : null}
               </label>
-              <input
-                type="password"
-                value={aiApiKey}
-                onChange={(e) => setAiApiKey(e.target.value)}
-                placeholder={session.ai?.hasApiKey ? 'Leave blank to keep active key (or override)' : 'nvapi-... or sk-or-...'}
-              />
+              <select
+                value={session.ai?.allowSharedAiKey === false ? 'personal' : aiKeyMode}
+                disabled={session.ai?.allowSharedAiKey === false}
+                onChange={(e) => setAiKeyMode(e.target.value)}
+              >
+                <option value="shared">Shared Host Key (Included in Plan)</option>
+                <option value="personal">Personal API Key (BYO Key)</option>
+              </select>
             </div>
+
+            {(aiKeyMode === 'personal' || session.ai?.allowSharedAiKey === false) && (
+              <div>
+                <label className="label">Personal API Key</label>
+                <input
+                  type="password"
+                  value={aiApiKey}
+                  onChange={(e) => setAiApiKey(e.target.value)}
+                  placeholder={session.ai?.apiKeySource === 'tenant' ? 'Leave blank to keep saved key' : 'nvapi-... or sk-or-...'}
+                />
+              </div>
+            )}
 
             <div>
               <label className="label">Persona / Assistant Name</label>
