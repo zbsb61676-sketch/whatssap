@@ -70,8 +70,11 @@ const SCENES = [
 export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const [autoScrollPage, setAutoScrollPage] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const playerRef = useRef(null);
+  const sidebarRef = useRef(null);
+  const timelineRef = useRef(null);
 
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -94,10 +97,48 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
   useEffect(() => {
     if (!playing) return undefined;
     const timer = setTimeout(() => {
-      setIndex((prev) => (prev + 1) % SCENES.length);
+      setIndex((prev) => {
+        const next = (prev + 1) % SCENES.length;
+        if (autoScrollPage && next === 0 && typeof document !== 'undefined') {
+          const heroEl = document.querySelector('.lp-hero-section');
+          heroEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+        return next;
+      });
     }, SCENES[index].durationMs);
     return () => clearTimeout(timer);
-  }, [index, playing]);
+  }, [index, playing, autoScrollPage]);
+
+  // Automatically scroll active sidebar item & timeline tab into view inside their containers
+  useEffect(() => {
+    const sideBtn = sidebarRef.current?.children?.[index];
+    if (sideBtn && sidebarRef.current) {
+      const box = sidebarRef.current;
+      if (box.scrollWidth > box.clientWidth) {
+        box.scrollTo({
+          left: Math.max(0, sideBtn.offsetLeft - box.clientWidth / 2 + sideBtn.clientWidth / 2),
+          behavior: 'smooth',
+        });
+      }
+      if (box.scrollHeight > box.clientHeight) {
+        box.scrollTo({
+          top: Math.max(0, sideBtn.offsetTop - box.clientHeight / 2 + sideBtn.clientHeight / 2),
+          behavior: 'smooth',
+        });
+      }
+    }
+
+    const tabBtn = timelineRef.current?.children?.[index];
+    if (tabBtn && timelineRef.current) {
+      const box = timelineRef.current;
+      if (box.scrollWidth > box.clientWidth) {
+        box.scrollTo({
+          left: Math.max(0, tabBtn.offsetLeft - box.clientWidth / 2 + tabBtn.clientWidth / 2),
+          behavior: 'smooth',
+        });
+      }
+    }
+  }, [index]);
 
   const scene = SCENES[index];
 
@@ -142,6 +183,24 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
           <button
             type="button"
             className="btn btn-secondary btn-sm"
+            onClick={() => setAutoScrollPage((v) => !v)}
+            title="Automatically scroll down to Sign In after completing the tour"
+          >
+            {autoScrollPage ? 'Auto-Scroll: ON' : 'Auto-Scroll: OFF'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              document.querySelector('.lp-hero-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            title="Scroll smoothly to Sign In & Plans"
+          >
+            Sign In ↓
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
             onClick={toggleFullscreen}
             title="Toggle browser fullscreen"
           >
@@ -152,7 +211,7 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
 
       {/* Full-View Desktop Studio Frame: Mini Sidebar + Animated Page */}
       <div className="wt-studio-body">
-        <aside className="wt-mini-sidebar" aria-label="Studio pages">
+        <aside ref={sidebarRef} className="wt-mini-sidebar" aria-label="Studio pages">
           {SCENES.map((s, idx) => (
             <button
               key={s.id}
@@ -285,7 +344,7 @@ export default function WalkthroughPlayer({ onGetStarted, fullView = false }) {
       </div>
 
       {/* Bottom Progress Bar */}
-      <div className="wt-timeline" role="tablist">
+      <div ref={timelineRef} className="wt-timeline" role="tablist">
         {SCENES.map((s, idx) => (
           <button
             key={s.id}
