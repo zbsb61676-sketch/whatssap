@@ -1053,6 +1053,14 @@ export default function App() {
               </button>
             </div>
             <div className="legal-links" style={{ justifyContent: 'center', marginTop: 4 }}>
+              <a
+                className="link-btn"
+                href="https://chat.whatsapp.com/EjWP4FRGoCJHwFaDyrc3mQ"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Community
+              </a>
               <button type="button" className="link-btn" onClick={() => setLegalDoc('terms')}>Terms</button>
               <button type="button" className="link-btn" onClick={() => setLegalDoc('privacy')}>Privacy</button>
               <button type="button" className="link-btn" onClick={() => setLegalDoc('refund')}>Refunds</button>

@@ -199,6 +199,9 @@ export default function LandingPage({
               <a href="#pricing" onClick={(e) => { e.preventDefault(); navigateTo('home', 'pricing'); }}>Pricing</a>
               <a href="/use-cases" onClick={(e) => { e.preventDefault(); navigateTo('use-cases'); }}>Use Cases</a>
               <a href="/docs" onClick={(e) => { e.preventDefault(); navigateTo('docs'); }}>Docs</a>
+              <a href="https://chat.whatsapp.com/EjWP4FRGoCJHwFaDyrc3mQ" target="_blank" rel="noopener noreferrer">
+                Community
+              </a>
             </nav>
           )}
 
@@ -280,6 +283,14 @@ export default function LandingPage({
                 )}
                 <a href="#pricing" className="btn btn-secondary">
                   View Weekly &amp; Monthly Plans
+                </a>
+                <a
+                  href="https://chat.whatsapp.com/EjWP4FRGoCJHwFaDyrc3mQ"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn btn-secondary"
+                >
+                  Join WhatsApp Community
                 </a>
               </div>
 
@@ -750,6 +761,14 @@ export default function LandingPage({
               <div className="legal-links" style={{ marginTop: 0 }}>
                 <a className="link-btn" href="/docs" onClick={(e) => { e.preventDefault(); navigateTo('docs'); }}>Docs</a>
                 <a className="link-btn" href="/use-cases" onClick={(e) => { e.preventDefault(); navigateTo('use-cases'); }}>Use Cases</a>
+                <a
+                  className="link-btn"
+                  href="https://chat.whatsapp.com/EjWP4FRGoCJHwFaDyrc3mQ"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  WhatsApp Community
+                </a>
                 <button type="button" className="link-btn" onClick={() => onOpenLegal('terms')}>Terms of Service</button>
                 <button type="button" className="link-btn" onClick={() => onOpenLegal('privacy')}>Privacy Policy</button>
                 <button type="button" className="link-btn" onClick={() => onOpenLegal('refund')}>Refund Policy</button>
