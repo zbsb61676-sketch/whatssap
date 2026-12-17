@@ -882,10 +882,11 @@ export const createApp = (options = {}) => {
         const zapCfg = authService.getZapUpiConfig();
         if (zapCfg.configured) {
           const check = await zapUpi.checkOrderStatus({ zapKey: zapCfg.zapKey, orderId: order.orderId }).catch(() => null);
+          const paidAmt = check?.payAmount ?? check?.amount;
+          const isPaid = check ? (check.isPaid !== undefined ? check.isPaid === true : check.status.toLowerCase() === 'success') : false;
           if (
-            check &&
-            check.status.toLowerCase() === 'success' &&
-            (check.amount === null || check.amount >= order.expectedAmountInr)
+            isPaid &&
+            (paidAmt === null || paidAmt >= order.expectedAmountInr)
           ) {
             const paid = authService.markBillingOrderPaid(order.orderId, {
               txnId: check.txnId,
@@ -1007,13 +1008,15 @@ export const createApp = (options = {}) => {
     }
 
     // In live mode, also confirm via ZapUPI order-status API
-    const isTestOrder = environment === 'test' || order.environment === 'test';
+    const isTestOrder = order.environment === 'test';
     if (!isTestOrder && zapCfg.configured) {
       const verified = await zapUpi.checkOrderStatus({ zapKey: zapCfg.zapKey, orderId }).catch(() => null);
-      if (!verified || verified.status.toLowerCase() !== 'success') {
+      const verifiedPaid = verified ? (verified.isPaid !== undefined ? verified.isPaid === true : verified.status.toLowerCase() === 'success') : false;
+      if (!verifiedPaid) {
         return res.status(400).json({ status: false, error: 'Order status could not be verified with ZapUPI.' });
       }
-      if (verified.amount !== null && verified.amount < order.expectedAmountInr) {
+      const verifiedAmt = verified.payAmount ?? verified.amount;
+      if (verifiedAmt !== null && verifiedAmt < order.expectedAmountInr) {
         return res.status(400).json({ status: false, error: 'Verified order amount mismatch.' });
       }
     }

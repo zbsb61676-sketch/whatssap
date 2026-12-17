@@ -665,3 +665,51 @@ test('ZapUPI checkout, IP-verified webhook, order-status verification, and idemp
   assert.equal(meAfter.data.user.dailyMessageCap, 500);
   assert.equal(meAfter.data.user.maxTenants, 3);
 });
+
+test('ZapUpiService never marks Pending/unpaid orders as paid even when API wrapper status is success', async () => {
+  const { ZapUpiService } = await import('../src/services/zapupi.service.js');
+  const pendingNestedSvc = new ZapUpiService({
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          status: 'success',
+          message: 'Order fetched successfully',
+          data: { status: 'Pending', amount: '149.00', pay_amount: '0', utr: '' },
+        };
+      },
+    }),
+  });
+  const res1 = await pendingNestedSvc.checkOrderStatus({ zapKey: 'k', orderId: 'ORD_1' });
+  assert.equal(res1.isPaid, false);
+  assert.equal(res1.status, 'Pending');
+
+  const zeroPaySvc = new ZapUpiService({
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return { status: 'success', message: 'Order fetched', amount: '149.00', pay_amount: '0', utr: '' };
+      },
+    }),
+  });
+  const res2 = await zeroPaySvc.checkOrderStatus({ zapKey: 'k', orderId: 'ORD_2' });
+  assert.equal(res2.isPaid, false);
+
+  const paidNestedSvc = new ZapUpiService({
+    fetchFn: async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          status: 'success',
+          data: { status: 'Success', amount: '149.00', pay_amount: '149.00', txn_id: 'TX1', utr: '412345678901' },
+        };
+      },
+    }),
+  });
+  const res3 = await paidNestedSvc.checkOrderStatus({ zapKey: 'k', orderId: 'ORD_3' });
+  assert.equal(res3.isPaid, true);
+  assert.equal(res3.utr, '412345678901');
+});

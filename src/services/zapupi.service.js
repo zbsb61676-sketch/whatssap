@@ -81,13 +81,38 @@ export class ZapUpiService {
     });
 
     const data = await res.json().catch(() => ({}));
+    const nested = data?.data && typeof data.data === 'object' ? data.data : null;
+    const rawOrderStatus =
+      nested?.status ??
+      nested?.order_status ??
+      nested?.payment_status ??
+      nested?.txn_status ??
+      data?.order_status ??
+      data?.payment_status ??
+      data?.txn_status ??
+      data?.status ??
+      '';
+    const orderStatus = String(rawOrderStatus || '').trim();
+    const rawAmount = nested?.amount ?? data?.amount;
+    const rawPayAmount = nested?.pay_amount ?? data?.pay_amount;
+    const amount = rawAmount !== undefined && rawAmount !== null && rawAmount !== '' ? Number(rawAmount) : null;
+    const payAmount =
+      rawPayAmount !== undefined && rawPayAmount !== null && rawPayAmount !== '' ? Number(rawPayAmount) : null;
+    const txnId = String(nested?.txn_id ?? data?.txn_id ?? '').trim();
+    const utr = String(nested?.utr ?? data?.utr ?? '').trim();
+    const statusOk = ['success', 'paid', 'completed', 'captured'].includes(orderStatus.toLowerCase());
+    const hasPositivePay = payAmount !== null ? payAmount > 0 : false;
+    const hasPaymentProof = Boolean(utr) || hasPositivePay;
+    const isPaid = Boolean(res.ok && statusOk && (payAmount === null || payAmount > 0) && hasPaymentProof);
+
     return {
       httpOk: res.ok,
-      status: String(data?.status || ''),
-      amount: data?.amount !== undefined ? Number(data.amount) : null,
-      payAmount: data?.pay_amount !== undefined ? Number(data.pay_amount) : null,
-      txnId: data?.txn_id || '',
-      utr: data?.utr || '',
+      isPaid,
+      status: isPaid ? orderStatus : orderStatus.toLowerCase() === 'success' ? 'Pending' : orderStatus,
+      amount: Number.isFinite(amount) ? amount : null,
+      payAmount: Number.isFinite(payAmount) ? payAmount : null,
+      txnId,
+      utr,
       message: data?.message || '',
       raw: data,
     };

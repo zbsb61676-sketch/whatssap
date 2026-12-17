@@ -741,8 +741,9 @@ export class WhatsAppService {
       const zapStatus = String(zCheck.status || '').toLowerCase();
       const zapUtr = String(zCheck.utr || '').replace(/\D/g, '');
       const utrMatched = Boolean(extracted.utr && zapUtr && extracted.utr === zapUtr);
+      const zapIsPaid = zCheck.isPaid !== undefined ? zCheck.isPaid === true : zapStatus === 'success';
 
-      if (zapStatus === 'success' && (!zapUtr || utrMatched)) {
+      if (zapIsPaid && (!zapUtr || utrMatched)) {
         const marked = this.paymentVerify.markZapUpiVerified(cleanTenantId, zapOrderId, {
           utr: zapUtr || extracted.utr,
           txnId: zCheck.txnId,
@@ -1195,8 +1196,9 @@ export class WhatsAppService {
       orderId: existing.orderId || orderId,
     });
     const finalStatus = String(verified.status || status || '').toLowerCase();
-    const paidAmt = verified.amount ?? verified.payAmount ?? (amount !== null ? Number(amount) : Number(existing.baseAmount));
-    if (finalStatus !== 'success' || Number(paidAmt) < Number(existing.baseAmount) - 0.01) {
+    const paidAmt = verified.payAmount ?? verified.amount ?? (amount !== null ? Number(amount) : Number(existing.baseAmount));
+    const isVerifiedPaid = verified.isPaid !== undefined ? verified.isPaid === true : finalStatus === 'success';
+    if (!isVerifiedPaid || Number(paidAmt) < Number(existing.baseAmount) - 0.01) {
       return { verified: false, status: finalStatus, paidAmt };
     }
 
