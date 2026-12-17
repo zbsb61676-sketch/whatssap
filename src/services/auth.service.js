@@ -1604,6 +1604,39 @@ export class OwnerAuthService {
       .slice(0, limit);
   }
 
+  getAnalyticsConfig() {
+    const state = this.ensureStateShape();
+    const metaPixelId = String(state.settings?.metaPixelId ?? process.env.META_PIXEL_ID ?? '')
+      .trim()
+      .replace(/[^0-9a-zA-Z_-]/g, '')
+      .slice(0, 32);
+    const gaMeasurementId = String(state.settings?.gaMeasurementId ?? process.env.GA_MEASUREMENT_ID ?? '')
+      .trim()
+      .replace(/[^0-9a-zA-Z_-]/g, '')
+      .slice(0, 32);
+    return { metaPixelId, gaMeasurementId };
+  }
+
+  updateAnalyticsConfig({ metaPixelId, gaMeasurementId } = {}) {
+    const state = this.ensureStateShape();
+    state.settings = state.settings || {};
+    if (metaPixelId !== undefined) {
+      state.settings.metaPixelId = String(metaPixelId || '')
+        .trim()
+        .replace(/[^0-9a-zA-Z_-]/g, '')
+        .slice(0, 32);
+    }
+    if (gaMeasurementId !== undefined) {
+      state.settings.gaMeasurementId = String(gaMeasurementId || '')
+        .trim()
+        .replace(/[^0-9a-zA-Z_-]/g, '')
+        .slice(0, 32);
+    }
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return this.getAnalyticsConfig();
+  }
+
   getPublicStatus(req) {
     const user = this.resolveRequestUser(req);
     const zap = this.getZapUpiConfig();
@@ -1613,6 +1646,7 @@ export class OwnerAuthService {
       source: this.getSource(),
       signupEnabled: this.isSignupEnabled(),
       zapUpiEnabled: zap.configured,
+      analytics: this.getAnalyticsConfig(),
       user: user || null,
     };
   }

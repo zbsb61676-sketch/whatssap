@@ -13,6 +13,7 @@ import {
   ZapIcon,
 } from './Icons.jsx';
 import { usePwaInstall } from './hooks/usePwaInstall.js';
+import { trackAdEvent } from './analytics.js';
 
 const PublicSeoPages = lazy(() => import('./PublicSeoPages.jsx'));
 const WalkthroughPlayer = lazy(() => import('./WalkthroughPlayer.jsx'));
@@ -375,6 +376,7 @@ export default function LandingPage({
                         code: otpCode,
                         displayName: otpName,
                       });
+                      trackAdEvent('CompleteRegistration', { method: 'whatsapp_otp' });
                     } catch (err) {
                       setOtpStatus({ type: 'error', text: err.message });
                     } finally {

@@ -212,6 +212,22 @@ export const createApp = (options = {}) => {
   const probeRateLimit = options.disableAuthRateLimit
     ? (_req, _res, next) => next()
     : createAuthRateLimiter({ windowMs: 60 * 1000, maxAttempts: 6 });
+  const globalApiRateLimit = options.disableAuthRateLimit
+    ? (_req, _res, next) => next()
+    : createAuthRateLimiter({ windowMs: 60 * 1000, maxAttempts: options.apiRateLimitMax ?? 120 });
+
+  app.use('/api', (req, res, next) => {
+    const p = String(req.path || '');
+    if (
+      p === '/health' ||
+      p === '/billing/zapupi/webhook' ||
+      p.startsWith('/public/payments/bank-sms/') ||
+      p.startsWith('/public/zapupi/')
+    ) {
+      return next();
+    }
+    return globalApiRateLimit(req, res, next);
+  });
 
   app.get('/api/health', async (req, res) => {
     let proxyHost = null;
@@ -1267,11 +1283,20 @@ export const createApp = (options = {}) => {
   app.patch('/api/admin/settings', requireAuth, requireAdmin, (req, res, next) => {
     try {
       if (!authService) throw new ValidationError('Auth service disabled', 400);
+      let result = { signupEnabled: authService.isSignupEnabled(), ...authService.getAnalyticsConfig() };
       if (typeof req.body?.signupEnabled === 'boolean') {
-        const updated = authService.setSignupEnabled(req.body.signupEnabled);
-        return res.json({ status: true, data: updated });
+        result = { ...result, ...authService.setSignupEnabled(req.body.signupEnabled) };
       }
-      return res.json({ status: true, data: { signupEnabled: authService.isSignupEnabled() } });
+      if (req.body?.metaPixelId !== undefined || req.body?.gaMeasurementId !== undefined) {
+        result = {
+          ...result,
+          ...authService.updateAnalyticsConfig({
+            metaPixelId: req.body.metaPixelId,
+            gaMeasurementId: req.body.gaMeasurementId,
+          }),
+        };
+      }
+      return res.json({ status: true, data: result });
     } catch (error) {
       return next(error);
     }

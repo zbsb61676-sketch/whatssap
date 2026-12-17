@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
-import LandingPage from './LandingPage.jsx';
+const LandingPage = lazy(() => import('./LandingPage.jsx'));
+import { initAnalytics, trackAdEvent } from './analytics.js';
 const AdminPanel = lazy(() => import('./AdminPanel.jsx'));
 const CampaignsPanel = lazy(() => import('./CampaignsPanel.jsx'));
 const DeveloperPanel = lazy(() => import('./DeveloperPanel.jsx'));
@@ -107,6 +108,12 @@ export default function App() {
   const [backupCodesList, setBackupCodesList] = useState([]);
   const [secStatus, setSecStatus] = useState(null);
   const [authSessions, setAuthSessions] = useState([]);
+
+  useEffect(() => {
+    if (auth.analytics) {
+      initAnalytics(auth.analytics);
+    }
+  }, [auth.analytics]);
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
@@ -748,6 +755,7 @@ export default function App() {
           displayName: authDisplayName,
           password: authPassword,
         });
+        trackAdEvent('CompleteRegistration', { method: 'password' });
         if (reg?.defaultTenantId) {
           setTenantId(reg.defaultTenantId);
         }
@@ -767,7 +775,8 @@ export default function App() {
     const effectiveAuth = auth.loading ? { ...auth, configured: true } : auth;
     return (
       <>
-        <LandingPage
+        <Suspense fallback={<div className="card" style={{ margin: 24 }}>Loading WhatsApp AI Studio...</div>}>
+          <LandingPage
           auth={effectiveAuth}
           authMode={authMode}
           setAuthMode={setAuthMode}
@@ -792,6 +801,7 @@ export default function App() {
           requestPhoneOtpLogin={requestPhoneOtpLogin}
           verifyPhoneOtpLogin={verifyPhoneOtpLogin}
         />
+        </Suspense>
         <Suspense fallback={null}>
           <LegalModal docKey={legalDoc} onClose={() => setLegalDoc(null)} />
         </Suspense>

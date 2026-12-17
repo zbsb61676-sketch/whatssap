@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { trackAdEvent } from './analytics.js';
 
 export default function PlansPanel({
   user,
@@ -44,6 +45,11 @@ export default function PlansPanel({
         .then((res) => {
           setActiveOrder(res.order);
           if (res.order?.status === 'paid') {
+            trackAdEvent('Purchase', {
+              value: res.order.paidAmount ?? res.order.expectedAmountInr,
+              currency: 'INR',
+              transaction_id: res.order.orderId,
+            });
             setMessage(`Payment confirmed! ${res.order.planName} is now active.`);
           }
         })
@@ -58,6 +64,11 @@ export default function PlansPanel({
     try {
       const order = await createZapUpiOrder({ planId, customerMobile: mobile });
       setActiveOrder(order);
+      trackAdEvent('InitiateCheckout', {
+        value: order.amountInr,
+        currency: 'INR',
+        content_name: order.planName,
+      });
       if (order.paymentUrl) {
         window.open(order.paymentUrl, '_blank', 'noopener,noreferrer');
       }
@@ -79,6 +90,11 @@ export default function PlansPanel({
       const res = await checkZapUpiOrder(activeOrder.orderId);
       setActiveOrder(res.order);
       if (res.order?.status === 'paid') {
+        trackAdEvent('Purchase', {
+          value: res.order.paidAmount ?? res.order.expectedAmountInr,
+          currency: 'INR',
+          transaction_id: res.order.orderId,
+        });
         setMessage(`Payment verified! ${res.order.planName} is active now.`);
       } else {
         setMessage(`Order ${res.order.orderId} is currently "${res.order.status}". Waiting for ZapUPI confirmation.`);

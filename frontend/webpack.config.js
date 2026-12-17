@@ -95,6 +95,27 @@ export default (_env, argv) => {
       ? {
           splitChunks: {
             chunks: 'all',
+            cacheGroups: {
+              reactVendor: {
+                test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                name: 'vendor-react',
+                chunks: 'all',
+                priority: 30,
+              },
+              socketVendor: {
+                test: /[\\/]node_modules[\\/]socket\.io-client[\\/]/,
+                name: 'vendor-socket',
+                chunks: 'all',
+                priority: 20,
+              },
+              defaultVendors: {
+                test: /[\\/]node_modules[\\/]/,
+                name: 'vendor-libs',
+                chunks: 'all',
+                priority: 10,
+                reuseExistingChunk: true,
+              },
+            },
           },
           runtimeChunk: 'single',
         }

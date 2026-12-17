@@ -19,6 +19,8 @@ export default function AdminPanel({
   const [zapKeyInput, setZapKeyInput] = useState('');
   const [zapIpInput, setZapIpInput] = useState('72.61.225.127');
   const [zapEnforceIp, setZapEnforceIp] = useState(true);
+  const [metaPixelInput, setMetaPixelInput] = useState('');
+  const [gaIdInput, setGaIdInput] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -173,6 +175,44 @@ export default function AdminPanel({
                   {data.signupEnabled ? 'Signup Open' : 'Invite Only'}
                 </button>
               </div>
+            </div>
+          </div>
+
+          <div className="admin-create-form" style={{ marginBottom: 12 }}>
+            <h4>Ad Conversion Tracking (Meta Pixel &amp; Google Analytics 4)</h4>
+            <div className="split-inputs" style={{ marginTop: 6 }}>
+              <input
+                type="text"
+                placeholder="Meta Pixel ID (e.g. 123456789012345)"
+                value={metaPixelInput}
+                onChange={(e) => setMetaPixelInput(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder="Google Analytics 4 ID (e.g. G-XXXXXXXXXX)"
+                value={gaIdInput}
+                onChange={(e) => setGaIdInput(e.target.value)}
+              />
+            </div>
+            <div className="btn-row" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={busyId === 'save-analytics'}
+                onClick={() =>
+                  runAdminAction(
+                    'save-analytics',
+                    () =>
+                      adminUpdateSettings({
+                        metaPixelId: metaPixelInput.trim(),
+                        gaMeasurementId: gaIdInput.trim(),
+                      }),
+                    'Saved Meta Pixel & Google Analytics tracking IDs.'
+                  )
+                }
+              >
+                {busyId === 'save-analytics' ? 'Saving...' : 'Save Tracking IDs'}
+              </button>
             </div>
           </div>
 
