@@ -112,6 +112,7 @@ export default function LandingPage({
       });
       const json = await res.json().catch(() => ({}));
       const reply =
+        json?.data?.reply ||
         json?.data?.replyText ||
         'Plans start at ₹79 (15 days), ₹149 (Weekly), and ₹499 (Monthly). Sign up in 10 seconds with WhatsApp OTP!';
       setChatMsgs((prev) => [...prev, { role: 'bot', text: reply }]);
