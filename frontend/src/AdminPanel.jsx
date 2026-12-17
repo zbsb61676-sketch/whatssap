@@ -21,6 +21,10 @@ export default function AdminPanel({
   const [zapEnforceIp, setZapEnforceIp] = useState(true);
   const [metaPixelInput, setMetaPixelInput] = useState('');
   const [gaIdInput, setGaIdInput] = useState('');
+  const [coupons, setCoupons] = useState([]);
+  const [couponCodeInput, setCouponCodeInput] = useState('');
+  const [couponPctInput, setCouponPctInput] = useState(20);
+  const [couponMaxUsesInput, setCouponMaxUsesInput] = useState(100);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -41,7 +45,7 @@ export default function AdminPanel({
     setLoading(true);
     setError(null);
     try {
-      const [res, alertsRes, billRes] = await Promise.all([
+      const [res, alertsRes, billRes, couponRes] = await Promise.all([
         fetchAdminUsers(),
         fetchAdminAlerts
           ? fetchAdminAlerts().catch(() => ({ alerts: [], runtime: null }))
@@ -49,7 +53,11 @@ export default function AdminPanel({
         fetchAdminBilling
           ? fetchAdminBilling().catch(() => null)
           : Promise.resolve(null),
+        fetch('/api/admin/coupons', { credentials: 'include' })
+          .then((r) => r.json())
+          .catch(() => ({ data: [] })),
       ]);
+      setCoupons(Array.isArray(couponRes?.data) ? couponRes.data : []);
       setData(res);
       setAlertsData(alertsRes || { alerts: [], runtime: null });
       if (billRes) {
@@ -258,6 +266,88 @@ export default function AdminPanel({
               )}
             </div>
           )}
+
+          <div className="admin-create-form" style={{ marginBottom: 12 }}>
+            <h4>Promo &amp; Coupon Codes</h4>
+            <div className="split-inputs" style={{ marginTop: 6 }}>
+              <input
+                type="text"
+                placeholder="Code (e.g. LAUNCH20)"
+                value={couponCodeInput}
+                onChange={(e) => setCouponCodeInput(e.target.value.toUpperCase())}
+              />
+              <input
+                type="number"
+                min="1"
+                max="90"
+                placeholder="Discount %"
+                value={couponPctInput}
+                onChange={(e) => setCouponPctInput(e.target.value)}
+              />
+              <input
+                type="number"
+                min="1"
+                max="100000"
+                placeholder="Max uses"
+                value={couponMaxUsesInput}
+                onChange={(e) => setCouponMaxUsesInput(e.target.value)}
+              />
+            </div>
+            <div className="btn-row" style={{ marginTop: 8 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busyId === 'save-coupon' || !couponCodeInput.trim()}
+                onClick={() =>
+                  runAdminAction(
+                    'save-coupon',
+                    async () => {
+                      const r = await fetch('/api/admin/coupons', {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          code: couponCodeInput.trim(),
+                          discountPercent: Number(couponPctInput),
+                          maxUses: Number(couponMaxUsesInput),
+                        }),
+                      });
+                      const j = await r.json();
+                      if (!r.ok || j.status === false) throw new Error(j.error || 'Failed to save coupon');
+                      setCouponCodeInput('');
+                    },
+                    'Saved promo coupon code.'
+                  )
+                }
+              >
+                {busyId === 'save-coupon' ? 'Saving...' : 'Create / Update Coupon'}
+              </button>
+            </div>
+            {coupons.length > 0 && (
+              <div className="followup-list" style={{ marginTop: 8 }}>
+                {coupons.map((c) => (
+                  <div key={c.code} className="followup-item">
+                    <span>
+                      <code>{c.code}</code> · <strong>{c.discountPercent}% OFF</strong> · Used {c.usedCount}/{c.maxUses}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() =>
+                        runAdminAction(
+                          `del-coupon-${c.code}`,
+                          () => fetch(`/api/admin/coupons/${encodeURIComponent(c.code)}`, { method: 'DELETE', credentials: 'include' }),
+                          `Deleted coupon ${c.code}.`
+                        )
+                      }
+                    >
+                      Delete
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="admin-create-form">
             <div className="admin-user-top">

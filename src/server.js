@@ -43,7 +43,10 @@ httpServer.listen(PORT, HOST, async () => {
   }
 
   const expiryTimer = setInterval(() => {
-    const expiring = ownerAuthService.checkExpiringPlans();
+    const expiring = [
+      ...ownerAuthService.checkExpiringPlans(),
+      ...ownerAuthService.checkExpiringTrials(),
+    ];
     if (expiring.length > 0) {
       whatsappService.notifyExpiringPlanUsers(expiring).catch(() => {});
     }

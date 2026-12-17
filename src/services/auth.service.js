@@ -1485,6 +1485,117 @@ export class OwnerAuthService {
     return expiring;
   }
 
+  checkExpiringTrials(windowMs = 2 * 3600 * 1000) {
+    const state = this.ensureStateShape();
+    const nowMs = Date.now();
+    const expiring = [];
+    let mutated = false;
+
+    for (const record of Object.values(state.users || {})) {
+      if (!record || record.id === 'owner' || record.suspended) continue;
+      if ((record.planId && record.planId !== 'free') || !record.trialExpiresAt) continue;
+      const expMs = Date.parse(record.trialExpiresAt);
+      if (!Number.isFinite(expMs)) continue;
+      const remaining = expMs - nowMs;
+      if (remaining > 0 && remaining <= windowMs && record.trialExpiryNotifiedFor !== record.trialExpiresAt) {
+        record.trialExpiryNotifiedFor = record.trialExpiresAt;
+        mutated = true;
+        const ownedTenantIds = Object.entries(state.tenantOwners || {})
+          .filter(([, oid]) => oid === record.id)
+          .map(([tid]) => tid);
+        expiring.push({
+          userId: record.id,
+          username: record.username,
+          planId: 'free',
+          planName: '24-Hour Free Trial',
+          planExpiresAt: record.trialExpiresAt,
+          hoursRemaining: Math.max(1, Math.ceil(remaining / 3600000)),
+          ownedTenantIds,
+          isTrial: true,
+        });
+      }
+    }
+
+    if (mutated) {
+      this.persistStoredAuth(state);
+    }
+    return expiring;
+  }
+
+  listCoupons() {
+    const state = this.ensureStateShape();
+    return Object.values(state.coupons || {}).sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+  }
+
+  upsertCoupon({ code = '', discountPercent = 10, maxUses = 100, active = true } = {}) {
+    const cleanCode = String(code || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 20);
+    if (cleanCode.length < 3) {
+      throw new ValidationError('Coupon code must be at least 3 alphanumeric characters.', 400);
+    }
+    const pct = clampInt(discountPercent, 1, 90, 10);
+    const limit = clampInt(maxUses, 1, 100000, 100);
+    const state = this.ensureStateShape();
+    state.coupons = state.coupons || {};
+    const existing = state.coupons[cleanCode];
+    const now = new Date().toISOString();
+    const record = {
+      code: cleanCode,
+      discountPercent: pct,
+      maxUses: limit,
+      usedCount: Number(existing?.usedCount || 0),
+      active: active !== false,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+    state.coupons[cleanCode] = record;
+    state.updatedAt = now;
+    this.persistStoredAuth(state);
+    return record;
+  }
+
+  deleteCoupon(code = '') {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    const state = this.ensureStateShape();
+    if (!state.coupons?.[cleanCode]) {
+      throw new ValidationError('Coupon code not found.', 404);
+    }
+    delete state.coupons[cleanCode];
+    state.updatedAt = new Date().toISOString();
+    this.persistStoredAuth(state);
+    return { deleted: true, code: cleanCode };
+  }
+
+  applyCoupon(code = '', baseAmountInr = 0) {
+    const cleanCode = String(code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      throw new ValidationError('Enter a coupon code.', 400);
+    }
+    const state = this.ensureStateShape();
+    const coupon = state.coupons?.[cleanCode];
+    if (!coupon || coupon.active === false) {
+      throw new ValidationError('Invalid or inactive coupon code.', 400);
+    }
+    if (Number(coupon.usedCount || 0) >= Number(coupon.maxUses || 100)) {
+      throw new ValidationError('This coupon has reached its maximum usage limit.', 400);
+    }
+    const base = Math.max(1, Number(baseAmountInr || 0));
+    const discountAmountInr = Math.floor((base * coupon.discountPercent) / 100);
+    const finalAmountInr = Math.max(1, base - discountAmountInr);
+    return {
+      valid: true,
+      code: coupon.code,
+      discountPercent: coupon.discountPercent,
+      discountAmountInr,
+      finalAmountInr,
+    };
+  }
+
   requestPlanUpgrade(user, { planId, note = '' } = {}) {
     if (!user || user.role === 'admin') {
       throw new ValidationError('Standard user account required.', 400);
@@ -1604,6 +1715,9 @@ export class OwnerAuthService {
     order.environment = environment || order.environment;
     order.paidAt = new Date().toISOString();
     state.billingOrders[orderId] = order;
+    if (order.couponCode && state.coupons?.[order.couponCode]) {
+      state.coupons[order.couponCode].usedCount = Number(state.coupons[order.couponCode].usedCount || 0) + 1;
+    }
     state.updatedAt = order.paidAt;
     this.persistStoredAuth(state);
 

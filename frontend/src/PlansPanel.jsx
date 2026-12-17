@@ -16,6 +16,8 @@ export default function PlansPanel({
   const [plans, setPlans] = useState([]);
   const [orders, setOrders] = useState([]);
   const [mobile, setMobile] = useState('');
+  const [couponInput, setCouponInput] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState(null);
   const [note, setNote] = useState('');
   const [activeOrder, setActiveOrder] = useState(null);
   const [busyId, setBusyId] = useState(null);
@@ -62,7 +64,11 @@ export default function PlansPanel({
     setError(null);
     setMessage(null);
     try {
-      const order = await createZapUpiOrder({ planId, customerMobile: mobile });
+      const order = await createZapUpiOrder({
+        planId,
+        customerMobile: mobile,
+        ...(appliedCoupon?.code ? { couponCode: appliedCoupon.code } : {}),
+      });
       setActiveOrder(order);
       trackAdEvent('InitiateCheckout', {
         value: order.amountInr,
@@ -174,14 +180,52 @@ export default function PlansPanel({
       )}
 
       {user?.role !== 'admin' && zapUpiEnabled && (
-        <div style={{ marginBottom: 10, maxWidth: 320 }}>
-          <label className="label">UPI Mobile (optional, 10 digits)</label>
-          <input
-            type="tel"
-            value={mobile}
-            onChange={(e) => setMobile(e.target.value)}
-            placeholder="9876543210"
-          />
+        <div className="split-inputs" style={{ marginBottom: 12 }}>
+          <div>
+            <label className="label">UPI Mobile (optional, 10 digits)</label>
+            <input
+              type="tel"
+              value={mobile}
+              onChange={(e) => setMobile(e.target.value)}
+              placeholder="9876543210"
+            />
+          </div>
+          <div>
+            <label className="label">Promo / Coupon Code</label>
+            <div className="row" style={{ gap: 6 }}>
+              <input
+                type="text"
+                value={couponInput}
+                onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                placeholder="e.g. LAUNCH20"
+              />
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={async () => {
+                  setError(null);
+                  setMessage(null);
+                  try {
+                    const r = await fetch('/api/billing/validate-coupon', {
+                      method: 'POST',
+                      credentials: 'include',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ code: couponInput, planId: 'starter_15d' }),
+                    });
+                    const j = await r.json();
+                    if (!r.ok || j.status === false) throw new Error(j.error || 'Invalid coupon');
+                    setAppliedCoupon(j.data);
+                    setMessage(`Coupon ${j.data.code} applied: ${j.data.discountPercent}% OFF!`);
+                  } catch (err) {
+                    setAppliedCoupon(null);
+                    setError(err.message);
+                  }
+                }}
+              >
+                Apply
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -197,6 +241,10 @@ export default function PlansPanel({
       <div className="plans-grid">
         {plans.map((p) => {
           const isCurrent = user?.planId === p.id;
+          const discountedInr =
+            appliedCoupon && p.priceInr > 0
+              ? Math.max(1, p.priceInr - Math.floor((p.priceInr * appliedCoupon.discountPercent) / 100))
+              : p.priceInr;
           return (
             <div key={p.id} className={`plan-card ${isCurrent ? 'plan-card-active' : ''}`}>
               <div className="plan-card-top">
@@ -208,7 +256,12 @@ export default function PlansPanel({
                   <strong>Free</strong>
                 ) : (
                   <>
-                    <strong>₹{p.priceInr}</strong>{' '}
+                    <strong>₹{discountedInr}</strong>{' '}
+                    {appliedCoupon && discountedInr < p.priceInr && (
+                      <span className="muted" style={{ textDecoration: 'line-through', fontSize: 13 }}>
+                        ₹{p.priceInr}
+                      </span>
+                    )}{' '}
                     <span className="muted">
                       / {p.billingCycle === 'weekly' ? 'week' : p.billingCycle === 'monthly' ? 'month' : p.billingCycle} (${p.priceUsd})
                     </span>
@@ -234,7 +287,7 @@ export default function PlansPanel({
                       disabled={busyId === `zap-${p.id}`}
                       onClick={() => handleZapPay(p.id)}
                     >
-                      {busyId === `zap-${p.id}` ? 'Opening...' : `Pay ₹${p.priceInr} (ZapUPI)`}
+                      {busyId === `zap-${p.id}` ? 'Opening...' : `Pay ₹${discountedInr} (ZapUPI)`}
                     </button>
                   ) : (
                     <span className="muted" style={{ fontSize: 12 }}>Online payment unavailable</span>

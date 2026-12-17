@@ -713,3 +713,31 @@ test('ZapUpiService never marks Pending/unpaid orders as paid even when API wrap
   assert.equal(res3.isPaid, true);
   assert.equal(res3.utr, '412345678901');
 });
+
+test('Promo coupon codes apply discounts and checkExpiringTrials detects 2h trial reminders idempotently', async () => {
+  const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-coupon-'));
+  const authService = new OwnerAuthService({ sessionsBaseDir: baseDir, envPassword: '', envSecret: '' });
+  try {
+    authService.setupPassword('admin-pass-123');
+    const coupon = authService.upsertCoupon({ code: 'launch20', discountPercent: 20, maxUses: 5 });
+    assert.equal(coupon.code, 'LAUNCH20');
+    const applied = authService.applyCoupon('LAUNCH20', 79);
+    assert.equal(applied.discountAmountInr, 15);
+    assert.equal(applied.finalAmountInr, 64);
+
+    const reg = authService.registerUser({ username: 'trialuser', password: 'password123' });
+    const state = authService.ensureStateShape();
+    state.users[reg.user.id].trialExpiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    authService.persistStoredAuth(state);
+
+    const first = authService.checkExpiringTrials(2 * 3600 * 1000);
+    assert.equal(first.length, 1);
+    assert.equal(first[0].username, 'trialuser');
+    assert.equal(first[0].isTrial, true);
+
+    const second = authService.checkExpiringTrials(2 * 3600 * 1000);
+    assert.equal(second.length, 0);
+  } finally {
+    fs.rmSync(baseDir, { recursive: true, force: true });
+  }
+});

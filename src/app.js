@@ -832,6 +832,14 @@ export const createApp = (options = {}) => {
         throw new ValidationError('Select a paid Weekly or Monthly plan to pay via ZapUPI.', 400);
       }
 
+      let finalAmountInr = plan.priceInr;
+      let appliedCoupon = null;
+      const rawCoupon = String(req.body?.couponCode || '').trim();
+      if (rawCoupon) {
+        appliedCoupon = authService.applyCoupon(rawCoupon, plan.priceInr);
+        finalAmountInr = appliedCoupon.finalAmountInr;
+      }
+
       const zapCfg = authService.getZapUpiConfig();
       if (!zapCfg.configured) {
         throw new ValidationError('ZapUPI payment gateway is not configured yet. Use Request Plan or contact admin.', 400);
@@ -845,9 +853,9 @@ export const createApp = (options = {}) => {
       const created = await zapUpi.createOrder({
         zapKey: zapCfg.zapKey,
         orderId,
-        amount: plan.priceInr,
+        amount: finalAmountInr,
         customerMobile: req.body?.customerMobile,
-        remark: `${plan.name} | @${req.user.username}`,
+        remark: `${plan.name}${appliedCoupon ? ` (${appliedCoupon.code})` : ''} | @${req.user.username}`,
         webhookUrl: `${baseUrl}/api/billing/zapupi/webhook`,
         successUrl: `${baseUrl}/?payment=success&order_id=${encodeURIComponent(orderId)}`,
         failedUrl: `${baseUrl}/?payment=failed&order_id=${encodeURIComponent(orderId)}`,
@@ -860,7 +868,9 @@ export const createApp = (options = {}) => {
         planId: plan.id,
         planName: plan.name,
         billingCycle: plan.billingCycle,
-        expectedAmountInr: plan.priceInr,
+        expectedAmountInr: finalAmountInr,
+        couponCode: appliedCoupon?.code || '',
+        discountPercent: appliedCoupon?.discountPercent || 0,
         txnId: created.txnId,
         environment: created.environment,
         paymentUrl: created.paymentUrl,
@@ -1320,6 +1330,41 @@ export const createApp = (options = {}) => {
 
   app.delete('/api/admin/alerts', requireAuth, requireAdmin, (_req, res) => {
     res.json({ status: true, data: service?.alerts?.clearAlerts?.() ?? { cleared: true } });
+  });
+
+  app.post('/api/billing/validate-coupon', requireAuth, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Billing is unavailable when auth is disabled.', 400);
+      const planId = String(req.body?.planId || '').trim();
+      const plan = authService.listPlans().find((p) => p.id === planId) || { priceInr: 79 };
+      const result = authService.applyCoupon(req.body?.code, plan.priceInr);
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.get('/api/admin/coupons', requireAuth, requireAdmin, (_req, res) => {
+    res.json({ status: true, data: authService ? authService.listCoupons() : [] });
+  });
+
+  app.post('/api/admin/coupons', requireAuth, requireAdmin, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth service disabled', 400);
+      const created = authService.upsertCoupon(req.body ?? {});
+      return res.status(201).json({ status: true, data: created });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  app.delete('/api/admin/coupons/:code', requireAuth, requireAdmin, (req, res, next) => {
+    try {
+      if (!authService) throw new ValidationError('Auth service disabled', 400);
+      return res.json({ status: true, data: authService.deleteCoupon(req.params.code) });
+    } catch (error) {
+      return next(error);
+    }
   });
 
   app.get('/api/admin/billing', requireAuth, requireAdmin, (_req, res) => {
