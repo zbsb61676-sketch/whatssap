@@ -473,6 +473,12 @@ export class OwnerAuthService {
         : clampInt(record.campaignMaxRecipients, 1, 5000, activePlan.campaignMaxRecipients),
       allowSharedAiKey: record.allowSharedAiKey !== false,
       planFeatures: activePlan.allowedFeatures || { campaigns: false, workflows: false, developerApi: false },
+      trialExpiresAt: record.trialExpiresAt || null,
+      trialActive: Boolean(
+        activePlan.id === 'free' && record.trialExpiresAt && Date.now() < Date.parse(record.trialExpiresAt)
+      ),
+      referralCount: Number(record.referralCount || 0),
+      referredBy: record.referredBy || null,
       phoneVerified: Boolean(record.phoneVerified && record.recoveryPhone),
       recoveryPhoneMasked: record.recoveryPhone ? `+${String(record.recoveryPhone).slice(0, 2)}••••${String(record.recoveryPhone).slice(-4)}` : '',
       backupCodesRemaining: Array.isArray(record.backupCodeHashes) ? record.backupCodeHashes.length : 0,
@@ -766,7 +772,7 @@ export class OwnerAuthService {
     return candidate;
   }
 
-  createUserRecord({ username, password, displayName, quotas = {} }, { bypassSignupCheck = false } = {}) {
+  createUserRecord({ username, password, displayName, quotas = {}, referralCode = '', ref = '' }, { bypassSignupCheck = false } = {}) {
     if (!this.isConfigured()) {
       throw new ValidationError('Admin password must be configured before registering users.', 401);
     }
@@ -792,6 +798,11 @@ export class OwnerAuthService {
       chosenPlan.durationDays && chosenPlan.id !== 'free'
         ? new Date(Date.now() + chosenPlan.durationDays * 86400 * 1000).toISOString()
         : null;
+    const trialExpiresAt = chosenPlan.id === 'free' ? new Date(Date.now() + 24 * 3600 * 1000).toISOString() : null;
+
+    const cleanRef = normalizeUsername(referralCode || ref || '');
+    const validReferrer = cleanRef && cleanRef !== cleanUsername && state.users[cleanRef] ? state.users[cleanRef] : null;
+    const baseDailyCap = chosenPlan.id !== 'free' ? chosenPlan.dailyMessageCap : this.defaultUserDailyMsgCap;
 
     const record = {
       id: cleanUsername,
@@ -803,9 +814,12 @@ export class OwnerAuthService {
       planId: chosenPlan.id,
       planStartedAt: now,
       planExpiresAt,
+      trialExpiresAt,
       planRequest: null,
+      referredBy: validReferrer ? validReferrer.username : null,
+      referralCount: 0,
       maxTenants: clampInt(quotas.maxTenants, 1, 50, chosenPlan.id !== 'free' ? chosenPlan.maxTenants : this.defaultMaxTenantsPerUser),
-      dailyMessageCap: clampInt(quotas.dailyMessageCap, 0, 50000, chosenPlan.id !== 'free' ? chosenPlan.dailyMessageCap : this.defaultUserDailyMsgCap),
+      dailyMessageCap: clampInt(quotas.dailyMessageCap, 0, 50000, baseDailyCap + (validReferrer ? 15 : 0)),
       dailyImageCap: clampInt(quotas.dailyImageCap, 0, 5000, chosenPlan.id !== 'free' ? chosenPlan.dailyImageCap : this.defaultUserDailyImageCap),
       campaignMaxRecipients: clampInt(quotas.campaignMaxRecipients, 1, 5000, chosenPlan.campaignMaxRecipients),
       allowSharedAiKey:
@@ -813,6 +827,12 @@ export class OwnerAuthService {
       createdAt: now,
       updatedAt: now,
     };
+
+    if (validReferrer) {
+      validReferrer.referralCount = Number(validReferrer.referralCount || 0) + 1;
+      validReferrer.dailyMessageCap = Math.min(50000, Number(validReferrer.dailyMessageCap || 50) + 25);
+      validReferrer.updatedAt = now;
+    }
 
     const defaultTenantId = this.allocateDefaultWorkspaceId(state, cleanUsername);
     state.users[cleanUsername] = record;
@@ -1602,6 +1622,40 @@ export class OwnerAuthService {
       .filter((o) => o && (user.role === 'admin' || o.userId === user.id))
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
       .slice(0, limit);
+  }
+
+  getAdminAnalyticsSummary() {
+    const state = this.ensureStateShape();
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const orders = Object.values(state.billingOrders || {}).filter(Boolean);
+    const paidOrders = orders.filter((o) => o.status === 'paid');
+    const totalRevenueInr = paidOrders.reduce((acc, o) => acc + Number(o.paidAmount ?? o.expectedAmountInr ?? 0), 0);
+    const todayRevenueInr = paidOrders
+      .filter((o) => String(o.paidAt || o.createdAt || '').startsWith(todayPrefix))
+      .reduce((acc, o) => acc + Number(o.paidAmount ?? o.expectedAmountInr ?? 0), 0);
+    const users = Object.values(state.users || {}).filter((u) => u && u.id !== 'owner');
+    const paidUsersCount = users.filter((u) => u.planId && u.planId !== 'free').length;
+    const todaySignupsCount = users.filter((u) => String(u.createdAt || '').startsWith(todayPrefix)).length;
+    const referralsCount = users.filter((u) => Boolean(u.referredBy)).length;
+    const byPlanMap = new Map();
+    for (const o of paidOrders) {
+      const name = o.planName || o.planId || 'Plan';
+      const prev = byPlanMap.get(name) || { planName: name, revenueInr: 0, count: 0 };
+      prev.revenueInr += Number(o.paidAmount ?? o.expectedAmountInr ?? 0);
+      prev.count += 1;
+      byPlanMap.set(name, prev);
+    }
+    return {
+      totalRevenueInr: +totalRevenueInr.toFixed(2),
+      todayRevenueInr: +todayRevenueInr.toFixed(2),
+      paidOrdersCount: paidOrders.length,
+      pendingOrdersCount: orders.filter((o) => o.status !== 'paid').length,
+      totalUsersCount: users.length,
+      paidUsersCount,
+      todaySignupsCount,
+      referralsCount,
+      revenueByPlan: Array.from(byPlanMap.values()),
+    };
   }
 
   getAnalyticsConfig() {

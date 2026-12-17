@@ -185,6 +185,15 @@ export default function PlansPanel({
         </div>
       )}
 
+      {user?.trialActive && (
+        <div className="alert alert-success" style={{ marginBottom: 12 }}>
+          <span>
+            <strong>24-Hour Free Trial Active</strong> — Test AI replies now, then upgrade from ₹79 before{' '}
+            {new Date(user.trialExpiresAt).toLocaleString()}.
+          </span>
+        </div>
+      )}
+
       <div className="plans-grid">
         {plans.map((p) => {
           const isCurrent = user?.planId === p.id;
@@ -239,6 +248,34 @@ export default function PlansPanel({
           );
         })}
       </div>
+
+      {user?.username && (
+        <div className="security-box" style={{ marginTop: 14 }}>
+          <h3>Refer &amp; Earn Bonus AI Messages</h3>
+          <p className="muted" style={{ fontSize: 12.5, margin: '4px 0 8px' }}>
+            Share your invite link. When a friend signs up, you get <strong>+25 AI msgs/day</strong> and they get{' '}
+            <strong>+15 AI msgs/day</strong>! Total referrals: <strong>{user.referralCount || 0}</strong>
+          </p>
+          <div className="row">
+            <input
+              type="text"
+              readOnly
+              value={`${typeof window !== 'undefined' ? window.location.origin : 'https://www.whatsaapapiservice.in'}/?ref=${encodeURIComponent(user.username)}`}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                const link = `${window.location.origin}/?ref=${encodeURIComponent(user.username)}`;
+                navigator.clipboard?.writeText(link).catch(() => {});
+                setMessage('Referral link copied! Share it with friends to earn +25 AI msgs/day.');
+              }}
+            >
+              Copy Invite Link
+            </button>
+          </div>
+        </div>
+      )}
 
       {isAdmin && orders.length > 0 && (
         <div className="security-box">

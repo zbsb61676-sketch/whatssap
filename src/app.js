@@ -1335,6 +1335,7 @@ export const createApp = (options = {}) => {
         allowedIp: zap.allowedIp,
         enforceWebhookIp: zap.enforceWebhookIp,
         orders: authService.listBillingOrders(30),
+        summary: authService.getAdminAnalyticsSummary(),
       },
     });
   });

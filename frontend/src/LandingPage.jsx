@@ -87,6 +87,46 @@ export default function LandingPage({
   const [recBusy, setRecBusy] = useState(false);
   const [activePage, setActivePage] = useState(resolveRoutePage);
   const { canInstall, isStandalone, promptInstall } = usePwaInstall();
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatMsgs, setChatMsgs] = useState([
+    {
+      role: 'bot',
+      text: 'Hi! Ask me anything about WhatsApp AI Studio plans (starting ₹79), QR linking, or Desktop App setup.',
+    },
+  ]);
+
+  const sendLandingChat = async (e) => {
+    e.preventDefault();
+    const q = chatInput.trim();
+    if (!q || chatBusy) return;
+    setChatInput('');
+    setChatMsgs((prev) => [...prev, { role: 'user', text: q }]);
+    setChatBusy(true);
+    try {
+      const res = await fetch('/api/public/widget/tenant-101/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: q, visitorId: 'landing_visitor' }),
+      });
+      const json = await res.json().catch(() => ({}));
+      const reply =
+        json?.data?.replyText ||
+        'Plans start at ₹79 (15 days), ₹149 (Weekly), and ₹499 (Monthly). Sign up in 10 seconds with WhatsApp OTP!';
+      setChatMsgs((prev) => [...prev, { role: 'bot', text: reply }]);
+    } catch {
+      setChatMsgs((prev) => [
+        ...prev,
+        {
+          role: 'bot',
+          text: 'Plans start at ₹79 for 15 days! Click Start Free above or sign in with WhatsApp OTP to begin.',
+        },
+      ]);
+    } finally {
+      setChatBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -720,6 +760,46 @@ export default function LandingPage({
       </>
       )}
       </main>
+
+      {/* Floating Live AI Support Chat Widget */}
+      <div className="lp-chat-launcher">
+        {chatOpen && (
+          <div className="lp-chat-box" role="dialog" aria-label="Live AI Support Chat">
+            <div className="lp-chat-head">
+              <strong>WhatsApp AI Support</strong>
+              <button type="button" className="toast-close" onClick={() => setChatOpen(false)} aria-label="Close chat">
+                ×
+              </button>
+            </div>
+            <div className="lp-chat-body">
+              {chatMsgs.map((m, idx) => (
+                <div key={idx} className={`lp-bubble ${m.role === 'user' ? 'lp-bubble-out' : 'lp-bubble-in'}`}>
+                  {m.text}
+                </div>
+              ))}
+              {chatBusy && <div className="muted" style={{ fontSize: 12 }}>Typing...</div>}
+            </div>
+            <form className="lp-chat-form" onSubmit={sendLandingChat}>
+              <input
+                type="text"
+                placeholder="Ask about ₹79 plan, setup..."
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary btn-sm" disabled={chatBusy}>
+                Send
+              </button>
+            </form>
+          </div>
+        )}
+        <button
+          type="button"
+          className="btn btn-primary lp-chat-fab"
+          onClick={() => setChatOpen((v) => !v)}
+        >
+          {chatOpen ? 'Close Chat' : '💬 Ask AI'}
+        </button>
+      </div>
     </div>
   );
 }

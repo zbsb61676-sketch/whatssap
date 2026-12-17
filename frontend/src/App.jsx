@@ -110,6 +110,14 @@ export default function App() {
   const [authSessions, setAuthSessions] = useState([]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const ref = new URLSearchParams(window.location.search).get('ref');
+    if (ref && ref.trim()) {
+      window.localStorage.setItem('wa_studio_ref', ref.trim());
+    }
+  }, []);
+
+  useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', theme);
       window.localStorage.setItem('wa_studio_theme', theme);
@@ -750,10 +758,12 @@ export default function App() {
         if (authPassword !== authConfirmPassword) {
           throw new Error('Passwords do not match.');
         }
+        const savedRef = typeof window !== 'undefined' ? window.localStorage.getItem('wa_studio_ref') || '' : '';
         const reg = await registerUser({
           username: authUsername,
           displayName: authDisplayName,
           password: authPassword,
+          ...(savedRef ? { referralCode: savedRef } : {}),
         });
         trackAdEvent('CompleteRegistration', { method: 'password' });
         if (reg?.defaultTenantId) {

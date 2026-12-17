@@ -216,6 +216,49 @@ export default function AdminPanel({
             </div>
           </div>
 
+          {billingData?.summary && (
+            <div className="admin-create-form" style={{ marginBottom: 12 }}>
+              <h4>Revenue &amp; Growth Analytics</h4>
+              <div className="admin-stats-grid" style={{ marginTop: 8 }}>
+                <div className="stat-tile">
+                  <span className="stat-label">Total Revenue</span>
+                  <strong>₹{billingData.summary.totalRevenueInr}</strong>
+                </div>
+                <div className="stat-tile">
+                  <span className="stat-label">Today Revenue</span>
+                  <strong>₹{billingData.summary.todayRevenueInr}</strong>
+                </div>
+                <div className="stat-tile">
+                  <span className="stat-label">Paid / Total Users</span>
+                  <strong>{billingData.summary.paidUsersCount} / {billingData.summary.totalUsersCount}</strong>
+                </div>
+                <div className="stat-tile">
+                  <span className="stat-label">Today Signups · Referrals</span>
+                  <strong>{billingData.summary.todaySignupsCount} · {billingData.summary.referralsCount}</strong>
+                </div>
+              </div>
+              {Array.isArray(billingData.summary.revenueByPlan) && billingData.summary.revenueByPlan.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+                  {billingData.summary.revenueByPlan.map((row) => {
+                    const maxRev = Math.max(1, ...billingData.summary.revenueByPlan.map((r) => r.revenueInr));
+                    const pct = Math.max(8, Math.round((row.revenueInr / maxRev) * 100));
+                    return (
+                      <div key={row.planName} style={{ fontSize: 12 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 2 }}>
+                          <span>{row.planName} ({row.count} paid)</span>
+                          <strong>₹{row.revenueInr}</strong>
+                        </div>
+                        <div style={{ height: 6, borderRadius: 999, background: 'var(--surface-2)', overflow: 'hidden' }}>
+                          <div style={{ width: `${pct}%`, height: '100%', background: 'var(--accent)' }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="admin-create-form">
             <div className="admin-user-top">
               <h4>Health, Disconnect Alerts &amp; Plan Upgrade Requests ({alertsData.alerts?.length ?? 0})</h4>
