@@ -45,14 +45,20 @@ function renderLinesToPdfBuffer(lines) {
   return Buffer.from(pdf, 'utf8');
 }
 
-export function buildInvoicePdfBuffer(order, user = {}) {
+export function buildInvoicePdfBuffer(order, user = {}, branding = {}) {
   const amount = Number(order.paidAmount ?? order.expectedAmountInr ?? 0);
   const baseAmt = (amount / 1.18).toFixed(2);
   const gstAmt = (amount - Number(baseAmt)).toFixed(2);
   const issuedAt = order.paidAt || order.createdAt || new Date().toISOString();
+  const bizName = String(branding.invoiceBusinessName || '').trim() || 'WhatsApp AI Studio';
+  const bizAddress = String(branding.invoiceAddress || '').trim();
+  const bizTaxId = String(branding.invoiceTaxId || '').trim();
+  const bizFooter = String(branding.invoiceFooter || '').trim() || `Thank you for choosing ${bizName}!`;
 
   return renderLinesToPdfBuffer([
-    'WhatsApp AI Studio - Tax Invoice / Receipt',
+    `${bizName} - Tax Invoice / Receipt`,
+    ...(bizAddress ? [`Address            : ${bizAddress}`] : []),
+    ...(bizTaxId ? [`GST / Tax ID       : ${bizTaxId}`] : []),
     '------------------------------------------------------------',
     `Invoice / Order ID : ${order.orderId || '-'}`,
     `Status             : ${String(order.status || 'paid').toUpperCase()}`,
@@ -66,7 +72,7 @@ export function buildInvoicePdfBuffer(order, user = {}) {
     `GST (18% incl.)    : INR ${gstAmt}`,
     `Total Paid         : INR ${amount.toFixed(2)}`,
     '------------------------------------------------------------',
-    'Thank you for choosing WhatsApp AI Studio!',
+    bizFooter,
   ]);
 }
 

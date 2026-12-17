@@ -27,6 +27,7 @@ import {
 } from './Icons.jsx';
 import { useWhatsAppSocket } from './hooks/useWhatsAppSocket.js';
 import { usePwaInstall } from './hooks/usePwaInstall.js';
+import { INDUSTRY_STARTER_PACKS } from './industryPresets.js';
 
 const STATUS_META = {
   DISCONNECTED: { label: 'Disconnected', tone: 'neutral', hint: 'No active session. Click Connect to link a WhatsApp account.' },
@@ -214,6 +215,10 @@ export default function App() {
   const [aiSpamBlockLinks, setAiSpamBlockLinks] = useState(true);
   const [aiSpamBlockedSenders, setAiSpamBlockedSenders] = useState([]);
   const [aiVipVoiceName, setAiVipVoiceName] = useState('');
+  const [invBizName, setInvBizName] = useState('');
+  const [invAddress, setInvAddress] = useState('');
+  const [invTaxId, setInvTaxId] = useState('');
+  const [invFooter, setInvFooter] = useState('');
   const [aiFloodShieldEnabled, setAiFloodShieldEnabled] = useState(true);
   const [aiFloodMaxMessages, setAiFloodMaxMessages] = useState(8);
   const [aiFloodWindowSeconds, setAiFloodWindowSeconds] = useState(30);
@@ -417,6 +422,10 @@ export default function App() {
     setAiSpamBlockLinks(session.ai.spamBlockLinks !== false);
     setAiSpamBlockedSenders(Array.isArray(session.ai.spamBlockedSenders) ? session.ai.spamBlockedSenders : []);
     setAiVipVoiceName(session.ai.vipVoiceName || '');
+    setInvBizName(session.ai.invoiceBusinessName || '');
+    setInvAddress(session.ai.invoiceAddress || '');
+    setInvTaxId(session.ai.invoiceTaxId || '');
+    setInvFooter(session.ai.invoiceFooter || '');
     setAiFloodShieldEnabled(session.ai.floodShieldEnabled !== false);
     setAiFloodMaxMessages(session.ai.floodMaxMessages ?? 8);
     setAiFloodWindowSeconds(session.ai.floodWindowSeconds ?? 30);
@@ -652,6 +661,10 @@ export default function App() {
     spamShieldEnabled: aiSpamShieldEnabled,
     spamBlockLinks: aiSpamBlockLinks,
     vipVoiceName: aiVipVoiceName,
+    invoiceBusinessName: invBizName,
+    invoiceAddress: invAddress,
+    invoiceTaxId: invTaxId,
+    invoiceFooter: invFooter,
     floodShieldEnabled: aiFloodShieldEnabled,
     floodMaxMessages: Number(aiFloodMaxMessages),
     floodWindowSeconds: Number(aiFloodWindowSeconds),
@@ -1455,8 +1468,7 @@ export default function App() {
 
             {composerMode === 'text' && (
               <>
-
-            <div className="template-row">
+          <div className="template-row">
               <label className="label" style={{ margin: 0 }}>Message Text</label>
               <div className="btn-row">
                 {templates.length > 0 && (
@@ -2155,6 +2167,30 @@ export default function App() {
             </div>
           )}
 
+          <div className="subpanel" style={{ marginBottom: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <span className="label" style={{ margin: 0 }}>1-Click Industry Starter Packs</span>
+              <div className="btn-row">
+                {INDUSTRY_STARTER_PACKS.map((pack) => (
+                  <button
+                    key={pack.id}
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setAiPersonaName(pack.personaName);
+                      setAiSystemPrompt(pack.systemPrompt);
+                      setAiKeywordTriggers(pack.keywords);
+                      setAiKnowledgeBase(pack.knowledgeBase);
+                      setFeedback({ type: 'success', text: `Loaded "${pack.label}" starter pack! Click Save AI Settings to apply.` });
+                    }}
+                  >
+                    {pack.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
           <div className="ai-grid">
             {isAdmin && (
               <>
@@ -2426,6 +2462,36 @@ export default function App() {
             value={aiSystemPrompt}
             onChange={(e) => setAiSystemPrompt(e.target.value)}
           />
+
+          <div className="subpanel" style={{ marginBottom: 12 }}>
+            <span className="label">Custom PDF Invoice Branding</span>
+            <div className="ai-grid" style={{ marginTop: 6 }}>
+              <input
+                type="text"
+                value={invBizName}
+                onChange={(e) => setInvBizName(e.target.value)}
+                placeholder="Business Name (e.g. Sharma Clinic)"
+              />
+              <input
+                type="text"
+                value={invTaxId}
+                onChange={(e) => setInvTaxId(e.target.value)}
+                placeholder="GST / Tax ID (optional)"
+              />
+              <input
+                type="text"
+                value={invAddress}
+                onChange={(e) => setInvAddress(e.target.value)}
+                placeholder="Business Address"
+              />
+              <input
+                type="text"
+                value={invFooter}
+                onChange={(e) => setInvFooter(e.target.value)}
+                placeholder="Invoice Footer Note"
+              />
+            </div>
+          </div>
 
           <div className="template-row">
             <label className="label" style={{ margin: 0 }}>Knowledge Base / FAQs / Business Info (injected into context)</label>

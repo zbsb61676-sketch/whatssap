@@ -681,7 +681,10 @@ export const createApp = (options = {}) => {
       if (order.status !== 'paid') {
         throw new ValidationError('Invoice is only available for paid orders.', 400);
       }
-      const pdfBuffer = buildInvoicePdfBuffer(order, req.user);
+      const owned = authService ? authService.listOwnedTenantIds(req.user) : [];
+      const brandTid = owned[0] || 'tenant-101';
+      const brandCfg = service?.nemotron?.getConfig ? service.nemotron.getConfig(brandTid) : {};
+      const pdfBuffer = buildInvoicePdfBuffer(order, req.user, brandCfg);
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `attachment; filename="invoice_${order.orderId}.pdf"`);
       return res.send(pdfBuffer);

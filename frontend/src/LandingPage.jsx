@@ -45,6 +45,30 @@ const FAQ_ITEMS = [
   },
 ];
 
+const LANG_COPY = {
+  en: {
+    eyebrow: 'Installable Cloud Desktop App · WhatsApp OTP Sign-In',
+    h1: 'Visual WhatsApp Flows, AI Agents & Instant OTP Access',
+    sub: 'Sign in with your WhatsApp number in seconds. Build n8n-style node workflows, send Polls & Quick Menus, control any chat from Self-Chat, sync leads to Google Sheets, and protect every login with live IP & device alerts.',
+    ctaOtp: 'Sign In with WhatsApp OTP',
+    ctaPlans: 'View 15-Day, Weekly & Monthly Plans',
+  },
+  hinglish: {
+    eyebrow: 'Cloud Desktop App · 10-Second WhatsApp OTP Login',
+    h1: 'Apne WhatsApp ko 24/7 Smart AI Sales & Support Agent Banayein',
+    sub: 'Sirf QR scan karein aur 24/7 AI Auto-Reply, Interactive Quick Menus, PDF Brochures aur Anti-Ban Campaigns chalayein. Koi .exe download nahi — seedha Chrome/Edge se Desktop App install karein!',
+    ctaOtp: 'WhatsApp OTP se Login Karein',
+    ctaPlans: '₹79 se Plans Dekhein',
+  },
+  hi: {
+    eyebrow: 'क्लाउड डेस्कटॉप ऐप · व्हाट्सएप OTP लॉगिन',
+    h1: 'अपने व्हाट्सएप को 24/7 स्मार्ट AI सेल्स और सपोर्ट एजेंट बनाएं',
+    sub: 'बस QR कोड स्कैन करें और 24/7 AI ऑटो-रिप्लाई, क्विक मेनू, PDF ब्रोशर और एंटी-बैन कैंपेन चलाएं। बिना किसी .exe डाउनलोड के सीधे डेस्कटॉप ऐप इंस्टॉल करें।',
+    ctaOtp: 'व्हाट्सएप OTP से साइन इन करें',
+    ctaPlans: '₹79 से प्लान देखें',
+  },
+};
+
 export default function LandingPage({
   auth,
   authMode,
@@ -86,6 +110,8 @@ export default function LandingPage({
   const [recStatus, setRecStatus] = useState(null);
   const [recBusy, setRecBusy] = useState(false);
   const [activePage, setActivePage] = useState(resolveRoutePage);
+  const [lang, setLang] = useState('en');
+  const tCopy = LANG_COPY[lang] || LANG_COPY.en;
   const { canInstall, isStandalone, promptInstall } = usePwaInstall();
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState('');
@@ -206,6 +232,16 @@ export default function LandingPage({
           )}
 
           <div className="lp-nav-actions">
+            <select
+              aria-label="Landing page language"
+              value={lang}
+              onChange={(e) => setLang(e.target.value)}
+              style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+            >
+              <option value="en">EN</option>
+              <option value="hinglish">Hinglish</option>
+              <option value="hi">हिंदी</option>
+            </select>
             {canInstall && !isStandalone && (
               <button
                 type="button"
@@ -262,11 +298,9 @@ export default function LandingPage({
         <div className="lp-hero-grid">
           {auth.configured && (
             <div className="lp-hero-copy">
-              <span className="lp-eyebrow">Installable Cloud Desktop App · WhatsApp OTP Sign-In</span>
-              <h1>Visual WhatsApp Flows, AI Agents &amp; Instant OTP Access</h1>
-              <p className="lp-subtitle">
-                Sign in with your WhatsApp number in seconds. Build n8n-style node workflows, send Polls &amp; Quick Menus, control any chat from Self-Chat, sync leads to Google Sheets, and protect every login with live IP &amp; device alerts.
-              </p>
+              <span className="lp-eyebrow">{tCopy.eyebrow}</span>
+              <h1>{tCopy.h1}</h1>
+              <p className="lp-subtitle">{tCopy.sub}</p>
 
               <div className="lp-cta-row">
                 {canRegister && (
@@ -278,11 +312,11 @@ export default function LandingPage({
                       jumpToAuth('login');
                     }}
                   >
-                    Sign In with WhatsApp OTP
+                    {tCopy.ctaOtp}
                   </button>
                 )}
                 <a href="#pricing" className="btn btn-secondary">
-                  View Weekly &amp; Monthly Plans
+                  {tCopy.ctaPlans}
                 </a>
                 <a
                   href="https://chat.whatsapp.com/EjWP4FRGoCJHwFaDyrc3mQ"

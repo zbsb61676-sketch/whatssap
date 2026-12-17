@@ -527,6 +527,10 @@ export class NemotronService {
       apiKeyMasked: source === 'env' ? 'Shared Server Key' : maskApiKey(apiKey),
       apiKeySource: source,
       allowSharedAiKey,
+      invoiceBusinessName: String(config.invoiceBusinessName || '').trim(),
+      invoiceAddress: String(config.invoiceAddress || '').trim(),
+      invoiceTaxId: String(config.invoiceTaxId || '').trim(),
+      invoiceFooter: String(config.invoiceFooter || '').trim(),
     };
   }
 
@@ -867,6 +871,22 @@ export class NemotronService {
             ? ''
             : String(updates.bankSmsSecret).trim().slice(0, 128)
           : String(current.bankSmsSecret || ''),
+      invoiceBusinessName:
+        updates.invoiceBusinessName !== undefined
+          ? String(updates.invoiceBusinessName || '').trim().slice(0, 100)
+          : String(current.invoiceBusinessName || ''),
+      invoiceAddress:
+        updates.invoiceAddress !== undefined
+          ? String(updates.invoiceAddress || '').trim().slice(0, 180)
+          : String(current.invoiceAddress || ''),
+      invoiceTaxId:
+        updates.invoiceTaxId !== undefined
+          ? String(updates.invoiceTaxId || '').trim().slice(0, 48)
+          : String(current.invoiceTaxId || ''),
+      invoiceFooter:
+        updates.invoiceFooter !== undefined
+          ? String(updates.invoiceFooter || '').trim().slice(0, 160)
+          : String(current.invoiceFooter || ''),
       spamShieldEnabled:
         updates.spamShieldEnabled !== undefined
           ? Boolean(updates.spamShieldEnabled)
