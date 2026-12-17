@@ -110,12 +110,6 @@ export default function App() {
   const [authSessions, setAuthSessions] = useState([]);
 
   useEffect(() => {
-    if (auth.analytics) {
-      initAnalytics(auth.analytics);
-    }
-  }, [auth.analytics]);
-
-  useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', theme);
       window.localStorage.setItem('wa_studio_theme', theme);
@@ -358,6 +352,12 @@ export default function App() {
     refreshStatus,
     refreshTenants,
   } = useWhatsAppSocket(tenantId);
+
+  useEffect(() => {
+    if (auth?.analytics) {
+      initAnalytics(auth.analytics);
+    }
+  }, [auth?.analytics]);
 
   useEffect(() => {
     if (!session.ai) return;
