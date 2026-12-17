@@ -219,6 +219,21 @@ export default function App() {
   const [invAddress, setInvAddress] = useState('');
   const [invTaxId, setInvTaxId] = useState('');
   const [invFooter, setInvFooter] = useState('');
+  const [sheetsWebhookUrl, setSheetsWebhookUrl] = useState('');
+  const [adAttrRules, setAdAttrRules] = useState('');
+  const [autoNudgeEnabled, setAutoNudgeEnabled] = useState(false);
+  const [autoNudgeHours, setAutoNudgeHours] = useState(3);
+  const [autoNudgeMessage, setAutoNudgeMessage] = useState('');
+  const [cartEnabled, setCartEnabled] = useState(false);
+  const [reviewCollectorEnabled, setReviewCollectorEnabled] = useState(false);
+  const [googleReviewUrl, setGoogleReviewUrl] = useState('');
+  const [reviewDelayHours, setReviewDelayHours] = useState(0);
+  const [handoffSummaryEnabled, setHandoffSummaryEnabled] = useState(false);
+  const [ownerAlertPhone, setOwnerAlertPhone] = useState('');
+  const [analyticsData, setAnalyticsData] = useState(null);
+  const [feeReminders, setFeeReminders] = useState([]);
+  const [feeForm, setFeeForm] = useState({ customerName: '', phone: '', amount: '', dueDate: '', note: '' });
+  const [assignAgentInput, setAssignAgentInput] = useState('');
   const [aiFloodShieldEnabled, setAiFloodShieldEnabled] = useState(true);
   const [aiFloodMaxMessages, setAiFloodMaxMessages] = useState(8);
   const [aiFloodWindowSeconds, setAiFloodWindowSeconds] = useState(30);
@@ -426,6 +441,17 @@ export default function App() {
     setInvAddress(session.ai.invoiceAddress || '');
     setInvTaxId(session.ai.invoiceTaxId || '');
     setInvFooter(session.ai.invoiceFooter || '');
+    setSheetsWebhookUrl(session.ai.googleSheetsWebhookUrl || '');
+    setAdAttrRules(session.ai.adAttributionRules || '');
+    setAutoNudgeEnabled(Boolean(session.ai.autoNudgeEnabled));
+    setAutoNudgeHours(session.ai.autoNudgeHours ?? 3);
+    setAutoNudgeMessage(session.ai.autoNudgeMessage || '');
+    setCartEnabled(Boolean(session.ai.cartEnabled));
+    setReviewCollectorEnabled(Boolean(session.ai.reviewCollectorEnabled));
+    setGoogleReviewUrl(session.ai.googleReviewUrl || '');
+    setReviewDelayHours(session.ai.reviewDelayHours ?? 0);
+    setHandoffSummaryEnabled(Boolean(session.ai.handoffSummaryEnabled));
+    setOwnerAlertPhone(session.ai.ownerAlertPhone || '');
     setAiFloodShieldEnabled(session.ai.floodShieldEnabled !== false);
     setAiFloodMaxMessages(session.ai.floodMaxMessages ?? 8);
     setAiFloodWindowSeconds(session.ai.floodWindowSeconds ?? 30);
@@ -665,6 +691,17 @@ export default function App() {
     invoiceAddress: invAddress,
     invoiceTaxId: invTaxId,
     invoiceFooter: invFooter,
+    googleSheetsWebhookUrl: sheetsWebhookUrl,
+    adAttributionRules: adAttrRules,
+    autoNudgeEnabled,
+    autoNudgeHours: Number(autoNudgeHours) || 3,
+    autoNudgeMessage,
+    cartEnabled,
+    reviewCollectorEnabled,
+    googleReviewUrl,
+    reviewDelayHours: Number(reviewDelayHours) || 0,
+    handoffSummaryEnabled,
+    ownerAlertPhone,
     floodShieldEnabled: aiFloodShieldEnabled,
     floodMaxMessages: Number(aiFloodMaxMessages),
     floodWindowSeconds: Number(aiFloodWindowSeconds),
@@ -2493,6 +2530,135 @@ export default function App() {
             </div>
           </div>
 
+          <div className="subpanel" style={{ marginBottom: 12 }}>
+            <span className="label">Growth &amp; Conversion Suite (Sheets Sync, Cart, Reviews, Nudge, Handoff)</span>
+            <div className="ai-grid" style={{ marginTop: 6 }}>
+              <div>
+                <label className="label">Google Sheets Webhook URL (Apps Script)</label>
+                <div className="btn-row">
+                  <input
+                    type="url"
+                    value={sheetsWebhookUrl}
+                    onChange={(e) => setSheetsWebhookUrl(e.target.value)}
+                    placeholder="https://script.google.com/macros/s/.../exec"
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      runAction('sync-sheets', async () => {
+                        await api(`/api/tenants/${tenantId}/leads/sync-sheets`, {
+                          method: 'POST',
+                          body: JSON.stringify({ webhookUrl: sheetsWebhookUrl }),
+                        });
+                        setFeedback({ type: 'success', text: 'Leads synced to Google Sheets!' });
+                      })
+                    }
+                  >
+                    Sync Now
+                  </button>
+                </div>
+              </div>
+              <div>
+                <label className="label">Ad Attribution Rules (keyword=Source per line)</label>
+                <textarea
+                  rows={2}
+                  value={adAttrRules}
+                  onChange={(e) => setAdAttrRules(e.target.value)}
+                  placeholder={'reel=Instagram Reel\nfb=Facebook Ad'}
+                />
+              </div>
+              <div>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={cartEnabled}
+                    onChange={(e) => setCartEnabled(e.target.checked)}
+                  />
+                  <span>Interactive WhatsApp Order Cart (menu / 1,2 / checkout)</span>
+                </label>
+                <label className="check-row" style={{ marginTop: 6 }}>
+                  <input
+                    type="checkbox"
+                    checked={handoffSummaryEnabled}
+                    onChange={(e) => setHandoffSummaryEnabled(e.target.checked)}
+                  />
+                  <span>AI Smart Handoff Summary on Human Takeover</span>
+                </label>
+                {handoffSummaryEnabled && (
+                  <input
+                    type="text"
+                    value={ownerAlertPhone}
+                    onChange={(e) => setOwnerAlertPhone(e.target.value)}
+                    placeholder="Owner WhatsApp Phone (blank = self-chat)"
+                    style={{ marginTop: 6 }}
+                  />
+                )}
+              </div>
+              <div>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={autoNudgeEnabled}
+                    onChange={(e) => setAutoNudgeEnabled(e.target.checked)}
+                  />
+                  <span>Smart Unanswered-Lead Nudge</span>
+                </label>
+                {autoNudgeEnabled && (
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    <input
+                      type="number"
+                      min="1"
+                      max="48"
+                      value={autoNudgeHours}
+                      onChange={(e) => setAutoNudgeHours(e.target.value)}
+                      style={{ width: 70 }}
+                      title="Delay hours"
+                    />
+                    <input
+                      type="text"
+                      value={autoNudgeMessage}
+                      onChange={(e) => setAutoNudgeMessage(e.target.value)}
+                      placeholder="Follow-up nudge message..."
+                      style={{ flex: 1 }}
+                    />
+                  </div>
+                )}
+              </div>
+              <div>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={reviewCollectorEnabled}
+                    onChange={(e) => setReviewCollectorEnabled(e.target.checked)}
+                  />
+                  <span>Auto Google-Review Collector (after Converted)</span>
+                </label>
+                {reviewCollectorEnabled && (
+                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                    <input
+                      type="url"
+                      value={googleReviewUrl}
+                      onChange={(e) => setGoogleReviewUrl(e.target.value)}
+                      placeholder="https://g.page/r/.../review"
+                      style={{ flex: 1 }}
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      max="72"
+                      value={reviewDelayHours}
+                      onChange={(e) => setReviewDelayHours(e.target.value)}
+                      style={{ width: 70 }}
+                      title="Delay hours"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div className="template-row">
             <label className="label" style={{ margin: 0 }}>Knowledge Base / FAQs / Business Info (injected into context)</label>
             <div className="btn-row">
@@ -3383,7 +3549,17 @@ export default function App() {
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => runAction('refresh-chats', () => refreshStatus(tenantId))}
+              onClick={() =>
+                runAction('refresh-chats', async () => {
+                  await refreshStatus(tenantId);
+                  const [ana, rem] = await Promise.all([
+                    api(`/api/tenants/${tenantId}/analytics`).catch(() => null),
+                    api(`/api/tenants/${tenantId}/fee-reminders`).catch(() => null),
+                  ]);
+                  if (ana?.data) setAnalyticsData(ana.data);
+                  if (Array.isArray(rem?.data)) setFeeReminders(rem.data);
+                })
+              }
             >
               Refresh
             </button>
@@ -3458,6 +3634,34 @@ export default function App() {
           </div>
         )}
 
+        {analyticsData && (
+          <div className="subpanel" style={{ marginBottom: 12 }}>
+            <span className="label">AI ROI &amp; Funnel Analytics</span>
+            <div className="stats-grid" style={{ marginTop: 6 }}>
+              <div className="stat-tile">
+                <span className="stat-label">Est. Time Saved</span>
+                <strong className="stat-value">{analyticsData.estimatedHoursSaved}h</strong>
+              </div>
+              <div className="stat-tile">
+                <span className="stat-label">Conversion Rate</span>
+                <strong className="stat-value">{analyticsData.conversionRatePct}%</strong>
+              </div>
+              <div className="stat-tile">
+                <span className="stat-label">Top Sources</span>
+                <strong className="stat-value" style={{ fontSize: 12 }}>
+                  {(analyticsData.sourceBreakdown || []).slice(0, 3).map((s) => `${s.source}:${s.count}`).join(' · ') || 'Direct'}
+                </strong>
+              </div>
+              <div className="stat-tile">
+                <span className="stat-label">Agent Load</span>
+                <strong className="stat-value" style={{ fontSize: 12 }}>
+                  {(analyticsData.agentBreakdown || []).slice(0, 3).map((a) => `${a.agent}:${a.count}`).join(' · ') || 'Unassigned'}
+                </strong>
+              </div>
+            </div>
+          </div>
+        )}
+
         <div className="chat-viewer-grid">
           <div className="chat-list-pane">
             <input
@@ -3516,6 +3720,8 @@ export default function App() {
                           {c.leadStage.replace('_', ' ')}
                         </span>
                       )}
+                      {c.leadSource && <span className="mini-pill">{c.leadSource}</span>}
+                      {c.assignedTo && <span className="mini-pill mini-polite">@{c.assignedTo}</span>}
                       {c.urgentFlag && <span className="mini-pill mini-savage">Urgent</span>}
                       {c.optedOut && <span className="mini-pill mini-paused">Opted Out</span>}
                       {c.isVip && <span className="mini-pill mini-polite">VIP Polite</span>}
@@ -3567,6 +3773,29 @@ export default function App() {
                       <option value="converted">Lead: Converted</option>
                       <option value="archived">Lead: Archived</option>
                     </select>
+                    <input
+                      type="text"
+                      value={assignAgentInput}
+                      onChange={(e) => setAssignAgentInput(e.target.value)}
+                      placeholder={contacts.find((c) => c.jid === selectedChatJid)?.assignedTo ? `Agent: ${contacts.find((c) => c.jid === selectedChatJid).assignedTo}` : 'Assign agent...'}
+                      style={{ width: 120 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        runAction('assign-agent', async () => {
+                          await api(`/api/tenants/${tenantId}/chats/tag-assign`, {
+                            method: 'POST',
+                            body: JSON.stringify({ jid: selectedChatJid, assignedTo: assignAgentInput }),
+                          });
+                          setAssignAgentInput('');
+                          await refreshStatus(tenantId);
+                        })
+                      }
+                    >
+                      Assign
+                    </button>
                     <select
                       className="tone-select"
                       value={selectedThread?.toneOverride || 'default'}
@@ -3711,6 +3940,112 @@ export default function App() {
             )}
           </div>
         </div>
+      </section>
+      <section className="card" style={{ marginTop: 14 }}>
+        <div className="card-header">
+          <div>
+            <h3>Fee &amp; Renewal Reminder Scheduler</h3>
+            <p className="muted">Auto-remind customers 3 days before and on their due date.</p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() =>
+              runAction('load-fees', async () => {
+                const res = await api(`/api/tenants/${tenantId}/fee-reminders`);
+                if (Array.isArray(res?.data)) setFeeReminders(res.data);
+              })
+            }
+          >
+            Load Reminders
+          </button>
+        </div>
+        <div className="ai-grid">
+          <input
+            type="text"
+            placeholder="Customer Name"
+            value={feeForm.customerName}
+            onChange={(e) => setFeeForm((p) => ({ ...p, customerName: e.target.value }))}
+          />
+          <input
+            type="text"
+            placeholder="Phone (e.g. 919876543210)"
+            value={feeForm.phone}
+            onChange={(e) => setFeeForm((p) => ({ ...p, phone: e.target.value }))}
+          />
+          <input
+            type="text"
+            placeholder="Amount (e.g. 1500)"
+            value={feeForm.amount}
+            onChange={(e) => setFeeForm((p) => ({ ...p, amount: e.target.value }))}
+          />
+          <input
+            type="date"
+            value={feeForm.dueDate}
+            onChange={(e) => setFeeForm((p) => ({ ...p, dueDate: e.target.value }))}
+          />
+          <input
+            type="text"
+            placeholder="Note (e.g. Monthly Tuition)"
+            value={feeForm.note}
+            onChange={(e) => setFeeForm((p) => ({ ...p, note: e.target.value }))}
+          />
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() =>
+              runAction('add-fee', async () => {
+                const res = await api(`/api/tenants/${tenantId}/fee-reminders`, {
+                  method: 'POST',
+                  body: JSON.stringify(feeForm),
+                });
+                if (res?.data) setFeeReminders((prev) => [...prev, res.data]);
+                setFeeForm({ customerName: '', phone: '', amount: '', dueDate: '', note: '' });
+              })
+            }
+          >
+            Add Fee Reminder
+          </button>
+        </div>
+        {feeReminders.length > 0 && (
+          <div style={{ marginTop: 10, display: 'grid', gap: 6 }}>
+            {feeReminders.map((r) => (
+              <div key={r.id} className="subpanel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <span>
+                  <strong>{r.customerName}</strong> ({r.phone}) · ₹{r.amount || '—'} · Due: <code>{r.dueDate}</code> · <span className="mini-pill">{r.status}</span>
+                </span>
+                <div className="btn-row">
+                  {r.status !== 'paid' && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() =>
+                        runAction(`paid-fee-${r.id}`, async () => {
+                          const res = await api(`/api/tenants/${tenantId}/fee-reminders/${r.id}/paid`, { method: 'POST' });
+                          if (res?.data) setFeeReminders((prev) => prev.map((x) => (x.id === r.id ? res.data : x)));
+                        })
+                      }
+                    >
+                      Mark Paid
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() =>
+                      runAction(`del-fee-${r.id}`, async () => {
+                        await api(`/api/tenants/${tenantId}/fee-reminders/${r.id}`, { method: 'DELETE' });
+                        setFeeReminders((prev) => prev.filter((x) => x.id !== r.id));
+                      })
+                    }
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
         </>
       )}

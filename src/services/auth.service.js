@@ -478,6 +478,7 @@ export class OwnerAuthService {
         activePlan.id === 'free' && record.trialExpiresAt && Date.now() < Date.parse(record.trialExpiresAt)
       ),
       referralCount: Number(record.referralCount || 0),
+      referralBonusDays: Number(record.referralBonusDays || 0),
       referredBy: record.referredBy || null,
       phoneVerified: Boolean(record.phoneVerified && record.recoveryPhone),
       recoveryPhoneMasked: record.recoveryPhone ? `+${String(record.recoveryPhone).slice(0, 2)}••••${String(record.recoveryPhone).slice(-4)}` : '',
@@ -818,6 +819,7 @@ export class OwnerAuthService {
       planRequest: null,
       referredBy: validReferrer ? validReferrer.username : null,
       referralCount: 0,
+      referralBonusDays: validReferrer ? 7 : 0,
       maxTenants: clampInt(quotas.maxTenants, 1, 50, chosenPlan.id !== 'free' ? chosenPlan.maxTenants : this.defaultMaxTenantsPerUser),
       dailyMessageCap: clampInt(quotas.dailyMessageCap, 0, 50000, baseDailyCap + (validReferrer ? 15 : 0)),
       dailyImageCap: clampInt(quotas.dailyImageCap, 0, 5000, chosenPlan.id !== 'free' ? chosenPlan.dailyImageCap : this.defaultUserDailyImageCap),
@@ -829,8 +831,24 @@ export class OwnerAuthService {
     };
 
     if (validReferrer) {
+      const sevenDaysMs = 7 * 86400 * 1000;
+      const extendExpiry = (iso) => {
+        const base = iso ? Math.max(Date.now(), Date.parse(iso) || Date.now()) : Date.now();
+        return new Date(base + sevenDaysMs).toISOString();
+      };
+      if (record.planId === 'free') {
+        record.trialExpiresAt = extendExpiry(record.trialExpiresAt);
+      } else {
+        record.planExpiresAt = extendExpiry(record.planExpiresAt);
+      }
       validReferrer.referralCount = Number(validReferrer.referralCount || 0) + 1;
+      validReferrer.referralBonusDays = Number(validReferrer.referralBonusDays || 0) + 7;
       validReferrer.dailyMessageCap = Math.min(50000, Number(validReferrer.dailyMessageCap || 50) + 25);
+      if (validReferrer.planId && validReferrer.planId !== 'free') {
+        validReferrer.planExpiresAt = extendExpiry(validReferrer.planExpiresAt);
+      } else {
+        validReferrer.trialExpiresAt = extendExpiry(validReferrer.trialExpiresAt);
+      }
       validReferrer.updatedAt = now;
     }
 

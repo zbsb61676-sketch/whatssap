@@ -716,6 +716,74 @@ export const createWhatsAppController = (service = defaultService) => ({
     res.setHeader('Content-Disposition', `inline; filename="${found.item.fileName || 'file'}"`);
     return res.send(found.buffer);
   },
+
+  getAnalytics: (req, res) => {
+    return res.json({ status: true, data: service.getAnalytics(req.tenantId) });
+  },
+
+  assignContactSeat: (req, res, next) => {
+    try {
+      const { jid, assignedTo = '' } = req.body ?? {};
+      return res.json({ status: true, data: service.assignContactSeat(req.tenantId, jid, assignedTo) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  syncLeadsToSheets: async (req, res, next) => {
+    try {
+      const cfg = service.nemotron.getPublicConfig(req.tenantId);
+      const url = String(req.body?.webhookUrl || cfg.googleSheetsWebhookUrl || '').trim();
+      if (!url) {
+        return res.status(400).json({ status: false, error: 'Google Sheets Webhook URL is required.' });
+      }
+      const contacts = service.nemotron.listContacts(req.tenantId).slice(0, 50);
+      const result = await service.growth.syncLeadToGoogleSheets(url, {
+        tenantId: req.tenantId,
+        event: 'bulk_sync',
+        count: contacts.length,
+        leads: contacts.map((c) => ({
+          jid: c.jid,
+          name: c.pushName || '',
+          stage: c.leadStage || '',
+          source: c.leadSource || '',
+          assignedTo: c.assignedTo || '',
+          updatedAt: c.updatedAt || '',
+        })),
+      });
+      return res.json({ status: true, data: result });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  listFeeReminders: (req, res) => {
+    return res.json({ status: true, data: service.growth.listFeeReminders(req.tenantId) });
+  },
+
+  createFeeReminder: (req, res, next) => {
+    try {
+      return res.status(201).json({ status: true, data: service.growth.createFeeReminder(req.tenantId, req.body ?? {}) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  markFeeReminderPaid: (req, res, next) => {
+    try {
+      return res.json({ status: true, data: service.growth.markFeeReminderPaid(req.tenantId, req.params.id) });
+    } catch (error) {
+      return next(error);
+    }
+  },
+
+  deleteFeeReminder: (req, res, next) => {
+    try {
+      return res.json({ status: true, data: service.growth.deleteFeeReminder(req.tenantId, req.params.id) });
+    } catch (error) {
+      return next(error);
+    }
+  },
 });
 
 export const whatsappController = createWhatsAppController();

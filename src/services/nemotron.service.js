@@ -531,6 +531,17 @@ export class NemotronService {
       invoiceAddress: String(config.invoiceAddress || '').trim(),
       invoiceTaxId: String(config.invoiceTaxId || '').trim(),
       invoiceFooter: String(config.invoiceFooter || '').trim(),
+      googleSheetsWebhookUrl: String(config.googleSheetsWebhookUrl || '').trim(),
+      adAttributionRules: String(config.adAttributionRules || '').trim(),
+      autoNudgeEnabled: Boolean(config.autoNudgeEnabled),
+      autoNudgeHours: Math.min(48, Math.max(1, Number(config.autoNudgeHours ?? 3) || 3)),
+      autoNudgeMessage: String(config.autoNudgeMessage || '').trim(),
+      cartEnabled: Boolean(config.cartEnabled),
+      reviewCollectorEnabled: Boolean(config.reviewCollectorEnabled),
+      googleReviewUrl: String(config.googleReviewUrl || '').trim(),
+      reviewDelayHours: Math.min(72, Math.max(0, Number(config.reviewDelayHours ?? 0) || 0)),
+      handoffSummaryEnabled: Boolean(config.handoffSummaryEnabled),
+      ownerAlertPhone: String(config.ownerAlertPhone || '').trim(),
     };
   }
 
@@ -887,6 +898,50 @@ export class NemotronService {
         updates.invoiceFooter !== undefined
           ? String(updates.invoiceFooter || '').trim().slice(0, 160)
           : String(current.invoiceFooter || ''),
+      googleSheetsWebhookUrl:
+        updates.googleSheetsWebhookUrl !== undefined
+          ? String(updates.googleSheetsWebhookUrl || '').trim().slice(0, 400)
+          : String(current.googleSheetsWebhookUrl || ''),
+      adAttributionRules:
+        updates.adAttributionRules !== undefined
+          ? String(updates.adAttributionRules || '').trim().slice(0, 1000)
+          : String(current.adAttributionRules || ''),
+      autoNudgeEnabled:
+        updates.autoNudgeEnabled !== undefined
+          ? Boolean(updates.autoNudgeEnabled)
+          : Boolean(current.autoNudgeEnabled),
+      autoNudgeHours:
+        updates.autoNudgeHours !== undefined
+          ? Math.min(48, Math.max(1, Number(updates.autoNudgeHours) || 3))
+          : Math.min(48, Math.max(1, Number(current.autoNudgeHours ?? 3) || 3)),
+      autoNudgeMessage:
+        updates.autoNudgeMessage !== undefined
+          ? String(updates.autoNudgeMessage || '').trim().slice(0, 500)
+          : String(current.autoNudgeMessage || ''),
+      cartEnabled:
+        updates.cartEnabled !== undefined
+          ? Boolean(updates.cartEnabled)
+          : Boolean(current.cartEnabled),
+      reviewCollectorEnabled:
+        updates.reviewCollectorEnabled !== undefined
+          ? Boolean(updates.reviewCollectorEnabled)
+          : Boolean(current.reviewCollectorEnabled),
+      googleReviewUrl:
+        updates.googleReviewUrl !== undefined
+          ? String(updates.googleReviewUrl || '').trim().slice(0, 300)
+          : String(current.googleReviewUrl || ''),
+      reviewDelayHours:
+        updates.reviewDelayHours !== undefined
+          ? Math.min(72, Math.max(0, Number(updates.reviewDelayHours) || 0))
+          : Math.min(72, Math.max(0, Number(current.reviewDelayHours ?? 0) || 0)),
+      handoffSummaryEnabled:
+        updates.handoffSummaryEnabled !== undefined
+          ? Boolean(updates.handoffSummaryEnabled)
+          : Boolean(current.handoffSummaryEnabled),
+      ownerAlertPhone:
+        updates.ownerAlertPhone !== undefined
+          ? String(updates.ownerAlertPhone || '').replace(/\D/g, '').slice(0, 20)
+          : String(current.ownerAlertPhone || ''),
       spamShieldEnabled:
         updates.spamShieldEnabled !== undefined
           ? Boolean(updates.spamShieldEnabled)
@@ -1309,16 +1364,44 @@ export class NemotronService {
     }
 
     const { cleanTenantId, tagsMap } = this.ensureTenantStorageLoaded(tenantId);
-    if (!normalizedStage) {
+    const prev = tagsMap.get(canonical) || {};
+    if (!normalizedStage && !prev.source && !prev.assignedTo) {
       tagsMap.delete(canonical);
     } else {
       tagsMap.set(canonical, {
+        ...prev,
         stage: normalizedStage,
         updatedAt: new Date().toISOString(),
       });
     }
     this.persistTenantStorage(cleanTenantId);
-    return { jid: canonical, leadStage: normalizedStage };
+    return {
+      jid: canonical,
+      leadStage: normalizedStage,
+      leadSource: prev.source || '',
+      assignedTo: prev.assignedTo || '',
+    };
+  }
+
+  setContactMeta(tenantId, target, { source, assignedTo } = {}) {
+    const canonical = normalizeContactIdentifier(target);
+    const { cleanTenantId, tagsMap } = this.ensureTenantStorageLoaded(tenantId);
+    const prev = tagsMap.get(canonical) || {};
+    const next = {
+      ...prev,
+      stage: prev.stage || '',
+      source: source !== undefined ? String(source || '').trim().slice(0, 40) : prev.source || '',
+      assignedTo: assignedTo !== undefined ? String(assignedTo || '').trim().slice(0, 40) : prev.assignedTo || '',
+      updatedAt: new Date().toISOString(),
+    };
+    tagsMap.set(canonical, next);
+    this.persistTenantStorage(cleanTenantId);
+    return {
+      jid: canonical,
+      leadStage: next.stage,
+      leadSource: next.source,
+      assignedTo: next.assignedTo,
+    };
   }
 
   classifyLeadIntent(userText = '', replyText = '') {
@@ -1457,6 +1540,8 @@ export class NemotronService {
         toneOverride: preference,
         isVip,
         leadStage: tagEntry?.stage || '',
+        leadSource: tagEntry?.source || '',
+        assignedTo: tagEntry?.assignedTo || '',
         optedOut: optOutMap.has(jid),
         urgentFlag: urgentMap.has(jid),
         paused: false,
@@ -1479,6 +1564,8 @@ export class NemotronService {
         toneOverride: preference,
         isVip,
         leadStage: tagEntry?.stage || '',
+        leadSource: tagEntry?.source || '',
+        assignedTo: tagEntry?.assignedTo || '',
       };
       combined.set(jid, {
         ...existing,
@@ -1503,6 +1590,8 @@ export class NemotronService {
           toneOverride: preference,
           isVip,
           leadStage: tagEntry?.stage || '',
+          leadSource: tagEntry?.source || '',
+          assignedTo: tagEntry?.assignedTo || '',
           optedOut: optOutMap.has(jid),
           urgentFlag: true,
           paused: false,
@@ -1548,6 +1637,44 @@ export class NemotronService {
         profile: config.busyProfile || 'none',
         message: config.busyMessage || '',
       },
+    };
+  }
+
+  getAnalytics(tenantId) {
+    const dash = this.getChatDashboard(tenantId);
+    const stats = dash.stats || {};
+    const contacts = dash.contacts || [];
+    const aiReplies = Number(stats.replied || 0);
+    const manualOrSkipped = Number(stats.skipped || 0);
+    const totalMessages = contacts.reduce((sum, c) => sum + Number(c.messageCount || 0), 0);
+    const estimatedMinutesSaved = aiReplies * 2;
+    const totalLeads = dash.leadFunnel?.total || 0;
+    const convertedCount = dash.leadFunnel?.converted || 0;
+    const conversionRatePct = totalLeads > 0 ? Math.round((convertedCount / totalLeads) * 100) : 0;
+
+    const sourceMap = {};
+    const agentMap = {};
+    for (const c of contacts) {
+      const src = c.leadSource || 'Direct';
+      sourceMap[src] = (sourceMap[src] || 0) + 1;
+      const agent = c.assignedTo || 'Unassigned';
+      agentMap[agent] = (agentMap[agent] || 0) + 1;
+    }
+
+    return {
+      aiReplies,
+      manualOrSkipped,
+      totalMessages,
+      estimatedMinutesSaved,
+      estimatedHoursSaved: Number((estimatedMinutesSaved / 60).toFixed(1)),
+      conversionRatePct,
+      leadFunnel: dash.leadFunnel,
+      sourceBreakdown: Object.entries(sourceMap)
+        .map(([source, count]) => ({ source, count }))
+        .sort((a, b) => b.count - a.count),
+      agentBreakdown: Object.entries(agentMap)
+        .map(([agent, count]) => ({ agent, count }))
+        .sort((a, b) => b.count - a.count),
     };
   }
 

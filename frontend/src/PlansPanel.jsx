@@ -304,10 +304,11 @@ export default function PlansPanel({
 
       {user?.username && (
         <div className="security-box" style={{ marginTop: 14 }}>
-          <h3>Refer &amp; Earn Bonus AI Messages</h3>
+          <h3>Refer &amp; Earn +7 Free Days &amp; Bonus AI Messages</h3>
           <p className="muted" style={{ fontSize: 12.5, margin: '4px 0 8px' }}>
-            Share your invite link. When a friend signs up, you get <strong>+25 AI msgs/day</strong> and they get{' '}
-            <strong>+15 AI msgs/day</strong>! Total referrals: <strong>{user.referralCount || 0}</strong>
+            Share your invite link. When a friend signs up, both of you get <strong>+7 free days</strong> plus{' '}
+            <strong>+25 / +15 AI msgs/day</strong>! Referrals: <strong>{user.referralCount || 0}</strong> · Bonus days:{' '}
+            <strong>+{user.referralBonusDays || 0}d</strong>
           </p>
           <div className="row">
             <input

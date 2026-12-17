@@ -117,6 +117,14 @@ export const createWhatsAppRouter = (service) => {
   router.get('/media-vault/:id/file', ctrl.getMediaVaultFile);
   router.post('/workflows/:id/test', requireWorkflows, ctrl.testWorkflow);
 
+  router.get('/analytics', ctrl.getAnalytics);
+  router.post('/chats/tag-assign', ctrl.assignContactSeat);
+  router.post('/leads/sync-sheets', ctrl.syncLeadsToSheets);
+  router.get('/fee-reminders', ctrl.listFeeReminders);
+  router.post('/fee-reminders', ctrl.createFeeReminder);
+  router.post('/fee-reminders/:id/paid', ctrl.markFeeReminderPaid);
+  router.delete('/fee-reminders/:id', ctrl.deleteFeeReminder);
+
   return router;
 };
 

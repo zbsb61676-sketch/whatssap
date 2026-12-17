@@ -39,6 +39,12 @@ import { AlertService, alertService } from './alert.service.js';
 import { BookingService, bookingService, extractBookingTag } from './booking.service.js';
 import { CampaignService, campaignService } from './campaign.service.js';
 import { CatalogService, catalogService } from './catalog.service.js';
+import {
+  GrowthService,
+  growthService,
+  detectLeadSource,
+  buildExtractiveHandoffSummary,
+} from './growth.service.js';
 import { OrderLookupService, orderLookupService, extractOrderQueryId } from './order.service.js';
 import { documentService } from './document.service.js';
 import { imageGenerationService } from './image.service.js';
@@ -329,6 +335,23 @@ export class WhatsAppService {
             onStateMutated: this.onStateMutated,
           })
         : catalogService);
+    this.growth =
+      options.growth ??
+      (options.sessionsBaseDir || options.sessionsDirName
+        ? new GrowthService({
+            sessionsBaseDir: this.sessionsBaseDir,
+            sessionsDirName: this.sessionsDirName,
+            onStateMutated: this.onStateMutated,
+          })
+        : growthService);
+    this.growth.bindRuntime({
+      sendMessageFn: (tid, payload) => this.sendMessage(tid, payload),
+      getConfigFn: (tid) => this.nemotron.getPublicConfig(tid),
+      getDashboardFn: (tid) => this.nemotron.getChatDashboard(tid),
+    });
+    if (!options.disableBackgroundSchedulers && process.env.NODE_ENV !== 'test') {
+      this.growth.startScheduler();
+    }
     this.digestSentDates = new Map(); // tenantId -> YYYY-MM-DD
     this.logger = options.logger ?? pino({ level: 'silent' });
     this.qrcodeLib = options.qrcodeLib ?? qrcode;
@@ -1938,7 +1961,28 @@ export class WhatsAppService {
       ...entry,
     });
     this.emitStatus(cleanTenantId);
+    if (options.reason === 'phone_reply' || options.reason === 'urgent_escalation') {
+      this.sendHandoffSummary(cleanTenantId, entry.jid || target, options.reason, options.label).catch(() => {});
+    }
     return entry;
+  }
+
+  async sendHandoffSummary(tenantId, targetJid, reason = 'Human takeover', pushName = '') {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const cfg = this.nemotron.getPublicConfig(cleanTenantId);
+    if (!cfg.handoffSummaryEnabled) return null;
+    const hist = this.nemotron.getChatHistory(cleanTenantId, targetJid);
+    const summary = buildExtractiveHandoffSummary({
+      pushName: pushName || hist.pushName || '',
+      jid: hist.jid || targetJid,
+      messages: hist.messages,
+      reason,
+    });
+    const session = this.sessions.get(cleanTenantId);
+    const destPhone = cfg.ownerAlertPhone || (session?.sock?.user?.id ? stripDeviceFromJid(session.sock.user.id) : '');
+    if (!destPhone) return null;
+    await this.sendMessage(cleanTenantId, { phone: destPhone, message: summary }).catch(() => {});
+    return { sent: true, to: destPhone };
   }
 
   resumeContact(tenantId, target) {
@@ -1963,6 +2007,28 @@ export class WhatsAppService {
     const cleanTenantId = sanitizeTenantId(tenantId);
     const res = this.nemotron.setContactTag(cleanTenantId, target, stage);
     this.emitStatus(cleanTenantId);
+    const cfg = this.nemotron.getPublicConfig(cleanTenantId);
+    if (cfg.googleSheetsWebhookUrl) {
+      this.growth
+        .syncLeadToGoogleSheets(cfg.googleSheetsWebhookUrl, {
+          tenantId: cleanTenantId,
+          jid: res?.jid || target,
+          phone: extractPhoneFromJid(res?.jid || target) || target,
+          stage: res?.leadStage || stage,
+          source: res?.leadSource || '',
+          assignedTo: res?.assignedTo || '',
+        })
+        .catch(() => {});
+    }
+    if ((res?.leadStage || stage) === 'converted' && cfg.reviewCollectorEnabled && cfg.googleReviewUrl) {
+      this.growth.scheduleReviewRequest(cleanTenantId, res.jid, {
+        delayHours: cfg.reviewDelayHours,
+        googleReviewUrl: cfg.googleReviewUrl,
+      });
+      if (!cfg.reviewDelayHours) {
+        this.growth.processDueReviews().catch(() => {});
+      }
+    }
     this.webhooks
       .syncLeadToSheets(cleanTenantId, {
         event: 'lead_stage',
@@ -1971,6 +2037,17 @@ export class WhatsAppService {
       })
       .catch(() => {});
     return res;
+  }
+
+  assignContactSeat(tenantId, target, assignedTo = '') {
+    const cleanTenantId = sanitizeTenantId(tenantId);
+    const res = this.nemotron.setContactMeta(cleanTenantId, target, { assignedTo });
+    this.emitStatus(cleanTenantId);
+    return res;
+  }
+
+  getAnalytics(tenantId) {
+    return this.nemotron.getAnalytics(sanitizeTenantId(tenantId));
   }
 
   getChatDashboard(tenantId) {
@@ -3395,6 +3472,60 @@ export class WhatsAppService {
     this.sequences.pauseOnReply(cleanTenantId, canonicalRemote);
 
     if (!isSelfChat && incomingText) {
+      this.growth.trackNudgeCandidate(cleanTenantId, canonicalRemote, { fromCustomer: true });
+      const aiPublicCfg = this.nemotron.getPublicConfig(cleanTenantId);
+      const detectedSource = detectLeadSource(incomingText, aiPublicCfg.adAttributionRules);
+      if (detectedSource) {
+        const dashContact = this.nemotron.listContacts(cleanTenantId).find((c) => c.jid === canonicalRemote);
+        if (!dashContact?.leadSource) {
+          this.nemotron.setContactMeta(cleanTenantId, canonicalRemote, { source: detectedSource });
+        }
+      }
+
+      const reviewReply = this.growth.handleReviewRatingReply(
+        cleanTenantId,
+        canonicalRemote,
+        incomingText,
+        aiPublicCfg.googleReviewUrl
+      );
+      if (reviewReply?.handled) {
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(canonicalRemote),
+          targetKey: msg.key,
+          replyText: reviewReply.replyText,
+          skipQuietHours: true,
+        }).catch(() => {});
+        if (reviewReply.lowRating) {
+          this.alerts?.recordAlert?.({
+            type: 'low_review_rating',
+            severity: 'warn',
+            tenantId: cleanTenantId,
+            message: `Low rating (${reviewReply.rating}/5) from ${msg.pushName || canonicalRemote}`,
+          });
+        }
+        return { replied: true, reason: 'review_rating_handled', remoteJid };
+      }
+
+      const cartReply = this.growth.handleCartMessage(
+        cleanTenantId,
+        canonicalRemote,
+        incomingText,
+        this.catalog.listProducts(cleanTenantId),
+        aiPublicCfg
+      );
+      if (cartReply?.handled) {
+        await this.dispatchWhatsAppReply(cleanTenantId, {
+          safeJid: assertDirectChatJid(canonicalRemote),
+          targetKey: msg.key,
+          replyText: cartReply.replyText,
+          skipQuietHours: true,
+        }).catch(() => {});
+        if (cartReply.checkedOut) {
+          this.setContactTag(cleanTenantId, canonicalRemote, 'interested');
+        }
+        return { replied: true, reason: 'cart_handled', remoteJid };
+      }
+
       const cmdClean = incomingText.trim().toLowerCase();
       if (cmdClean === 'stop' || cmdClean === 'unsubscribe' || cmdClean === 'opt out') {
         this.nemotron.setContactOptOut(cleanTenantId, canonicalRemote, true, 'user_stop');
@@ -4679,11 +4810,28 @@ export class WhatsAppService {
         replyFormat: payload.replyFormat,
       }).catch(() => {});
       if (!isSelfChat) {
+        this.growth.trackNudgeCandidate(cleanTenantId, safeJid, { fromCustomer: false });
         const qual = this.nemotron.autoQualifyContact(cleanTenantId, safeJid, combinedText, aiResult.replyText);
         if (qual?.updated) {
           this.sequences.autoEnrollByStage(cleanTenantId, qual.leadStage, {
             targetJid: qual.jid,
           });
+          if (aiPublic.googleSheetsWebhookUrl) {
+            this.growth
+              .syncLeadToGoogleSheets(aiPublic.googleSheetsWebhookUrl, {
+                tenantId: cleanTenantId,
+                jid: qual.jid,
+                phone: extractPhoneFromJid(qual.jid) || qual.jid,
+                stage: qual.leadStage,
+              })
+              .catch(() => {});
+          }
+          if (qual.leadStage === 'converted' && aiPublic.reviewCollectorEnabled && aiPublic.googleReviewUrl) {
+            this.growth.scheduleReviewRequest(cleanTenantId, qual.jid, {
+              delayHours: aiPublic.reviewDelayHours,
+              googleReviewUrl: aiPublic.googleReviewUrl,
+            });
+          }
           this.webhooks.dispatchEvent(cleanTenantId, 'lead_qualified', {
             jid: qual.jid,
             leadStage: qual.leadStage,
