@@ -157,26 +157,15 @@ export default function PlansPanel({
         </div>
       )}
 
-      {user?.role !== 'admin' && (
-        <div className="split-inputs" style={{ marginBottom: 10 }}>
-          <div>
-            <label className="label">UPI Mobile (optional, 10 digits)</label>
-            <input
-              type="tel"
-              value={mobile}
-              onChange={(e) => setMobile(e.target.value)}
-              placeholder="9876543210"
-            />
-          </div>
-          <div>
-            <label className="label">Or Manual Note for Admin Approval</label>
-            <input
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="Optional UPI ref / contact note"
-            />
-          </div>
+      {user?.role !== 'admin' && zapUpiEnabled && (
+        <div style={{ marginBottom: 10, maxWidth: 320 }}>
+          <label className="label">UPI Mobile (optional, 10 digits)</label>
+          <input
+            type="tel"
+            value={mobile}
+            onChange={(e) => setMobile(e.target.value)}
+            placeholder="9876543210"
+          />
         </div>
       )}
 
@@ -213,7 +202,7 @@ export default function PlansPanel({
               </ul>
               {user?.role !== 'admin' && p.id !== 'free' && (
                 <div className="btn-row">
-                  {zapUpiEnabled && (
+                  {zapUpiEnabled ? (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -222,15 +211,9 @@ export default function PlansPanel({
                     >
                       {busyId === `zap-${p.id}` ? 'Opening...' : `Pay ₹${p.priceInr} (ZapUPI)`}
                     </button>
+                  ) : (
+                    <span className="muted" style={{ fontSize: 12 }}>Online payment unavailable</span>
                   )}
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${zapUpiEnabled ? 'btn-secondary' : isCurrent ? 'btn-secondary' : 'btn-primary'}`}
-                    disabled={busyId === p.id}
-                    onClick={() => handleRequest(p.id)}
-                  >
-                    {busyId === p.id ? 'Sending...' : zapUpiEnabled ? 'Request Manual' : isCurrent ? `Renew ${p.billingCycle}` : `Request ${p.name}`}
-                  </button>
                 </div>
               )}
               {isCurrent && p.id === 'free' && (
