@@ -1257,7 +1257,7 @@ export default function App() {
                   <div className="subpanel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                     <span>{step1 ? '✅' : '1️⃣'} <strong>Connect WhatsApp</strong></span>
                     {!step1 && (
-                      <button type="button" className="btn btn-primary btn-sm" onClick={handleConnect}>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => runAction('connect', () => connect(Boolean(session.error)))}>
                         Link Device
                       </button>
                     )}
