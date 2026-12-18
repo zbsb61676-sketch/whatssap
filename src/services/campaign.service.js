@@ -165,6 +165,8 @@ export class CampaignService {
   }
 
   toPublicCampaign(c) {
+    const repliedCount = Array.isArray(c.repliedPhones) ? c.repliedPhones.length : Number(c.repliedCount || 0);
+    const replyRatePct = c.sentCount > 0 ? Math.round((repliedCount / c.sentCount) * 100) : 0;
     return {
       id: c.id,
       tenantId: c.tenantId,
@@ -174,6 +176,8 @@ export class CampaignService {
       totalRecipients: c.recipients.length,
       sentCount: c.sentCount,
       failedCount: c.failedCount,
+      repliedCount,
+      replyRatePct,
       cursor: c.cursor,
       scheduledAtMs: c.scheduledAtMs,
       lastError: c.lastError || null,
@@ -181,6 +185,30 @@ export class CampaignService {
       updatedAt: c.updatedAt,
       completedAt: c.completedAt || null,
     };
+  }
+
+  recordRecipientReply(tenantId, senderJid) {
+    const cleanPhone = String(senderJid ?? '').replace(/@.*/, '').replace(/\D/g, '');
+    if (!cleanPhone) return 0;
+    const { cleanTenantId, items } = this.ensureLoaded(tenantId);
+    const cutoffMs = Date.now() - 7 * 86400 * 1000;
+    let updated = 0;
+
+    for (const c of items) {
+      if (Date.parse(c.createdAt || '') < cutoffMs) continue;
+      if (!Array.isArray(c.repliedPhones)) c.repliedPhones = [];
+      if (c.repliedPhones.includes(cleanPhone)) continue;
+      const sentSlice = c.recipients.slice(0, c.cursor);
+      const matched = sentSlice.some((r) => r.phone === cleanPhone || r.chatId === senderJid);
+      if (matched) {
+        c.repliedPhones.push(cleanPhone);
+        c.updatedAt = new Date().toISOString();
+        updated += 1;
+        this.onCampaignUpdate?.(cleanTenantId, this.toPublicCampaign(c));
+      }
+    }
+    if (updated > 0) this.persist(cleanTenantId);
+    return updated;
   }
 
   listCampaigns(tenantId) {

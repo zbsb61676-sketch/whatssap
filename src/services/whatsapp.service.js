@@ -3511,6 +3511,7 @@ export class WhatsAppService {
     const incomingText = extractIncomingMessageText(msg.message);
     const canonicalRemote = stripDeviceFromJid(remoteJid);
     this.sequences.pauseOnReply(cleanTenantId, canonicalRemote);
+    this.campaigns.recordRecipientReply(cleanTenantId, canonicalRemote);
 
     if (!isSelfChat && incomingText) {
       this.growth.trackNudgeCandidate(cleanTenantId, canonicalRemote, { fromCustomer: true });

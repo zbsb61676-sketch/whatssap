@@ -189,6 +189,7 @@ export default function CampaignsPanel({
                 <span className="muted">
                   Sent {c.sentCount}/{c.totalRecipients} ({pct}%)
                   {c.failedCount > 0 ? ` · ${c.failedCount} failed` : ''}
+                  {` · ${c.repliedCount || 0} replied (${c.replyRatePct || 0}%)`}
                 </span>
               </div>
               {c.lastError && (

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createApp } from '../src/app.js';
+import { CampaignService } from '../src/services/campaign.service.js';
 import { writeJsonAtomicSync } from '../src/services/whatsapp.helpers.js';
 
 test('writeJsonAtomicSync writes valid JSON and leaves no temporary files', () => {
@@ -57,4 +58,27 @@ test('createApp enforces 256kb default JSON limit, 7mb on restore/media, and set
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('CampaignService tracks recipient replies and computes replyRatePct idempotently', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-camp-reply-'));
+  const svc = new CampaignService({ sessionsBaseDir: dir });
+  svc.onSendRecipient = async () => ({ messageId: 'm1' });
+
+  const created = svc.createCampaign('t1', {
+    name: 'Diwali Sale',
+    message: 'Hi {name}',
+    recipients: '919876543210, Rahul\n919811111111, Priya',
+  });
+  await svc.processDueCampaigns(Date.now() + 1000);
+
+  const count1 = svc.recordRecipientReply('t1', '919876543210@s.whatsapp.net');
+  const count2 = svc.recordRecipientReply('t1', '919876543210@s.whatsapp.net');
+  assert.equal(count1, 1);
+  assert.equal(count2, 0);
+
+  const list = svc.listCampaigns('t1');
+  const found = list.find((c) => c.id === created.id);
+  assert.equal(found.repliedCount, 1);
+  assert.equal(found.replyRatePct, 50);
 });
