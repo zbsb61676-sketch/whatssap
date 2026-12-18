@@ -561,7 +561,9 @@ export class WorkflowService {
               .map((s) => s.trim())
               .filter(Boolean)
               .slice(0, 12);
-            const mode = node.config?.mode === 'menu' ? 'menu' : 'poll';
+            const mode = ['menu', 'buttons', 'list', 'poll'].includes(node.config?.mode)
+              ? node.config.mode
+              : 'poll';
             const selectableCount = Math.max(1, Number(node.config?.selectableCount || 1));
             if (question && options.length >= 2 && !ctx.dryRun && typeof handlers.sendPoll === 'function') {
               await handlers.sendPoll(ctx, { question, options, mode, selectableCount });

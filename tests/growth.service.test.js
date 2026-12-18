@@ -11,6 +11,8 @@ import {
   isSafeHttpsWebhookUrl,
 } from '../src/services/growth.service.js';
 import { NemotronService } from '../src/services/nemotron.service.js';
+import { extractIncomingMessageText } from '../src/services/whatsapp.helpers.js';
+import { WorkflowService } from '../src/services/workflow.service.js';
 
 const createTempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'wa-growth-test-'));
 
@@ -147,4 +149,49 @@ test('Extractive handoff summary, analytics, seat assignment, and +7d referral b
     referralCode: 'alice',
   });
   assert.equal(bob.user.referralBonusDays, 7);
+});
+
+test('Interactive button/list replies extract cleanly and WorkflowService supports buttons & list modes', async () => {
+  assert.equal(
+    extractIncomingMessageText({ buttonsResponseMessage: { selectedDisplayText: 'Pricing' } }),
+    'Pricing'
+  );
+  assert.equal(
+    extractIncomingMessageText({ listResponseMessage: { title: 'Book Demo' } }),
+    'Book Demo'
+  );
+  assert.equal(
+    extractIncomingMessageText({
+      interactiveResponseMessage: {
+        nativeFlowResponseMessage: { paramsJson: JSON.stringify({ id: 'opt_1', title: 'Support' }) },
+      },
+    }),
+    'opt_1'
+  );
+
+  const dir = createTempDir();
+  const wf = new WorkflowService({ sessionsBaseDir: dir });
+  const sentPolls = [];
+  wf.saveWorkflow('t1', {
+    id: 'wf_btn',
+    name: 'Button Menu Flow',
+    enabled: true,
+    nodes: [
+      { id: 't1', type: 'trigger_message', position: { x: 0, y: 0 }, config: {} },
+      {
+        id: 'p1',
+        type: 'action_poll',
+        position: { x: 200, y: 0 },
+        config: { mode: 'buttons', question: 'Choose an option:', options: 'Pricing, Demo, Support' },
+      },
+    ],
+    edges: [{ id: 'e1', source: 't1', target: 'p1', sourceHandle: 'out' }],
+  });
+
+  await wf.runMatchingWorkflows('t1', { senderJid: '919876543210@s.whatsapp.net', message: 'hi' }, {
+    sendPoll: async (_ctx, opts) => sentPolls.push(opts),
+  });
+  assert.equal(sentPolls.length, 1);
+  assert.equal(sentPolls[0].mode, 'buttons');
+  assert.deepEqual(sentPolls[0].options, ['Pricing', 'Demo', 'Support']);
 });

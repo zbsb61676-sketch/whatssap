@@ -1204,6 +1204,8 @@ export default function WorkflowBuilder({
                       value={selectedNode.config?.mode || 'poll'}
                       onChange={(e) => updateSelectedConfig('mode', e.target.value)}
                     >
+                      <option value="buttons">Interactive Tap Buttons (up to 3)</option>
+                      <option value="list">Interactive List Menu (up to 10)</option>
                       <option value="poll">Native WhatsApp Poll</option>
                       <option value="menu">Numbered Quick-Reply Menu</option>
                     </select>

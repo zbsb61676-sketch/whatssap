@@ -3291,7 +3291,7 @@ export class WhatsAppService {
       throw new ValidationError('Provide at least 2 poll/menu options.');
     }
 
-    const normalizedMode = mode === 'menu' ? 'menu' : 'poll';
+    const normalizedMode = ['menu', 'buttons', 'list', 'poll'].includes(mode) ? mode : 'poll';
     const count = Math.max(1, Math.min(cleanOptions.length, Number(selectableCount) || 1));
 
     return this.pacer.scheduleSend(
@@ -3302,12 +3302,52 @@ export class WhatsAppService {
           throw new ValidationError('WhatsApp disconnected before poll could be sent', 409);
         }
 
-        const payload =
-          normalizedMode === 'menu'
-            ? { text: this.formatMenuMessage(cleanQuestion, cleanOptions) }
-            : { poll: { name: cleanQuestion, values: cleanOptions, selectableCount: count } };
+        let payload;
+        if (normalizedMode === 'menu') {
+          payload = { text: this.formatMenuMessage(cleanQuestion, cleanOptions) };
+        } else if (normalizedMode === 'buttons') {
+          payload = {
+            text: cleanQuestion,
+            footer: 'Tap an option below',
+            buttons: cleanOptions.slice(0, 3).map((opt, idx) => ({
+              buttonId: `btn_${idx + 1}`,
+              buttonText: { displayText: opt.slice(0, 20) },
+              type: 1,
+            })),
+            headerType: 1,
+          };
+        } else if (normalizedMode === 'list') {
+          payload = {
+            text: cleanQuestion,
+            footer: 'Select an option from the menu',
+            title: 'Quick Menu',
+            buttonText: 'View Options',
+            sections: [
+              {
+                title: 'Options',
+                rows: cleanOptions.slice(0, 10).map((opt, idx) => ({
+                  title: opt.slice(0, 24),
+                  rowId: `list_${idx + 1}`,
+                })),
+              },
+            ],
+          };
+        } else {
+          payload = { poll: { name: cleanQuestion, values: cleanOptions, selectableCount: count } };
+        }
 
-        const sent = await currentSession.sock.sendMessage(chatId, payload);
+        let sent;
+        try {
+          sent = await currentSession.sock.sendMessage(chatId, payload);
+        } catch (err) {
+          if (normalizedMode === 'buttons' || normalizedMode === 'list') {
+            sent = await currentSession.sock.sendMessage(chatId, {
+              poll: { name: cleanQuestion, values: cleanOptions, selectableCount: count },
+            });
+          } else {
+            throw err;
+          }
+        }
         this.trackBotSentId(sent?.key?.id);
 
         const canonical = stripDeviceFromJid(chatId);

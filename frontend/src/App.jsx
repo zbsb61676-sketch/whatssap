@@ -234,6 +234,13 @@ export default function App() {
   const [feeReminders, setFeeReminders] = useState([]);
   const [feeForm, setFeeForm] = useState({ customerName: '', phone: '', amount: '', dueDate: '', note: '' });
   const [assignAgentInput, setAssignAgentInput] = useState('');
+  const [onboardingDismissed, setOnboardingDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('wa_onboarding_done') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [aiFloodShieldEnabled, setAiFloodShieldEnabled] = useState(true);
   const [aiFloodMaxMessages, setAiFloodMaxMessages] = useState(8);
   const [aiFloodWindowSeconds, setAiFloodWindowSeconds] = useState(30);
@@ -1217,6 +1224,69 @@ export default function App() {
 
       {activeTab === 'overview' && (
         <>
+          {!onboardingDismissed && (() => {
+            const step1 = isConnected;
+            const step2 = Boolean(aiEnabled || session.ai?.personaName || (session.ai?.knowledgeBase || '').trim().length > 10);
+            const step3 = Boolean((session.pacing?.dailySent || 0) > 0 || (session.stats?.totalReplies || 0) > 0);
+            const doneCount = [step1, step2, step3].filter(Boolean).length;
+            const pct = Math.round((doneCount / 3) * 100);
+            return (
+              <section className="card" style={{ marginBottom: 14 }}>
+                <div className="card-header" style={{ marginBottom: 8 }}>
+                  <div>
+                    <h3 style={{ margin: 0 }}>🚀 2-Minute Quick-Start Checklist ({doneCount}/3 Done)</h3>
+                    <p className="muted" style={{ margin: '2px 0 0', fontSize: 12.5 }}>
+                      Complete these 3 steps to put your WhatsApp AI on autopilot.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      setOnboardingDismissed(true);
+                      try { localStorage.setItem('wa_onboarding_done', '1'); } catch {}
+                    }}
+                  >
+                    {doneCount === 3 ? 'Finish & Hide' : 'Dismiss'}
+                  </button>
+                </div>
+                <div className="funnel-bar-track" style={{ marginBottom: 12, height: 8 }}>
+                  <div className="funnel-bar-fill" style={{ width: `${pct}%` }} />
+                </div>
+                <div className="ai-grid">
+                  <div className="subpanel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span>{step1 ? '✅' : '1️⃣'} <strong>Connect WhatsApp</strong></span>
+                    {!step1 && (
+                      <button type="button" className="btn btn-primary btn-sm" onClick={handleConnect}>
+                        Link Device
+                      </button>
+                    )}
+                  </div>
+                  <div className="subpanel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span>{step2 ? '✅' : '2️⃣'} <strong>Pick Industry Starter Pack</strong></span>
+                    {!step2 && (
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => setActiveTab('ai')}>
+                        Choose Pack
+                      </button>
+                    )}
+                  </div>
+                  <div className="subpanel" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span>{step3 ? '✅' : '3️⃣'} <strong>Send Test Message</strong></span>
+                    {!step3 && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => document.querySelector('input[placeholder*="919876543210"]')?.focus()}
+                      >
+                        Send Test
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
           <div className="kpi-strip">
             <div className="kpi-tile">
               <span className="stat-label">WhatsApp Link</span>

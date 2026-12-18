@@ -208,9 +208,23 @@ export const extractIncomingMessageText = (rawMessage) => {
   const msg = unwrapMessageContent(rawMessage);
   if (!msg) return '';
 
+  let interactiveText = '';
+  if (msg.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson) {
+    try {
+      const parsed = JSON.parse(msg.interactiveResponseMessage.nativeFlowResponseMessage.paramsJson);
+      interactiveText = parsed?.id || parsed?.title || '';
+    } catch {
+      interactiveText = '';
+    }
+  }
+
   const candidate =
     msg.conversation ??
     msg.extendedTextMessage?.text ??
+    msg.buttonsResponseMessage?.selectedDisplayText ??
+    msg.listResponseMessage?.title ??
+    msg.templateButtonReplyMessage?.selectedDisplayText ??
+    (interactiveText || null) ??
     msg.imageMessage?.caption ??
     msg.videoMessage?.caption ??
     msg.documentMessage?.caption ??
