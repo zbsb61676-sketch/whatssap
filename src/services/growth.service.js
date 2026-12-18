@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sessionSyncStore } from './session.sync.js';
-import { getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
+import { getSessionsRoot, sanitizeTenantId, ValidationError, writeJsonAtomicSync } from './whatsapp.helpers.js';
 
 const DEFAULT_ATTRIBUTION_RULES = [
   { pattern: /\b(ig|insta|instagram|reel|reels)\b/i, source: 'Instagram' },
@@ -160,11 +160,10 @@ export class GrowthService {
   }
 
   persist(tenantId) {
-    const { dir, filePath, cleanTenantId } = this.getFilePath(tenantId);
+    const { filePath, cleanTenantId } = this.getFilePath(tenantId);
     const state = this.byTenant.get(cleanTenantId);
     if (!state) return;
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(state, null, 2), 'utf8');
+    writeJsonAtomicSync(filePath, state);
     this.onStateMutated?.();
   }
 

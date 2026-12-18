@@ -11,6 +11,7 @@ import {
   sanitizeTenantId,
   stripDeviceFromJid,
   ValidationError,
+  writeJsonAtomicSync,
 } from './whatsapp.helpers.js';
 
 export const NEMOTRON_DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
@@ -1108,24 +1109,15 @@ export class NemotronService {
       historyMap.delete(oldestKey);
     }
 
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(
-      filePath,
-      JSON.stringify(
-        {
-          histories: Object.fromEntries(historyMap),
-          pausedContacts: Object.fromEntries(pausedMap),
-          contactTags: Object.fromEntries(tagsMap),
-          optOuts: Object.fromEntries(optOutMap),
-          urgentContacts: Object.fromEntries(urgentMap),
-          stats: statsObj,
-          catchupDigest: catchupList,
-        },
-        null,
-        2
-      ),
-      'utf8'
-    );
+    writeJsonAtomicSync(filePath, {
+      histories: Object.fromEntries(historyMap),
+      pausedContacts: Object.fromEntries(pausedMap),
+      contactTags: Object.fromEntries(tagsMap),
+      optOuts: Object.fromEntries(optOutMap),
+      urgentContacts: Object.fromEntries(urgentMap),
+      stats: statsObj,
+      catchupDigest: catchupList,
+    });
     this.onStateMutated?.();
   }
 

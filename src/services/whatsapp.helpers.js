@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 export class ValidationError extends Error {
@@ -406,4 +407,14 @@ export const isImageAttachment = (attachment = {}) => {
   const candidate = String(attachment.name || attachment.fileName || attachment.url || '').split('?')[0].toLowerCase();
   const ext = path.extname(candidate);
   return IMAGE_EXTENSIONS.has(ext);
+};
+
+/**
+ * Atomically write JSON to disk using a temporary file + rename so crashes never corrupt state.
+ */
+export const writeJsonAtomicSync = (filePath, data) => {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
 };

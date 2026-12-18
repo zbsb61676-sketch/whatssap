@@ -222,7 +222,8 @@ export class WhatsAppService {
             sessionsDirName: this.sessionsDirName,
           })
         : reminderService);
-    if (!options.disableReminderScheduler) {
+    const schedulersAllowed = process.env.RUN_SCHEDULERS !== 'false';
+    if (schedulersAllowed && !options.disableReminderScheduler) {
       this.reminders.startScheduler((reminder) => this.handleDueReminder(reminder));
     }
     this.campaigns =
@@ -234,7 +235,7 @@ export class WhatsAppService {
             onStateMutated: this.onStateMutated,
           })
         : campaignService);
-    if (!options.disableCampaignScheduler && !options.disableReminderScheduler) {
+    if (schedulersAllowed && !options.disableCampaignScheduler && !options.disableReminderScheduler) {
       this.campaigns.startScheduler({
         onSendRecipient: async (tid, payload) => {
           if (this.nemotron.isOptedOut(tid, payload.phone)) {
@@ -288,11 +289,11 @@ export class WhatsAppService {
           })
         : sequenceService);
     this.sequences.onStepDueHandler = (due) => this.handleDueSequenceStep(due);
-    if (!options.disableReminderScheduler && !options.disableSequenceScheduler) {
+    if (schedulersAllowed && !options.disableReminderScheduler && !options.disableSequenceScheduler) {
       this.sequences.startScheduler((due) => this.handleDueSequenceStep(due));
     }
     this.paymentPollerTimer = null;
-    if (!options.disablePaymentPoller && !options.disableReminderScheduler) {
+    if (schedulersAllowed && !options.disablePaymentPoller && !options.disableReminderScheduler) {
       const pollMs = Math.max(15_000, Number(process.env.WA_PAYMENT_POLL_MS ?? 45_000) || 45_000);
       this.paymentPollerTimer = setInterval(() => {
         for (const [tid] of this.sessions.entries()) {
@@ -349,7 +350,7 @@ export class WhatsAppService {
       getConfigFn: (tid) => this.nemotron.getPublicConfig(tid),
       getDashboardFn: (tid) => this.nemotron.getChatDashboard(tid),
     });
-    if (!options.disableBackgroundSchedulers && process.env.NODE_ENV !== 'test') {
+    if (process.env.RUN_SCHEDULERS !== 'false' && !options.disableBackgroundSchedulers && process.env.NODE_ENV !== 'test') {
       this.growth.startScheduler();
     }
     this.digestSentDates = new Map(); // tenantId -> YYYY-MM-DD

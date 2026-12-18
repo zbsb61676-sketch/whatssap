@@ -136,7 +136,7 @@ async function resolveClientLocation(req, ip, fetchFn = globalThis.fetch) {
   };
 }
 
-function createAuthRateLimiter({ windowMs = 10 * 60 * 1000, maxAttempts = 40 } = {}) {
+function createAuthRateLimiter({ windowMs = 10 * 60 * 1000, maxAttempts = 40, maxBuckets = 10000 } = {}) {
   const buckets = new Map();
   return (req, res, next) => {
     const ip = req.ip || req.socket?.remoteAddress || 'unknown';
@@ -145,6 +145,10 @@ function createAuthRateLimiter({ windowMs = 10 * 60 * 1000, maxAttempts = 40 } =
       for (const [k, v] of buckets.entries()) {
         if (now >= v.resetAt) buckets.delete(k);
       }
+    }
+    if (buckets.size >= maxBuckets && !buckets.has(ip)) {
+      const oldestKey = buckets.keys().next().value;
+      if (oldestKey !== undefined) buckets.delete(oldestKey);
     }
     let entry = buckets.get(ip);
     if (!entry || now >= entry.resetAt) {
@@ -204,7 +208,13 @@ export const createApp = (options = {}) => {
     next();
   });
   app.use(cors({ origin: corsOrigin, credentials: true }));
-  app.use(express.json({ limit: '7mb' }));
+  const largeJsonParser = express.json({ limit: '7mb' });
+  const defaultJsonParser = express.json({ limit: '256kb' });
+  app.use((req, res, next) =>
+    /\/(messages|send|campaigns|media-vault|restore|verify-screenshot|documents|templates)(\/|$)/.test(req.path)
+      ? largeJsonParser(req, res, next)
+      : defaultJsonParser(req, res, next)
+  );
 
   const authRateLimit = options.disableAuthRateLimit
     ? (_req, _res, next) => next()
@@ -1484,17 +1494,24 @@ export const createApp = (options = {}) => {
         immutable: true,
       })
     );
+    const setHtmlHeaders = (res) => {
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://www.google-analytics.com https://pagead2.googlesyndication.com https://connect.facebook.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' data: blob: https:; connect-src 'self' ws: wss: https:; frame-src 'self' https://googleads.g.doubleclick.net https://tpc.googlesyndication.com; object-src 'none'; base-uri 'self'"
+      );
+    };
     app.use(
       express.static(frontendDist, {
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('index.html')) {
-            res.setHeader('Cache-Control', 'no-cache');
+            setHtmlHeaders(res);
           }
         },
       })
     );
     app.get(/^\/(?!api|socket\.io|\.well-known).*/, (_req, res) => {
-      res.setHeader('Cache-Control', 'no-cache');
+      setHtmlHeaders(res);
       res.sendFile(path.join(frontendDist, 'index.html'));
     });
   }

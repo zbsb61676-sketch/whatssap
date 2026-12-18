@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sessionSyncStore } from './session.sync.js';
-import { cleanPhoneNumber, getSessionsRoot, sanitizeTenantId, ValidationError } from './whatsapp.helpers.js';
+import { cleanPhoneNumber, getSessionsRoot, sanitizeTenantId, ValidationError, writeJsonAtomicSync } from './whatsapp.helpers.js';
 import { ZAPUPI_DEFAULT_GATEWAY_IP } from './zapupi.service.js';
 
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -318,9 +318,8 @@ export class OwnerAuthService {
   }
 
   persistStoredAuth(record) {
-    const { root, filePath } = this.getAuthFilePath();
-    fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(record, null, 2), 'utf8');
+    const { filePath } = this.getAuthFilePath();
+    writeJsonAtomicSync(filePath, record);
     this.cachedFileAuth = record;
     this.onStateMutated?.();
   }
